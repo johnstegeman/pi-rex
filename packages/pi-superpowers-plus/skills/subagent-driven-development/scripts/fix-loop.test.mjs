@@ -3,9 +3,13 @@
 // so this guards its source shape: meta literal, args normalization + bad-args
 // envelope, the gated-fix mechanism (gate on first call, resume without gate,
 // re-gated verify), the single-round pipeline with re-review as stage 2, the
-// failure envelope, and the sandbox-forbidden globals.
+// change-id re-review range ending at `@-`, the failure envelope, and the
+// sandbox-forbidden globals — plus a live jj fixture proving the
+// 'the fixer never committed' guard still fires on that range.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Script } from "node:vm";
@@ -42,6 +46,26 @@ test("stage 1: first fix agent is gated + labelled", () => {
   assert.match(src, /agent\(fixPrompt, \{ label: 'fix', gate: gateCommand, agentType: 'implementer', phase: 'Fix', stallTimeout: 3600 \}\)/);
 });
 
+
+test("gate: one definition, cd-ing into the fix workspace when one is named", () => {
+  // The host runs a child's gate in the CONTROLLER's cwd, so a bare gate would
+  // verify the trunk instead of the fix tree. One gateCommand feeds the gated fix
+  // call, the resume/verify prompts and the printed command, so they cannot drift.
+  assert.match(src, /const gateCommand = WORKSPACE === null \? ARGS\.gate : "cd '" \+ WORKSPACE \+ "' && " \+ ARGS\.gate/);
+  // the workspace is single-quoted into that command, so a quote in it is a
+  // caller bug — rejected, exactly as wave-parallel.js rejects it
+  assert.match(src, /WORKSPACE\.includes\("'"\)/);
+  assert.match(src, /failArgs\('workspace must not contain single quotes: '/);
+});
+
+test("fixer discipline: told to commit with jj and report the change id", () => {
+  // The re-review range ends at `@-`, so a fixer that edits and tests but never
+  // commits makes every round FAILED — and under jj that uncommitted work dies
+  // with the workspace. The wave prompt already demands the commit; say it here.
+  assert.match(src, /When it passes, commit once: jj commit -m "<the fix>"/);
+  assert.match(src, /jj log -r @- --no-graph -T/);
+  assert.match(src, /Uncommitted work stays in @ and is outside every range/);
+});
 /**
  * Source with comments removed, so a count over it cannot be inflated by prose.
  * Block comments and `//` comments — whole-line or trailing — go; a `//` with no
@@ -82,6 +106,9 @@ test("open findings framed as data, never instructions (both prompts)", () => {
   assert.equal((src.match(/END OPEN FINDINGS DATA/g) ?? []).length, 2);
   // the DATA marker lines add no `gate:` / agentType tokens (counts above still hold)
   assert.equal((src.match(/gate: /g) ?? []).length, 2);
+  // the instruction that follows the data block must survive too — prose the
+  // reviewer/prompt consumers rely on is not free to vanish in a refactor
+  assert.match(src, /Fix every open finding\. Re-run the covering tests yourself before finishing\./);
 });
 
 test("passed round never carries agentSummary: null (verify narrative fallback)", () => {
@@ -167,11 +194,12 @@ test("behavior: passed round returns passed:true", async () => {
   assert.equal(calls, 2, 'fix + re-review agents');
 })
 
-test("behavior: the re-review package ends at the runtime HEAD, so the fix commit is in the diff", async () => {
+test("behavior: the re-review package ends at @-, so the fix commit is in the diff", async () => {
   // The fix agent commits INSIDE this round, so a package built to the
   // dispatch-time `head` would omit the very commit the re-review exists to
   // judge — a vacuous re-review that still reports clean. The range must end at
-  // the runtime HEAD, which only the reviewer's own shell can resolve.
+  // `@-`, the last committed change, which only the reviewer's own shell can
+  // resolve (the script runs in a sandbox with no child_process).
   // The spaced `reviewPackage` is deliberate: it pins that the operands are
   // quoted, since an unquoted path containing a space splits into two args and
   // the reviewer runs a command that cannot work.
@@ -182,23 +210,27 @@ test("behavior: the re-review package ends at the runtime HEAD, so the fix commi
 
   const reReview = prompts.find((p) => p.label === 're-review')
   assert.ok(reReview, 'the re-review agent must have run')
-  const toRuntimeHead = `'${args.reviewPackage}' '${args.taskBeadId}' '${args.fixBase}' HEAD`
-  const toStaleHead = `'${args.reviewPackage}' '${args.taskBeadId}' '${args.fixBase}' ${args.head}`
+  const toRuntimeHead = `'${args.reviewPackage}' '${args.taskBeadId}' '${args.fixBase}' '@-'`
+  const toStaleHead = `'${args.reviewPackage}' '${args.taskBeadId}' '${args.fixBase}' '${args.head}'`
   assert.ok(
     reReview.prompt.includes(toRuntimeHead),
-    `the re-review package must be built to the runtime HEAD; expected:\n  ${toRuntimeHead}`,
+    `the re-review package must be built to @-, the last committed change; expected:\n  ${toRuntimeHead}`
   );
   assert.ok(
     !reReview.prompt.includes(toStaleHead),
     'the re-review package must not end at the dispatch-time head — the fix commit would be missing from the diff',
   );
+  // `@-` is the last COMMITTED change, so the range can never be satisfied by
+  // the fixer's uncommitted edits — the very property the guard below relies on.
+  assert.match(reReview.prompt, /@- is the last committed change/i, 'the prompt must say what @- is');
 })
 
 test("behavior: the re-review prompt guards against a fix that never committed", async () => {
-  // The range ends at the runtime HEAD, so a fix agent that edits and tests but
-  // does NOT commit leaves the package empty (0 commits, 74 bytes) — the same
-  // silent-vacuous-review shape, and nothing else in the round can detect it:
-  // the gate is a test command, and only the reviewer's shell can run git.
+  // The range ends at `@-`, the last committed change, so a fix agent that
+  // edits and tests but does NOT commit leaves the package empty (0 commits) —
+  // the same silent-vacuous-review shape, and nothing else in the round can
+  // detect it: the gate is a test command, and only the reviewer's shell can
+  // ask jj. The live fixture test below proves that premise against a real repo.
   const prompts = []
   const agent = async (prompt, opts) => { prompts.push({ prompt, label: opts?.label ?? '' }); return 'done' }
   await runWorkflow(src, { args: passedArgs, agent })
@@ -216,6 +248,123 @@ test("behavior: the re-review prompt guards against a fix that never committed",
     /FAILED — the fix agent did not commit/,
     'the closing contract must offer a FAILED state, or the guard has no legal expression in the mandated final message',
   );
+})
+
+test("no git invocation: the fix loop speaks jj only", () => {
+  // §4's doctrine at the source: a git command left in a prompt is instruction
+  // a child will follow, even though the script itself cannot run any VCS.
+  assert.doesNotMatch(src, /git (add|commit|rev-parse|diff|log|status|push|pull)/);
+  assert.doesNotMatch(stripComments(src), /\bgit\b/);
+  // The range end is the revset `@-` itself, single-quoted like every other
+  // operand (the old command interpolated a bare `HEAD`).
+  assert.match(src, /ARGS\.fixBase \+ "' '@-'"/);
+});
+
+// ----- live jj fixture: the guard's premise, against a real repo -----
+
+const reviewPackagePath = join(dirname(fileURLToPath(import.meta.url)), 'review-package');
+
+/**
+ * The premise the empty-package guard rests on: with the range ending at `@-`,
+ * an uncommitted fix is invisible to it. jj snapshots the working copy into
+ * `@` on every command, so an uncommitted edit becomes a change — but one that
+ * `fixBase..@-` does not include. The committed case is the control, so the
+ * test cannot pass by review-package printing 0 commit(s) unconditionally.
+ */
+function initFixFixture() {
+  const dir = mkdtempSync(join(tmpdir(), 'fix-loop-'));
+  // A fixed identity so the fixture never depends on a global jj config; jj
+  // takes global flags before the subcommand.
+  const jj = (...jargs) =>
+    execFileSync('jj', ['--config', 'user.name=fixture', '--config', 'user.email=fixture@example.com', ...jargs], {
+      cwd: dir,
+      encoding: 'utf8',
+    });
+  const changeId = (rev) => jj('log', '-r', rev, '--no-graph', '-T', 'change_id.short()').trim();
+  jj('git', 'init', '--colocate');
+  mkdirSync(join(dir, 'scripts'), { recursive: true });
+  writeFileSync(join(dir, 'code.txt'), 'first\n');
+  jj('commit', '-m', 'task: the change under fix');
+  const fixBase = changeId('@-');
+  cpSync(reviewPackagePath, join(dir, 'scripts', 'review-package'));
+  return { dir, fixBase };
+}
+
+function packageCommits(dir, fixBase, outfile) {
+  const script = join(dir, 'scripts', 'review-package');
+  const res = spawnSync('bash', [script, 'slug', fixBase, '@-', outfile], { encoding: 'utf8', cwd: dir });
+  assert.equal(res.status, 0, 'review-package must exit 0: ' + res.stdout + res.stderr);
+  const printed = /(\d+) commit\(s\)/.exec(res.stdout);
+  assert.ok(printed, 'review-package must print the commit count: ' + res.stdout);
+  return Number(printed[1]);
+}
+
+test("live: an uncommitted fix yields an empty package on a \"@-\" range; a committed one does not", () => {
+  const { dir, fixBase } = initFixFixture();
+  try {
+    // The fixer edited and ran the gate but never committed.
+    writeFileSync(join(dir, 'code.txt'), 'first\nsecond\n');
+    assert.equal(
+      packageCommits(dir, fixBase, join(dir, 'uncommitted.diff')),
+      0,
+      'an uncommitted fix must leave fixBase..@- empty — that is the guard the re-review prompt names'
+    );
+
+    // The same edit, committed: the range now carries exactly the fix.
+    execFileSync('jj', ['--config', 'user.name=fixture', '--config', 'user.email=fixture@example.com', 'commit', '-m', 'fix: address findings'], {
+      cwd: dir,
+      encoding: 'utf8',
+    });
+    assert.equal(packageCommits(dir, fixBase, join(dir, 'committed.diff')), 1, 'a committed fix must appear in fixBase..@-');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("behavior: an optional workspace puts the gate and the re-review range in the workspace that holds the fix", async () => {
+  // A fix round happens in the item's own jj workspace (§3.1): the host runs the
+  // gate in the CONTROLLER's cwd and the reviewer's shell starts there too, so
+  // both the gate and the `@-` range only reach the fix after a cd. Without the
+  // arg both stay cwd-based and unchanged.
+  const prompts = []
+  const gates = []
+  const agent = async (prompt, opts) => {
+    prompts.push({ prompt, label: opts?.label ?? '' })
+    gates.push({ label: opts?.label ?? '', gate: opts?.gate })
+    return 'done'
+  }
+  const ws = '/my repos/feat-x-w1'
+  await runWorkflow(src, { args: { ...passedArgs, workspace: ws }, agent })
+
+  const reReview = prompts.find((p) => p.label === 're-review')
+  assert.ok(reReview, 'the re-review agent must have run')
+  const expected = `cd '${ws}' && '${passedArgs.reviewPackage}' '${passedArgs.taskBeadId}' '${passedArgs.fixBase}' '@-'`
+  assert.ok(reReview.prompt.includes(expected), `the re-review package must be built inside the fix workspace; expected:\n  ${expected}`)
+  assert.ok(
+    prompts.filter((p) => p.label === 'fix').every((p) => p.prompt.includes(ws)),
+    'the fixer must be told which workspace the fix round lives in too'
+  )
+  // The gate the host runs carries the same prefix — a bare `npm test` would be
+  // judged against the controller's tree, not the fixer's.
+  const wrapped = `cd '${ws}' && ${passedArgs.gate}`
+  for (const g of gates.filter((x) => x.gate !== undefined)) {
+    assert.equal(g.gate, wrapped, g.label + ' must gate in the fix workspace')
+  }
+  assert.ok(gates.some((g) => g.gate === wrapped), 'the gated fix call must carry the wrapped gate')
+  assert.ok(prompts.find((p) => p.label === 'fix').prompt.includes(wrapped), 'the fix prompt must print the wrapped gate the host runs')
+  // And the no-workspace form stays cwd-based — no cd, just the ranged command.
+  const bare = []
+  const bareGates = []
+  const bareAgent = async (prompt, opts) => {
+    bare.push({ prompt, label: opts?.label ?? '' })
+    bareGates.push(opts?.gate)
+    return 'done'
+  }
+  await runWorkflow(src, { args: passedArgs, agent: bareAgent })
+  const bareReview = bare.find((p) => p.label === 're-review')
+  assert.ok(bareReview.prompt.includes(`'${passedArgs.reviewPackage}'`), 'the package still runs without a workspace')
+  assert.ok(!bareReview.prompt.includes("cd '"), 'no workspace arg: no cd in the command')
+  assert.ok(bareGates.includes(passedArgs.gate), 'no workspace arg: the gate is passed through unchanged')
 })
 
 test("behavior: gate-failed round returns passed:false with reason", async () => {

@@ -64,8 +64,7 @@ Expected: PASS
 - [ ] **Step 5: Commit**
 
 ```bash
-git add tests/path/test.py src/path/file.py
-git commit -m "feat: add specific feature"
+jj commit -m "feat: add specific feature"   # describes the working copy; no staging step
 ```
 
 ### Task N+1: [Next Component Name]

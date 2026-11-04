@@ -1,7 +1,7 @@
 // formula-seed.mjs — pure, dependency-free seeding of a workflow formula into a target dir.
 // Never throws; every failure maps to a "skipped-*" action.
 import { lstat, mkdir, readFile, readlink, realpath, symlink } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 export const FORMULA_FILENAME = "superpowers-workflow.formula.toml";
 
@@ -46,6 +46,67 @@ export async function seedFormula(sourcePath, targetDir) {
   } catch {
     return { action: "skipped-error", target };
   }
+}
+
+// jj has no single command for the checkout root, so it is DERIVED (design §3.3): one rule,
+// two shapes. `<workspace>/.jj/repo` is either a small FILE holding a path — relative to the
+// `.jj` directory — to the shared store of a linked workspace, or the store DIRECTORY itself
+// (the wrapper's own workspace, and any plain jj project). Both end at `.../.jj/repo`, so
+// `dirname(dirname(realpath(<workspace>/.jj/repo)))` is the answer either way: the wrapper for
+// a linked workspace, the project root for a directory store. The directory case is not
+// optional — the wrapper is where bd's search-path-#2 `.beads/formulas` lives.
+// Injected readers keep the derivation unit-testable without a repository; anything
+// unexpected is null (never a guessed root) and never an error.
+const JJ_DIR = ".jj";
+const JJ_REPO_POINTER = join(JJ_DIR, "repo");
+
+export function deriveCheckoutRoot({ workspaceRoot, statRepoPointer, readRepoPointer, realpath: resolvePath }) {
+  if (typeof workspaceRoot !== "string" || workspaceRoot.trim() === "") return null;
+  if (
+    typeof statRepoPointer !== "function" ||
+    typeof readRepoPointer !== "function" ||
+    typeof resolvePath !== "function"
+  )
+    return null;
+  const repoPath = join(workspaceRoot, JJ_REPO_POINTER);
+  let shape;
+  try {
+    shape = statRepoPointer(repoPath);
+  } catch {
+    return null;
+  }
+  if (!shape) return null; // no `.jj/repo` at all: not a jj workspace
+  // The store is the `.jj/repo` directory itself unless this is a linked workspace's pointer.
+  let store = repoPath;
+  if (!shape.isDirectory) {
+    let pointer;
+    try {
+      pointer = readRepoPointer(repoPath);
+    } catch {
+      return null;
+    }
+    if (typeof pointer !== "string" || pointer.trim() === "") return null;
+    // The pointer is relative to `.jj/` itself (this repo's workspace stores `../../.jj/repo`
+    // in a directory one level under the wrapper), not to the workspace root.
+    let resolved;
+    try {
+      resolved = resolvePath(resolve(join(workspaceRoot, JJ_DIR), pointer.trim()));
+    } catch {
+      return null;
+    }
+    if (typeof resolved !== "string" || resolved === "") return null;
+    store = resolved;
+  }
+  let sharedRepo;
+  try {
+    sharedRepo = resolvePath(store);
+  } catch {
+    return null;
+  }
+  if (typeof sharedRepo !== "string" || sharedRepo === "") return null;
+  // A store that is not `<root>/.jj/repo` is not this repo's wrapper: do not guess.
+  if (basename(dirname(sharedRepo)) !== ".jj") return null;
+  return dirname(dirname(sharedRepo));
 }
 
 // bd resolves formulas from three search paths and the FIRST hit wins:

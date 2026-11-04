@@ -1,25 +1,51 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { detectRepoLocalShadow, FORMULA_FILENAME, seedFormula } from "./formula-seed.mjs";
+import { deriveCheckoutRoot, detectRepoLocalShadow, FORMULA_FILENAME, seedFormula } from "./formula-seed.mjs";
 
 /**
  * Warn when a repo-local formula at bd search path #2 shadows the packaged one seeded at path #3.
  * bd takes the FIRST hit, so a stale `<checkout-root>/.beads/formulas/` copy silently wins while our
  * user-level symlink still looks correct — this is the only place that silence gets broken. The
- * checkout root is resolved the way bd does it: `git rev-parse --git-common-dir` names the PRIMARY
- * checkout's git dir even from a linked worktree, and its dirname is the root bd reads. Advisory
- * only: never throws, never writes, and a missing git/exec/git-repo is a silent no-op.
+ * checkout root is the jj WRAPPER (where bd keeps `.beads`), derived per design §3.3: `jj workspace
+ * root` names the workspace, and `<root>/.jj/repo` — a pointer FILE in a linked workspace, the store
+ * DIRECTORY in the wrapper's own workspace or a plain jj project — is dirnamed twice. Advisory only:
+ * never throws, never writes, and a missing jj/exec/jj workspace — or a `.jj/repo` that does not
+ * resolve to a wrapper — is a silent no-op.
  */
 export async function warnOnRepoLocalShadow({ exec, cwd, sourcePath, warn = console.warn }) {
   try {
     if (typeof exec !== "function") return; // loaded without a pi api: nothing to resolve with
-    const r = await exec("git", ["rev-parse", "--git-common-dir"], { cwd });
-    if (r?.code !== 0 || !r.stdout?.trim()) return; // not a git repo: no checkout root to check
-    // --git-common-dir is ".git" (relative) in a primary checkout and an absolute path in a worktree.
-    const root = path.dirname(path.resolve(cwd, r.stdout.trim()));
+    const r = await exec("jj", ["workspace", "root"], { cwd });
+    if (r?.code !== 0 || !r.stdout?.trim()) return; // not a jj workspace: no checkout root to check
+    const root = deriveCheckoutRoot({
+      workspaceRoot: r.stdout.trim(),
+      statRepoPointer: (file: string) => {
+        try {
+          const st = statSync(file);
+          return { isDirectory: st.isDirectory() };
+        } catch {
+          return null;
+        }
+      },
+      readRepoPointer: (file: string) => {
+        try {
+          return readFileSync(file, "utf8");
+        } catch {
+          return null;
+        }
+      },
+      realpath: (p: string) => {
+        try {
+          return realpathSync(p);
+        } catch {
+          return null;
+        }
+      },
+    });
+    if (!root) return; // no derivable wrapper: never guess one
     const shadow = await detectRepoLocalShadow(root, sourcePath);
     if (!shadow) return;
     warn(

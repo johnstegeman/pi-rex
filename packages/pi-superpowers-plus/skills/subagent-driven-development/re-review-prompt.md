@@ -35,22 +35,23 @@ Dispatch a subagent with this prompt:
     Read the implementer's report (fix reports are appended at the end):
     [REPORT_FILE]
 
-    **Fix base:** [FIX_BASE_SHA] (the head the previous review saw)
-    **Head:** [HEAD_SHA]
+    **Fix base:** [FIX_BASE_CHANGE] (the change id the previous review saw)
+    **Head:** [HEAD_CHANGE]
     **Diff file:** [DIFF_FILE]
 
-    Read the diff file once — it contains the fix commits, a stat summary,
-    and the fix diff with surrounding context. Do not re-run git commands.
+    Read the diff file once — it contains the fix changes, a stat summary,
+    and the fix diff with surrounding context. Do not re-run jj commands.
     The package can be big: check its line count first (wc -l), and when it exceeds 600 lines,
     read the stat summary before the diff and then the diff in 400-line slices (read with
     offset/limit), never re-reading a slice you already have. One huge Read result is the
     failure to avoid here.
     If the diff file is missing, fetch the diff yourself — bounded the same
-    way: git diff --stat [FIX_BASE_SHA]..[HEAD_SHA] first, then a per-file
-    git diff for each file you must judge.
+    way: jj diff --from [FIX_BASE_CHANGE] --to [HEAD_CHANGE] --stat first, then
+    a per-file jj diff --from [FIX_BASE_CHANGE] --to [HEAD_CHANGE] -- <path> for
+    each file you must judge.
 
     Your review is read-only on this checkout. Do not mutate the working
-    tree, the index, HEAD, or branch state in any way.
+    copy, @, or any bookmark in any way.
 
     ## Scope
 
@@ -121,9 +122,9 @@ Dispatch a subagent with this prompt:
 - `[FINDINGS]` — the Critical/Important findings and spec gaps from the
   previous review, copied verbatim, one per bullet
 - `[REPORT_FILE]` — the implementer's report file (fix reports appended)
-- `[FIX_BASE_SHA]` — the head the previous review saw
-- `[HEAD_SHA]` — current commit
-- `[DIFF_FILE]` — the path `scripts/review-package <implement-step-id> FIX_BASE HEAD` printed
+- `[FIX_BASE_CHANGE]` — the change id the previous review saw
+- `[HEAD_CHANGE]` — the change id the fixer committed and reported
+- `[DIFF_FILE]` — the path `scripts/review-package <implement-step-id> FIX_BASE @-` printed
 
 **Re-reviewer returns:** per-finding verdicts (ADDRESSED / NOT ADDRESSED),
 new breakage in the fix diff, out-of-scope observations, and a round verdict.
