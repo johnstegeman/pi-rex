@@ -190,6 +190,7 @@ test('gateSteps: splits npm-only gates into argv arrays, one per step', () => {
     'codemode-bootstrap': 'npm test',
     'pi-beads': 'npm test',
     'pi-subagents': 'npm run check',
+    'pi-superpowers-plus': 'npm run check && npm test',
   });
 
 // ---------- runGate: no gate is a failure, never a false PASS ----------

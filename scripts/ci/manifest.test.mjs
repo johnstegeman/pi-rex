@@ -62,8 +62,14 @@ test('root manifest: the whole registered surface is pinned', () => {
       './packages/pi-beads/src/index.ts',
       './packages/pi-beads/src/cost-tracking.ts',
       './packages/pi-subagents/src/index.ts',
+      './packages/pi-superpowers-plus/extensions/set-phase.ts',
+      './packages/pi-superpowers-plus/extensions/phase-commands.ts',
+      './packages/pi-superpowers-plus/extensions/beads-molecule-widget.ts',
+      './packages/pi-superpowers-plus/extensions/formula-seed.ts',
+      './packages/pi-superpowers-plus/extensions/subagent-models.ts',
     ],
-    'pi.extensions must register codemode-bootstrap, both pi-beads extensions, then pi-subagents. ' +
+    'pi.extensions must register codemode-bootstrap, both pi-beads extensions, then pi-subagents, ' +
+      'then the five pi-superpowers-plus extensions. ' +
       'Only [0] is load-bearing by position (the codemode activator has to come first); every ' +
       'entry is load-bearing by membership — a dropped one stops an extension from loading, ' +
       'with no failing path check to show it',
@@ -79,8 +85,8 @@ test('root manifest: the whole registered surface is pinned', () => {
   }
   assert.deepEqual(
     pkg.pi?.skills,
-    ['./packages/pi-beads/skills'],
-    'pi.skills must register the bundled beads skill directory',
+    ['./packages/pi-beads/skills', './packages/pi-superpowers-plus/skills'],
+    'pi.skills must register the bundled beads and pi-superpowers-plus skill directories',
   );
 });
 
@@ -95,12 +101,16 @@ test('root manifest: the divergence record the LOCAL PATCH comments point at exi
 });
 
 test('root manifest: declares the node floor the packages need', () => {
-  // Both packages import `.ts` sources directly (node 22 type stripping) and this root gate
-  // runs them, so a wrong-node run must complain by version instead of failing with a
-  // loader error that names no remedy.
+  // All four packages import `.ts` sources directly (node 22 type stripping) and this root
+  // gate runs them, so a wrong-node run must complain by version instead of failing with a
+  // loader error that names no remedy. The floor is >=22.18.0 rather than >=22.6.0 because
+  // pi-superpowers-plus declares >=22.18.0 and the root manifest is what loads its five `.ts`
+  // entry files.
   assert.deepEqual(
     pkg.engines,
-    { node: '>=22.6.0' },
-    'package.json must declare engines.node >=22.6.0 (both packages load .ts directly)',
+    { node: '>=22.18.0' },
+    'package.json must declare engines.node >=22.18.0 (all four packages load .ts directly, ' +
+      'and pi-superpowers-plus, whose five entries the root manifest registers, needs the higher ' +
+      'floor)',
   );
 });

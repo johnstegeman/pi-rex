@@ -21,15 +21,20 @@
     "typebox": "*"
   },
   "engines": {
-    "node": ">=22.6.0"
+    "node": ">=22.18.0"
   },
   "pi": {
     "extensions": [
       "./packages/codemode-bootstrap/index.ts",
       "./packages/pi-beads/src/index.ts",
       "./packages/pi-beads/src/cost-tracking.ts",
-      "./packages/pi-subagents/src/index.ts"
+      "./packages/pi-subagents/src/index.ts",
+      "./packages/pi-superpowers-plus/extensions/set-phase.ts",
+      "./packages/pi-superpowers-plus/extensions/phase-commands.ts",
+      "./packages/pi-superpowers-plus/extensions/beads-molecule-widget.ts",
+      "./packages/pi-superpowers-plus/extensions/formula-seed.ts",
+      "./packages/pi-superpowers-plus/extensions/subagent-models.ts"
     ],
-    "skills": ["./packages/pi-beads/skills"]
+    "skills": ["./packages/pi-beads/skills", "./packages/pi-superpowers-plus/skills"]
   }
 }

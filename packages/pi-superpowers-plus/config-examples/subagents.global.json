@@ -1,0 +1,6 @@
+{
+  "fallbackSubagent": "none",
+  "strictAgentFiles": true,
+  "toolDescriptionMode": "compact",
+  "scopeModels": true
+}

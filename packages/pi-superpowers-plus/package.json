@@ -1,0 +1,52 @@
+{
+  "name": "pi-superpowers-plus",
+  "version": "0.10.0",
+  "description": "Superpowers workflow skills adapted for pi",
+  "keywords": [
+    "pi-package"
+  ],
+  "scripts": {
+    "test": "biome check . && node test/dolt-lock-retry.test.mjs && node test/molecule-contention-gate.test.mjs && node test/beads-molecule-widget.test.mjs && node test/beads-molecule-widget-controller.test.mjs && node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON test/beads-molecule-widget-adapter.test.mjs && node test/widget-formula-coupling.test.mjs && node test/phase-commands.test.mjs && node test/set-phase.test.mjs && node test/subagent-models.test.mjs && node test/workflow-formula.test.mjs && node test/formula-seed.test.mjs && node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON test/formula-seed-shadow.test.mjs && node test/agent-dispatch-guard.test.mjs && node test/agent-templates.test.mjs && node test/skills-contract.test.mjs && node skills/subagent-driven-development/scripts/final-review.test.mjs && node skills/subagent-driven-development/scripts/fix-loop.test.mjs && node skills/subagent-driven-development/scripts/wave-parallel.test.mjs && node skills/subagent-driven-development/scripts/named-agents.test.mjs && node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON test/entries.test.mjs",
+    "lint": "biome check .",
+    "check": "biome check ."
+  },
+  "license": "MIT",
+  "author": "John Stegeman",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/johnstegeman/pi-rex.git"
+  },
+  "homepage": "https://github.com/johnstegeman/pi-rex#readme",
+  "bugs": {
+    "url": "https://github.com/johnstegeman/pi-rex/issues"
+  },
+  "files": [
+    "agent-templates/",
+    "config-examples/",
+    "skills/",
+    "extensions/",
+    "formulas/",
+    "banner-plus.jpg",
+    "LICENSE",
+    "README.md",
+    "!**/*.test.mjs"
+  ],
+  "pi": {
+    "extensions": [
+      "./extensions"
+    ],
+    "skills": [
+      "skills"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.3.15"
+  }
+}
