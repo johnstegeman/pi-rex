@@ -1,0 +1,115 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  manifest:
+    name: Manifest / registration
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run the root manifest guard
+        run: node --test scripts/ci/manifest.test.mjs
+
+  deps-mirror:
+    name: Deps mirrored in root
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache semver helper
+        id: depsmirror-cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/depsmirror
+          key: depsmirror-semver7-${{ runner.os }}-v1
+      - name: Install semver helper
+        if: steps.depsmirror-cache.outputs.cache-hit != 'true'
+        run: npm install --no-save semver@^7 --prefix /tmp/depsmirror --silent
+      - name: Run dep-mirror gate
+        env:
+          NODE_PATH: /tmp/depsmirror/node_modules
+        run: node scripts/ci/check-deps-mirror.mjs
+      - name: Run dep-mirror tests
+        env:
+          NODE_PATH: /tmp/depsmirror/node_modules
+        run: node --test scripts/ci/check-deps-mirror.test.mjs
+
+  gate-selftest:
+    name: Package gate self-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run the package-gate test suite
+        run: node --test scripts/ci/package-gate.test.mjs
+
+  workflow-lint:
+    name: Actionlint workflows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install actionlint (pinned v1.7.12)
+        run: |
+          set -euo pipefail
+          ALV=v1.7.12
+          ALV_NUM="${ALV#v}"
+          curl -fsSL -o "actionlint_${ALV_NUM}_linux_amd64.tar.gz" \
+            "https://github.com/rhysd/actionlint/releases/download/${ALV}/actionlint_${ALV_NUM}_linux_amd64.tar.gz"
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/${ALV}/actionlint_${ALV_NUM}_checksums.txt" \
+            | grep -F "actionlint_${ALV_NUM}_linux_amd64.tar.gz" > checksums.txt
+          sha256sum -c checksums.txt
+          tar -xzf "actionlint_${ALV_NUM}_linux_amd64.tar.gz"
+          sudo mv actionlint /usr/local/bin/
+      - name: Lint workflows
+        run: actionlint .github/workflows/*.yml
+
+  gates-list:
+    name: Package gate inventory
+    runs-on: ubuntu-latest
+    outputs:
+      packages: ${{ steps.list.outputs.packages }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: List gated packages
+        id: list
+        run: |
+          set -euo pipefail
+          packages="$(node scripts/ci/package-gate.mjs --list --json)"
+          echo "packages=$packages" >> "$GITHUB_OUTPUT"
+
+  package-gates:
+    name: Package gate (${{ matrix.package }})
+    needs: gates-list
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJSON(needs.gates-list.outputs.packages) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: packages/${{ matrix.package }}/package-lock.json
+      - name: Gate ${{ matrix.package }}
+        run: node scripts/ci/package-gate.mjs "${{ matrix.package }}"

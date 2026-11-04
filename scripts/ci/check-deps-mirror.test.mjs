@@ -1,0 +1,213 @@
+// scripts/ci/check-deps-mirror.test.mjs
+// The gate resolves the repo root from its own file location, so every case copies the real script
+// into a scratch repo skeleton and runs it there as a child process. That is the only way to prove
+// the failure paths: the real repo has no package with runtime dependencies yet, so a run against
+// it passes vacuously.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { cpSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+
+const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
+const SCRIPT_SRC = new URL('./check-deps-mirror.mjs', import.meta.url);
+const SCRIPT = 'scripts/ci/check-deps-mirror.mjs';
+
+function run(cwd, env) {
+  let out = '';
+  let code = 0;
+  try {
+    out = execFileSync(process.execPath, [SCRIPT], { cwd, encoding: 'utf8', env: { ...process.env, ...(env ?? {}) } });
+  } catch (e) {
+    code = e.status ?? 1;
+    out = e.stdout ? `${e.stdout}\n${e.stderr ?? ''}` : String(e.stderr ?? e);
+  }
+  return { code, out };
+}
+
+// `packages` maps a directory under packages/ to its `dependencies` object, to a raw manifest string
+// (an unparseable one, or a full manifest for the non-runtime dependency kinds), or to `null` for a
+// directory with no manifest at all.
+// `rootManifest: null` omits the root manifest entirely; `omitPackagesDir` omits the packages/
+// directory entirely (the scan has nowhere to look).
+function runInScratch({ rootDeps, packages, rootManifest, omitPackagesDir, env } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'depmirror-'));
+  mkdirSync(join(dir, 'scripts/ci'), { recursive: true });
+  if (rootManifest !== null) {
+    writeFileSync(join(dir, 'package.json'), rootManifest ?? JSON.stringify({ name: 'root', dependencies: rootDeps }));
+  }
+  for (const [pkgDir, deps] of Object.entries(omitPackagesDir ? {} : (packages ?? {}))) {
+    mkdirSync(join(dir, 'packages', pkgDir), { recursive: true });
+    if (deps === null) continue;
+    writeFileSync(
+      join(dir, 'packages', pkgDir, 'package.json'),
+      typeof deps === 'string' ? deps : JSON.stringify({ name: pkgDir, dependencies: deps }),
+    );
+  }
+  cpSync(SCRIPT_SRC, join(dir, SCRIPT));
+  const result = run(dir, env);
+  rmSync(dir, { recursive: true, force: true });
+  return result;
+}
+
+const MIRRORED = { croner: '^10.0.1', nanoid: '^5.1.16' };
+
+test('every dependency of every package mirrored: exit 0', () => {
+  const { code, out } = runInScratch({
+    rootDeps: MIRRORED,
+    packages: { alpha: MIRRORED, bravo: { croner: '^10.0.1' } },
+  });
+  assert.match(out, /OK: .*\(2 packages\)/);
+  assert.equal(code, 0, out);
+});
+
+test('a dep missing from root fails with MISSING <package>/<dep>', () => {
+  const { code, out } = runInScratch({
+    rootDeps: { nanoid: '^5.1.16' },
+    packages: { alpha: MIRRORED, bravo: { croner: '^10.0.1' } },
+  });
+  assert.equal(code, 1);
+  assert.match(out, /MISSING alpha\/croner/);
+  assert.match(out, /MISSING bravo\/croner/);
+});
+
+test('a root range narrower than the package range fails with NOT PERMITTED', () => {
+  const { code, out } = runInScratch({
+    rootDeps: { croner: '^9.0.0' },
+    packages: { alpha: { croner: '>=9 <11' } },
+  });
+  assert.equal(code, 1);
+  assert.match(out, /NOT PERMITTED alpha\/croner/);
+});
+
+test('a range at least as wide as the package range passes', () => {
+  const { code, out } = runInScratch({
+    rootDeps: { croner: '>=10' },
+    packages: { alpha: { croner: '^10.0.1' } },
+  });
+  assert.equal(code, 0, out);
+});
+
+test('an invalid range fails with INVALID RANGE <package>/<dep>', () => {
+  const { code, out } = runInScratch({
+    rootDeps: { croner: 'not-a-range' },
+    packages: { alpha: { croner: '^10.0.1' } },
+  });
+  assert.equal(code, 1);
+  assert.match(out, /INVALID RANGE alpha\/croner/);
+});
+
+test('an exact string mirror of a non-semver range passes', () => {
+  const { code, out } = runInScratch({
+    rootDeps: { vendored: 'file:../vendor/vendored' },
+    packages: { alpha: { vendored: 'file:../vendor/vendored' } },
+  });
+  assert.equal(code, 0, out);
+});
+
+test('an unmirrorable non-semver range fails with INVALID RANGE', () => {
+  const { code, out } = runInScratch({
+    rootDeps: { vendored: '^1.0.0' },
+    packages: { alpha: { vendored: 'workspace:*' } },
+  });
+  assert.equal(code, 1);
+  assert.match(out, /INVALID RANGE alpha\/vendored/);
+});
+
+test('unmirrored devDependencies and peerDependencies pass', () => {
+  const { code, out } = runInScratch({
+    rootDeps: {},
+    packages: {
+      alpha: JSON.stringify({
+        name: 'alpha',
+        dependencies: {},
+        devDependencies: { vitest: '^3.0.0' },
+        peerDependencies: { typebox: '*' },
+      }),
+    },
+  });
+  assert.equal(code, 0, out);
+});
+
+test('an unparseable package manifest exits 2 naming the manifest', () => {
+  const { code, out } = runInScratch({
+    rootDeps: MIRRORED,
+    packages: { broken: '{ "name": "broken", ' },
+  });
+  assert.equal(code, 2);
+  assert.match(out, /packages\/broken\/package\.json/);
+});
+
+test('a package manifest that is not a JSON object exits 2 naming the manifest', () => {
+  const { code, out } = runInScratch({
+    rootDeps: MIRRORED,
+    packages: { broken: '[]' },
+  });
+  assert.equal(code, 2);
+  assert.match(out, /packages\/broken\/package\.json is not a JSON object/);
+});
+
+test('a package manifest whose dependencies is not an object exits 2 naming the manifest', () => {
+  for (const badDeps of [[], null, 10, 'croner']) {
+    const { code, out } = runInScratch({
+      rootDeps: MIRRORED,
+      packages: { broken: JSON.stringify({ name: 'broken', dependencies: badDeps }) },
+    });
+    assert.equal(code, 2, out);
+    assert.match(out, /packages\/broken\/package\.json "dependencies" is not an object/);
+  }
+});
+
+test('a non-string dependency value exits 2 naming the manifest that carries it', () => {
+  // Same value on both sides: only a textual match of two declared *string* ranges may pass, so a
+  // numeric or null value is a mis-shaped manifest, not a mirror (semver coerces both to a range).
+  const root = runInScratch({ rootDeps: { croner: 10 }, packages: { alpha: { croner: 10 } } });
+  assert.equal(root.code, 2, root.out);
+  assert.match(root.out, /package\.json "dependencies\.croner" is not a range string/);
+
+  const pkg = runInScratch({ rootDeps: { croner: '^10.0.1' }, packages: { alpha: { croner: null } } });
+  assert.equal(pkg.code, 2, pkg.out);
+  assert.match(pkg.out, /packages\/alpha\/package\.json "dependencies\.croner" is not a range string/);
+});
+
+test('no packages directory exits 2 naming it', () => {
+  const { code, out } = runInScratch({ rootDeps: MIRRORED, omitPackagesDir: true });
+  assert.equal(code, 2);
+  assert.match(out, /no packages directory at .*\/packages/);
+});
+
+test('a missing root manifest exits 2 naming it', () => {
+  const { code, out } = runInScratch({
+    rootManifest: null,
+    packages: { alpha: MIRRORED },
+  });
+  assert.equal(code, 2);
+  assert.match(out, /cannot read the root manifest at .*\/package\.json/);
+});
+
+test('a directory under packages/ with no manifest is not a package', () => {
+  const { code, out } = runInScratch({
+    rootDeps: MIRRORED,
+    packages: { alpha: MIRRORED, notapackage: null },
+  });
+  assert.match(out, /\(1 package\)/);
+  assert.equal(code, 0, out);
+});
+
+test('semver unresolvable exits 2 naming NODE_PATH', () => {
+  const { code, out } = runInScratch({
+    rootDeps: MIRRORED,
+    packages: { alpha: MIRRORED },
+    env: { NODE_PATH: '/nonexistent-path' },
+  });
+  assert.equal(code, 2);
+  assert.match(out, /NODE_PATH=\/nonexistent-path/);
+});
+
+test('the real repo passes and reports both ported packages', () => {
+  const { code, out } = run(REPO_ROOT, {});
+  assert.equal(code, 0, out);
+  assert.match(out, /OK:.*2 packages/);
+});
