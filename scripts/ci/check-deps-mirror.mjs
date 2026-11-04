@@ -131,7 +131,10 @@ if (failed) {
   );
   process.exit(1);
 }
+// The names, not only the count: a count cannot tell "the scan saw the three
+// packages" from "the scan saw three of something" — and the assertions that
+// know this repo's list pin the names.
 console.log(
-  `OK: every runtime dependency of every package (${packageDirs.length} package${packageDirs.length === 1 ? '' : 's'}) ` +
-    'is mirrored in root with a permitting range.',
+  `OK: every runtime dependency of every package is mirrored in root with a permitting range ` +
+    `(${packageDirs.length} package${packageDirs.length === 1 ? '' : 's'}: ${packageDirs.join(', ')}).`,
 );

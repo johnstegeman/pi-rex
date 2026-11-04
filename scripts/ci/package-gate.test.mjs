@@ -6,6 +6,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { PACKAGES_DIR, covers, discoverPackages, gateSteps, isGated, main, planRun, runGate, selectGate, summarize } from './package-gate.mjs';
+import { EXPECTED_PACKAGES } from './packages.mjs';
 
 // ---------- isGated ----------
 test('isGated: only a non-empty test script counts', () => {
@@ -181,13 +182,15 @@ test('gateSteps: splits npm-only gates into argv arrays, one per step', () => {
 });
 
 // Guard against manifest drift: assert the real packages/*, not a frozen copy.
-test('selectGate: the real package manifests select the recorded composed gate', () => {
   const gates = Object.fromEntries(discoverPackages(PACKAGES_DIR).map((pkg) => [pkg.name, pkg.gate]));
+  // The keys come from EXPECTED_PACKAGES so a package added under packages/ cannot be pinned
+  // here by nothing at all.
+  assert.deepEqual(Object.keys(gates), [...EXPECTED_PACKAGES]);
   assert.deepEqual(gates, {
     'codemode-bootstrap': 'npm test',
     'pi-beads': 'npm test',
+    'pi-subagents': 'npm run check',
   });
-});
 
 // ---------- runGate: no gate is a failure, never a false PASS ----------
 test('runGate: an un-gated package fails without running anything', () => {
@@ -238,7 +241,7 @@ test('discoverPackages: sorted, skips non-gated dirs and dirs without a manifest
 
 test('discoverPackages: the real repo holds exactly the ported packages, stays sorted', () => {
   const names = discoverPackages(PACKAGES_DIR).map((p) => p.name);
-  assert.deepEqual(names, ['codemode-bootstrap', 'pi-beads']);
+  assert.deepEqual(names, [...EXPECTED_PACKAGES]);
   assert.deepEqual(names, [...names].sort());
 });
 

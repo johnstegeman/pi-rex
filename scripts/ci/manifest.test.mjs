@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { EXPECTED_PACKAGES } from './packages.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const pkg = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'));
@@ -60,15 +61,36 @@ test('root manifest: the whole registered surface is pinned', () => {
       './packages/codemode-bootstrap/index.ts',
       './packages/pi-beads/src/index.ts',
       './packages/pi-beads/src/cost-tracking.ts',
+      './packages/pi-subagents/src/index.ts',
     ],
-    'pi.extensions must register codemode-bootstrap, then both pi-beads extensions: order ' +
-      'beyond [0] is not load-bearing, but membership is — a dropped entry stops an ' +
-      'extension from loading with no failing path check to show it',
+    'pi.extensions must register codemode-bootstrap, both pi-beads extensions, then pi-subagents. ' +
+      'Only [0] is load-bearing by position (the codemode activator has to come first); every ' +
+      'entry is load-bearing by membership — a dropped one stops an extension from loading, ' +
+      'with no failing path check to show it',
   );
+  // The list and the registration cannot drift apart: a package added under packages/ but
+  // never registered loads nothing, and every count-based check stays green.
+  const registered = pkg.pi?.extensions ?? [];
+  for (const name of EXPECTED_PACKAGES) {
+    assert.ok(
+      registered.some((path) => path.startsWith(`./packages/${name}/`)),
+      `${name} is a package under packages/ but registers no extension path`
+    );
+  }
   assert.deepEqual(
     pkg.pi?.skills,
     ['./packages/pi-beads/skills'],
     'pi.skills must register the bundled beads skill directory',
+  );
+});
+
+test('root manifest: the divergence record the LOCAL PATCH comments point at exists', () => {
+  // 28 `// LOCAL PATCH (pi-packages)` comments across packages/pi-subagents/src name this
+  // file as where the divergence is described, and nothing else checks that it is there.
+  assert.ok(
+    existsSync(join(REPO_ROOT, 'docs/pi-subagents-local-patch.md')),
+    'docs/pi-subagents-local-patch.md is the target of every `// LOCAL PATCH (pi-packages)` ' +
+      'comment in packages/pi-subagents/src and must exist',
   );
 });
 
