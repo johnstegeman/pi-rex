@@ -2,6 +2,8 @@
 // Invoked by the SDD controller during Final Review:
 //   SubagentWorkflow({ scriptPath: "<skill>/scripts/final-review.js", args: {
 //     packagePath, base, head, description, gateBeadId, dimensions?, findingsFile? } })
+// `base` and `head` are jj change ids (HEAD in a range means `@-`, the last
+// committed change), so a fix round's rewrites cannot invalidate either end.
 // The script has no filesystem/bash — its agents do all reading; when
 // findingsFile is set, the SCRIPT machine-builds every JSONL line
 // (JSON.stringify — valid by construction, no LLM JSON authorship) and ONE
@@ -140,11 +142,12 @@ const requirement = (dimension) => {
   const lines = [
     'Review the completed work on',
     ARGS.base + '..' + ARGS.head,
+    '(both are jj change ids — stable across the rewrites a fix round makes, never commit shas; @- means the last committed change).',
     '',
     'Read the review package ONCE at:',
     ARGS.packagePath,
     '',
-    'It contains the commit list, stat summary, and the full diff with context — it is your view of the change. Do not re-run git commands. It can be large: check its line count first, and when it exceeds 600 lines read the stat summary before the diff and then take the diff in 400-line slices (read with offset/limit), never re-reading a slice you already have. Your review is READ-ONLY.',
+    'It contains the change list, stat summary, and the full diff with context — it is your view of the change. Do not re-run jj commands. It can be large: check its line count first, and when it exceeds 600 lines read the stat summary before the diff and then take the diff in 400-line slices (read with offset/limit), never re-reading a slice you already have. Your review is READ-ONLY.',
     '',
     'What was implemented:',
     (ARGS.description ?? ''),

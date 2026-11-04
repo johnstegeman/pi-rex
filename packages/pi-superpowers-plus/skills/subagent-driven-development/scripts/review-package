@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
-# Generate a review package: commit list, stat summary, and the net
+# Generate a review package: change list, stat summary, and the net
 # diff with extended context, written to a file the reviewer reads in one
-# call. Using the recorded per-task BASE (not HEAD~1) keeps multi-commit
-# tasks intact.
+# call. Using the recorded per-task BASE change id (not the previous change,
+# @--) keeps multi-commit tasks intact.
 #
 # Usage: review-package SLUG BASE HEAD [OUTFILE] [-- FILE...]
+#   BASE and HEAD are jj change ids (or revsets). Change ids are stable across
+#   rewrites, so a fix round that amends the change cannot invalidate BASE.
 #   A trailing '-- <files...>' scopes the stat and diff to those paths —
 #   wave-parallel (wave-parallel.js) uses this so a task's review shows only
-#   its own files when implementers commit concurrently on one branch. The
-#   commit list stays unfiltered for context.
-# Default OUTFILE: <repo-root>/.superpowers/sdd/<slug>/review-<base7>..<head7>.diff
+#   its own files when a wave's items are implemented in parallel. The
+#   change list stays unfiltered for context.
+# Default OUTFILE: <workspace-root>/.superpowers/sdd/<slug>/review-<base>..<head>.diff
 set -euo pipefail
 
 # Split positional args from a trailing '-- <files...>' list.
@@ -44,43 +46,57 @@ slug=$1
 base=$2
 head=$3
 
-git rev-parse --verify --quiet "$base" >/dev/null || { echo "bad BASE: $base" >&2; exit 2; }
-git rev-parse --verify --quiet "$head" >/dev/null || { echo "bad HEAD: $head" >&2; exit 2; }
+jj log -r "$base" --no-graph -T '' -n 1 >/dev/null 2>&1 || { echo "bad BASE: $base" >&2; exit 2; }
+jj log -r "$head" --no-graph -T '' -n 1 >/dev/null 2>&1 || { echo "bad HEAD: $head" >&2; exit 2; }
 
 if [ $# -eq 4 ]; then
   out=$4
 else
   dir=$("$(cd "$(dirname "$0")" && pwd)"/sdd-workspace "$slug")
-  out="$dir/review-$(git rev-parse --short "$base")..$(git rev-parse --short "$head").diff"
+  base_short=$(jj log -r "$base" --no-graph -T 'change_id.short()' -n 1)
+  head_short=$(jj log -r "$head" --no-graph -T 'change_id.short()' -n 1)
+  out="$dir/review-${base_short}..${head_short}.diff"
 fi
 
 diff_args=()
-gitflags=()
 if [ "${#files[@]}" -gt 0 ]; then
-  diff_args+=(-- "${files[@]}")
-  # --literal-pathspecs is a git GLOBAL flag (before the subcommand): with
-  # paths present, pathspec magic is off so a declared path like packages/*.ts
-  # or :(exclude)... is diffed literally and cannot widen the scoped diff.
-  gitflags+=(--literal-pathspecs)
+  # A bare jj fileset is a prefix-glob PATTERN — 'packages/*.ts' matches every
+  # .ts under packages/, and a literal file named 'f*' is matched by 'f*'. A
+  # declared path must narrow the diff, never widen it, so each one is prefixed
+  # with cwd:, jj's literal-prefix matcher (what git's --literal-pathspecs did
+  # for the git version of this script). Without it a path like packages/*.ts
+  # would diff a superset instead of the declared file.
+  # One '--' in front, every fileset after it: a separator per path would be
+  # parsed as a fileset of its own and warn "No matching entries".
+  diff_args=(--)
+  for f in "${files[@]}"; do
+    # Quoted so a path carrying fileset metacharacters parses as one literal.
+    diff_args+=("cwd:\"$f\"")
+  done
 fi
 
 {
   echo "# Review package: ${base}..${head}"
   echo
   echo "## Commits"
-  git log --oneline "${base}..${head}"
+  jj log -r "${base}..${head}" --no-graph -T 'change_id.short() ++ " " ++ description.first_line() ++ "\n"'
   echo
   if [ "${#files[@]}" -gt 0 ]; then
     echo "## Files changed (scoped to ${#files[@]} path(s))"
   else
     echo "## Files changed"
   fi
-  # ${arr[@]+...} for bash 3.x: expands an empty array safely under set -u.
-  git ${gitflags[@]+"${gitflags[@]}"} diff --stat "${base}..${head}" ${diff_args[@]+"${diff_args[@]}"}
+  # The content diff passes --git: jj's default formatter is the user's choice
+# (a `diff-formatter` in their config, often for a pager), and a review
+# package must read the same on every machine and in CI. --stat needs no
+# such flag — its output is formatter-independent — and passing --git
+# there would print the whole diff twice.
+# ${arr[@]+...} for bash 3.x: expands an empty array safely under set -u.
+  jj diff --from "$base" --to "$head" --stat ${diff_args[@]+"${diff_args[@]}"}
   echo
   echo "## Diff"
-  git ${gitflags[@]+"${gitflags[@]}"} diff -U10 "${base}..${head}" ${diff_args[@]+"${diff_args[@]}"}
+  jj diff --git --from "$base" --to "$head" --context 10 ${diff_args[@]+"${diff_args[@]}"}
 } > "$out"
 
-commits=$(git rev-list --count "${base}..${head}")
+commits=$(jj log -r "${base}..${head}" --no-graph -T '"x"' | wc -c | tr -d ' ')
 echo "wrote ${out}: ${commits} commit(s), $(wc -c < "$out" | tr -d ' ') bytes"

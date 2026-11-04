@@ -31,17 +31,23 @@ export default function (pi: ExtensionAPI) {
     warn: (...args) => console.warn(...args),
   });
 
-  let cachedKeyCwd: string | null = null;
   let cachedKey: string | null = null;
+  let bound = false;
+  let cachedKeyCwd: string | null = null;
 
-  async function resolveWorkspaceKey(cwd: string): Promise<string> {
+  // The scope is the jj WORKSPACE root (`jj workspace root` answers from any
+  // subdirectory). There is deliberately no `cwd` fallback: a failed probe returns
+  // null and a null key binds nothing, so the widget never scopes its molecule query
+  // to a root bd does not read.
+  async function resolveWorkspaceKey(cwd: string): Promise<string | null> {
     if (cwd === cachedKeyCwd && cachedKey !== null) return cachedKey;
-    let top = cwd;
+    let top: string;
     try {
-      const r = await pi.exec("git", ["rev-parse", "--show-toplevel"], { cwd });
-      if (r?.code === 0 && r.stdout?.trim()) top = r.stdout.trim();
+      const r = await pi.exec("jj", ["workspace", "root"], { cwd });
+      if (r?.code !== 0 || !r.stdout?.trim()) return null; // not a jj workspace: no scope
+      top = r.stdout.trim();
     } catch {
-      // not a git repo: fall back to the cwd
+      return null; // jj unavailable: no scope to resolve
     }
     try {
       top = realpathSync(top);
@@ -53,13 +59,19 @@ export default function (pi: ExtensionAPI) {
     return cachedKey;
   }
 
+  function bindSession(ui: UiApi | undefined, cwd: string, key: string, initialRefresh: boolean) {
+    controller.bindSession({ ui: ui ?? null, cwd, workspaceKey: key, initialRefresh });
+    bound = true;
+  }
+
   pi.on("session_start", async (_event: unknown, ctx: SessionContext) => {
     // Bind without a startup query: beads may not be initialized here, and the
     // widget has nothing to show until superpowers/beads emits an event. (The
     // per-turn `agent_start` refresh below is deliberately left in place.)
     const cwd = ctx?.cwd ?? process.cwd();
     const key = await resolveWorkspaceKey(cwd);
-    controller.bindSession({ ui: ctx?.ui ?? null, cwd, workspaceKey: key, initialRefresh: false });
+    if (key === null) return; // no scope yet: bind nothing rather than to a guessed root
+    bindSession(ctx?.ui, cwd, key, false);
   });
 
   pi.on("agent_start", async (_event: unknown, ctx: SessionContext) => {
@@ -68,10 +80,18 @@ export default function (pi: ExtensionAPI) {
     // never emit `beads:changed`.
     const cwd = ctx?.cwd ?? process.cwd();
     const key = await resolveWorkspaceKey(cwd);
+    if (key === null) return; // keep the last good frame; never re-scope to a guess
+    if (!bound) {
+      // `session_start` found no scope (jj not ready, or that cwd had no workspace):
+      // the first good probe is what binds.
+      bindSession(ctx?.ui, cwd, key, true);
+      return;
+    }
     controller.setCwd(cwd, { workspaceKey: key });
   });
 
   pi.on("session_shutdown", () => {
     controller.unbindSession();
+    bound = false;
   });
 }

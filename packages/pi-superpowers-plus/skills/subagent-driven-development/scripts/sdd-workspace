@@ -9,11 +9,11 @@
 # plan in the same working tree can never read or overwrite another plan's
 # artifacts.
 #
-# The workspace lives in the working tree (not under .git/) because scratch
-# artifacts should be git-ignored and outside the git object store. The root
+# The workspace lives in the working tree (not under .jj/) because scratch
+# artifacts should be ignored, not snapshotted into a change. The root
 # .gitignore excludes .superpowers/, and a self-ignoring .gitignore here keeps
-# every plan's workspace out of `git status` and out of accidental commits
-# (defense in depth).
+# every plan's workspace out of the working-copy snapshot and out of accidental
+# commits (defense in depth).
 #
 # Single source of truth for the workspace location.
 #
@@ -33,7 +33,7 @@ case "$slug" in
       ;;
   esac
 
-root=$(git rev-parse --show-toplevel)
+root=$(jj workspace root)
 base="$root/.superpowers/sdd"
 dir="$base/$slug"
 mkdir -p "$dir"

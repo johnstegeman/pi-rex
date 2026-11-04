@@ -17,15 +17,15 @@ Dispatch a subagent with this prompt:
 
     [PLAN_OR_REQUIREMENTS]
 
-    ## Git Range to Review
+    ## Change Range to Review
 
-    **Base:** [BASE_SHA]
-    **Head:** [HEAD_SHA]
+    **Base:** [BASE_CHANGE]
+    **Head:** [HEAD_CHANGE]
     **Diff file:** [DIFF_FILE] (optional — a pre-generated review package path)
 
-    If a diff file is provided, read it once — it contains the commit list,
+    If a diff file is provided, read it once — it contains the change list,
     a stat summary, and the full diff with surrounding context, and it is your
-    view of the change. Do not re-run git commands.
+    view of the change. Do not re-run jj commands.
     The package can be big: check its line count first (wc -l), and when it exceeds 600 lines,
     read the stat summary before the diff and then the diff in 400-line slices (read with
     offset/limit), never re-reading a slice you already have. One huge Read result is the
@@ -33,13 +33,13 @@ Dispatch a subagent with this prompt:
     If no diff file is provided, fetch the diff yourself, bounded the same way:
 
     ```bash
-    git diff --stat [BASE_SHA]..[HEAD_SHA]
-    git diff [BASE_SHA]..[HEAD_SHA] -- "src/the-one-file.ts"   # one path per call
+    jj diff --from [BASE_CHANGE] --to [HEAD_CHANGE] --stat
+    jj diff --from [BASE_CHANGE] --to [HEAD_CHANGE] -- "src/the-one-file.ts"   # one path per call
     ```
 
     ## Read-Only Review
 
-    Your review is read-only on this checkout. Do not mutate the working tree, the index, HEAD, or branch state in any way. Use tools like `git show`, `git diff`, and `git log` to inspect history. If you need a working copy of a different revision, check it out into a separate temporary directory (e.g. `git worktree add /tmp/review-[SHA] [SHA]`) — never move HEAD on this checkout.
+    Your review is read-only on this checkout. Do not mutate the working copy, `@`, or any bookmark in any way. Use read-only commands like `jj show`, `jj diff`, and `jj log` to inspect history — never `jj new`, `jj squash`, `jj abandon` or a rebase on this workspace. If you need the tree of a different change, read it out with `jj diff --from <change> --to <change>` or a per-file `jj file show -r <change> <path>` into a temporary directory — never move `@` on this checkout.
 
   `, description: "Review completed work" })
 ````
@@ -47,9 +47,9 @@ Dispatch a subagent with this prompt:
 **Placeholders:**
 - `[DESCRIPTION]` — brief summary of what was built
 - `[PLAN_OR_REQUIREMENTS]` — what it should do (task text, task bead id, or requirements)
-- `[BASE_SHA]` — starting commit
-- `[HEAD_SHA]` — ending commit
-- `[DIFF_FILE]` — optional: path to a pre-generated review package (commit list + stat summary + full diff). When provided, the reviewer reads it instead of running git diff. Used by subagent-driven-development's final whole-branch review.
+- `[BASE_CHANGE]` — change id the work started from
+- `[HEAD_CHANGE]` — change id of the last committed change (`@-`)
+- `[DIFF_FILE]` — optional: path to a pre-generated review package (change list + stat summary + full diff). When provided, the reviewer reads it instead of running a range diff. Used by subagent-driven-development's final whole-branch review.
 
 **Reviewer returns:** Strengths, Issues (Critical / Important / Minor), Recommendations, Assessment
 
