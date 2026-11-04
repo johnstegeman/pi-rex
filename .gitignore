@@ -1,3 +1,18 @@
 .env
 .worktrees/
 .beads/
+node_modules/
+package-lock.json
+!packages/*/package-lock.json
+*.js.map
+dist/
+.DS_Store
+.superpowers/
+
+# Beads / Dolt files (added by bd init)
+.dolt/
+*.db
+.beads-credential-key
+.beads/proxieddb/
+.beads/interactions.jsonl
+*.gate.lock*

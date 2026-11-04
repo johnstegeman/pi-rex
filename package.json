@@ -1,0 +1,30 @@
+{
+  "name": "pi-rex",
+  "version": "0.1.0",
+  "description": "Personal pi extensions taking the heat: codemode bootstrap, beads, subagents, superpowers",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test scripts/ci/manifest.test.mjs && node --test scripts/ci/package-gate.test.mjs && node scripts/ci/package-gate.mjs --all"
+  },
+  "keywords": ["pi-package"],
+  "license": "MIT",
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-tui": "*",
+    "@sinclair/typebox": "*",
+    "typebox": "*"
+  },
+  "engines": {
+    "node": ">=22.6.0"
+  },
+  "pi": {
+    "extensions": [
+      "./packages/codemode-bootstrap/index.ts",
+      "./packages/pi-beads/src/index.ts",
+      "./packages/pi-beads/src/cost-tracking.ts"
+    ],
+    "skills": ["./packages/pi-beads/skills"]
+  }
+}
