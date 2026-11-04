@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Generate a review package: commit list, stat summary, and the net
+# diff with extended context, written to a file the reviewer reads in one
+# call. Using the recorded per-task BASE (not HEAD~1) keeps multi-commit
+# tasks intact.
+#
+# Usage: review-package SLUG BASE HEAD [OUTFILE] [-- FILE...]
+#   A trailing '-- <files...>' scopes the stat and diff to those paths —
+#   wave-parallel (wave-parallel.js) uses this so a task's review shows only
+#   its own files when implementers commit concurrently on one branch. The
+#   commit list stays unfiltered for context.
+# Default OUTFILE: <repo-root>/.superpowers/sdd/<slug>/review-<base7>..<head7>.diff
+set -euo pipefail
+
+# Split positional args from a trailing '-- <files...>' list.
+positional=()
+files=()
+after_dash=false
+for a in "$@"; do
+  if [ "$after_dash" = true ]; then
+    files+=("$a")
+  elif [ "$a" = "--" ]; then
+    after_dash=true
+  else
+    positional+=("$a")
+  fi
+done
+set -- "${positional[@]}"
+
+# Belt and braces: a trailing '--' with NO paths after it would diff the whole
+# base..head range unfiltered (the empty-files fail-open). It is the
+# controller's bug, never a silent widening — fail loudly.
+if [ "$after_dash" = true ] && [ "${#files[@]}" -eq 0 ]; then
+  echo "error: '--' given with no paths" >&2
+  exit 2
+fi
+
+if [ $# -lt 3 ] || [ $# -gt 4 ]; then
+  echo "usage: review-package SLUG BASE HEAD [OUTFILE] [-- FILE...]" >&2
+  exit 2
+fi
+
+slug=$1
+base=$2
+head=$3
+
+git rev-parse --verify --quiet "$base" >/dev/null || { echo "bad BASE: $base" >&2; exit 2; }
+git rev-parse --verify --quiet "$head" >/dev/null || { echo "bad HEAD: $head" >&2; exit 2; }
+
+if [ $# -eq 4 ]; then
+  out=$4
+else
+  dir=$("$(cd "$(dirname "$0")" && pwd)"/sdd-workspace "$slug")
+  out="$dir/review-$(git rev-parse --short "$base")..$(git rev-parse --short "$head").diff"
+fi
+
+diff_args=()
+gitflags=()
+if [ "${#files[@]}" -gt 0 ]; then
+  diff_args+=(-- "${files[@]}")
+  # --literal-pathspecs is a git GLOBAL flag (before the subcommand): with
+  # paths present, pathspec magic is off so a declared path like packages/*.ts
+  # or :(exclude)... is diffed literally and cannot widen the scoped diff.
+  gitflags+=(--literal-pathspecs)
+fi
+
+{
+  echo "# Review package: ${base}..${head}"
+  echo
+  echo "## Commits"
+  git log --oneline "${base}..${head}"
+  echo
+  if [ "${#files[@]}" -gt 0 ]; then
+    echo "## Files changed (scoped to ${#files[@]} path(s))"
+  else
+    echo "## Files changed"
+  fi
+  # ${arr[@]+...} for bash 3.x: expands an empty array safely under set -u.
+  git ${gitflags[@]+"${gitflags[@]}"} diff --stat "${base}..${head}" ${diff_args[@]+"${diff_args[@]}"}
+  echo
+  echo "## Diff"
+  git ${gitflags[@]+"${gitflags[@]}"} diff -U10 "${base}..${head}" ${diff_args[@]+"${diff_args[@]}"}
+} > "$out"
+
+commits=$(git rev-list --count "${base}..${head}")
+echo "wrote ${out}: ${commits} commit(s), $(wc -c < "$out" | tr -d ' ') bytes"
