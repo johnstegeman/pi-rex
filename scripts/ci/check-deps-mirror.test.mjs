@@ -10,6 +10,7 @@ import { cpSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { EXPECTED_PACKAGES } from './packages.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const SCRIPT_SRC = new URL('./check-deps-mirror.mjs', import.meta.url);
@@ -59,7 +60,8 @@ test('every dependency of every package mirrored: exit 0', () => {
     rootDeps: MIRRORED,
     packages: { alpha: MIRRORED, bravo: { croner: '^10.0.1' } },
   });
-  assert.match(out, /OK: .*\(2 packages\)/);
+  // The names ride along with the count, so a pass says which packages it saw.
+  assert.match(out, /\(2 packages: alpha, bravo\)/);
   assert.equal(code, 0, out);
 });
 
@@ -192,7 +194,7 @@ test('a directory under packages/ with no manifest is not a package', () => {
     rootDeps: MIRRORED,
     packages: { alpha: MIRRORED, notapackage: null },
   });
-  assert.match(out, /\(1 package\)/);
+  assert.match(out, /\(1 package: alpha\)/);
   assert.equal(code, 0, out);
 });
 
@@ -206,8 +208,13 @@ test('semver unresolvable exits 2 naming NODE_PATH', () => {
   assert.match(out, /NODE_PATH=\/nonexistent-path/);
 });
 
-test('the real repo passes and reports both ported packages', () => {
+test('the real repo passes and reports every ported package', () => {
   const { code, out } = run(REPO_ROOT, {});
   assert.equal(code, 0, out);
-  assert.match(out, /OK:.*2 packages/);
+  // The count alone would pass for three of anything; the names are the pin,
+  // and they come from the one constant every real-repo pin shares.
+  const reported = out.match(/\((\d+) packages?: ([^)]+)\)/);
+  assert.ok(reported, `the OK line must report the count and the names: ${out}`);
+  assert.equal(Number(reported[1]), EXPECTED_PACKAGES.length);
+  assert.deepEqual(reported[2].split(',').map((name) => name.trim()), [...EXPECTED_PACKAGES]);
 });

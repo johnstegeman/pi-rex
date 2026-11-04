@@ -9,6 +9,10 @@
   },
   "keywords": ["pi-package"],
   "license": "MIT",
+  "dependencies": {
+    "croner": "^10.0.1",
+    "nanoid": "^5.1.16"
+  },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",
     "@earendil-works/pi-ai": "*",
@@ -23,7 +27,8 @@
     "extensions": [
       "./packages/codemode-bootstrap/index.ts",
       "./packages/pi-beads/src/index.ts",
-      "./packages/pi-beads/src/cost-tracking.ts"
+      "./packages/pi-beads/src/cost-tracking.ts",
+      "./packages/pi-subagents/src/index.ts"
     ],
     "skills": ["./packages/pi-beads/skills"]
   }
