@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Audit a jj store after a PR merge: prove that a local leftover may be deleted.
+#
+# The doctrine (docs/superpowers/specs/2026-11-05-jj-finishing-doctrine-design.md
+# §4.2) is that nothing is deleted until a mechanical proof says the local branch
+# holds no work the merge commit does not. Because the merge is GitHub's squash, the
+# merge commit is authored by the forge and the local tip is a different commit
+# object carrying the same tree, so comparing trees is the whole proof.
+#
+# Usage:
+#   jj-finish-audit pair <merge-commit> <leftover>
+#
+#   merge-commit   the commit the forge wrote: `main@origin` immediately after a
+#                  merge, or a PR's mergeCommit.oid for an older one (§4.1)
+#   leftover       the local branch tip: by change id, or by commit id alone when a
+#                  `--delete-branch` fetch already abandoned the change and its
+#                  change id stopped resolving (§2)
+#
+# Both arguments are revsets, so a full commit id, a change id and a bookmark name
+# all work.
+#
+# Output, in order: `merge: <40-hex>`, `leftover: <40-hex>`, `tree: identical` or
+# `tree: differs`, one two-space-indented `<path>` line per difference (differing
+# trees only), then `verdict: safe-to-delete` or `verdict: do-not-delete`.
+#
+# Exit codes: 0 when the trees are identical and the leftover is safe to delete,
+# 1 when they differ *or* a check could not be run, 2 for a usage error or an
+# unresolvable revision. Non-zero is never a pass: a `jj diff` that fails prints
+# nothing, and reading that nothing as "identical" is the one way this audit could
+# lose work.
+#
+# Read-only by contract: it runs `jj log` and `jj diff`, prints what it found, and
+# leaves the destructive commands (`jj bookmark delete`, `jj abandon`) to the agent,
+# in the open, one at a time. It never touches the network.
+set -euo pipefail
+
+usage() {
+  echo "usage: jj-finish-audit pair MERGE LEFTOVER" >&2
+  exit 2
+}
+
+# The full commit id of `rev`, or exit 2 when the revset does not resolve. The check
+# is jj's own rather than a pattern match on the argument: an abandoned commit answers
+# to no change id but still diffs by commit id, and only jj can say which it is.
+resolve_rev() {
+  local rev=$1 id
+  if ! id=$(jj log -r "$rev" --no-graph -T 'commit_id' -n 1 2>/dev/null); then
+    echo "error: unknown revision $rev" >&2
+    exit 2
+  fi
+  id=${id//[[:space:]]/}
+  if [ -z "$id" ]; then
+    echo "error: unknown revision $rev" >&2
+    exit 2
+  fi
+  printf '%s\n' "$id"
+}
+
+case "${1:-}" in
+  pair) shift ;;
+  *) usage ;;
+esac
+[ $# -eq 2 ] || usage
+
+merge_id=$(resolve_rev "$1") || exit 2
+leftover_id=$(resolve_rev "$2") || exit 2
+
+echo "merge: $merge_id"
+echo "leftover: $leftover_id"
+
+# The diff is captured with its status and never left bare: under `set -e` an
+# unchecked failure aborts with no verdict printed at all, and a caller left to
+# interpret silence is a caller guessing. The status is the finding — any non-zero
+# means the trees were never compared, so the verdict is do-not-delete whatever
+# stdout held.
+diff_paths=""
+diff_status=0
+diff_paths=$(jj diff --from "$merge_id" --to "$leftover_id" --name-only) || diff_status=$?
+
+if [ "$diff_status" -ne 0 ]; then
+  echo "error: jj diff failed (exit $diff_status), so the trees are not proven identical" >&2
+  echo "tree: differs"
+  echo "verdict: do-not-delete"
+  exit 1
+fi
+
+# Whitespace-only output is no output: jj prints nothing at all for an identical
+# tree, and a stray newline must not read as a difference.
+if [ -z "${diff_paths//[[:space:]]/}" ]; then
+  echo "tree: identical"
+  echo "verdict: safe-to-delete"
+  exit 0
+fi
+
+echo "tree: differs"
+while IFS= read -r path; do
+  [ -n "$path" ] || continue
+  echo "  $path"
+done <<< "$diff_paths"
+echo "verdict: do-not-delete"
+exit 1
