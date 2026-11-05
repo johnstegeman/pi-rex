@@ -412,4 +412,20 @@ test("the finishing skill has one PR shape: squash on the forge", () => {
   }
 });
 
+// ----- Step 7 reports and hands off; nothing deletes the directory (§3.3, §4.7) -----
+// The skill used to end by forgetting the workspace and removing its directory. The doctrine now
+// is that the store is what this skill makes clean and the directory belongs to whoever created
+// it, so the two destructive commands must stay gone — while Option 1's one collapse recipe, the
+// rebuild `jj restore --from "$TIP"`, must stay present, because it *is* how a local merge lands.
+test("the finishing skill hands the workspace off instead of deleting it", () => {
+  const src = readFileSync(join(root, "skills", "finishing-a-development-branch", "SKILL.md"), "utf8");
+  for (const gone of ["rm -rf", "jj workspace forget"]) {
+    assert.ok(!src.includes(gone), `finishing-a-development-branch still contains ${gone}`);
+  }
+  assert.ok(
+    src.includes('jj restore --from "$TIP"'),
+    "finishing-a-development-branch is missing the one collapse recipe's `jj restore --from`",
+  );
+});
+
 run();

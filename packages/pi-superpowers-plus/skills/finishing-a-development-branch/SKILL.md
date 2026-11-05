@@ -10,7 +10,7 @@ disable-model-invocation: true
 
 ## Overview
 
-**Core principle:** Verify tests → Detect environment → Present options → Execute choice → Clean up.
+**Core principle:** Verify tests → Detect environment → Present options → Execute choice → Report and hand off.
 
 **Announce at start:** "I'm using the finishing-a-development-branch skill to complete this work."
 
@@ -51,7 +51,7 @@ The workspace's position decides how cleanup works; the bookmark list only tells
 
 | State | Menu | Cleanup |
 |-------|------|---------|
-| `WORKSPACE` is the wrapper or `<wrapper>/main` | Standard 3 options | No workspace of ours to forget |
+| `WORKSPACE` is the wrapper or `<wrapper>/main` | Standard 3 options | No workspace of ours to hand off |
 | `WORKSPACE` is any other path | Standard 3 options | Provenance-based (see Step 7) |
 
 **A change without a bookmark is not a second menu.** In git a detached HEAD forced a reduced
@@ -100,7 +100,9 @@ to squash for it, so the branch collapses first, and `main` must read as one com
 
 One recipe, and every step of it is visible in the log. Capture the branch's tip before you start
 — it is what you abandon afterwards — then rebuild the branch's tree as one change on the current
-remote base:
+remote base. Commit anything uncommitted in `@` first: `jj new` folds the working copy's dirty
+snapshot into the branch, and this path abandons the branch's originals, so uncommitted work
+would be discarded with them.
 
 ```bash
 jj git fetch
@@ -113,8 +115,7 @@ jj commit -m "<message>"        # compose the message with your human partner fi
 <test command>
 ```
 
-Confirm the base first (Step 3): moving the wrong base bookmark forward is expensive to undo, and
-this path does exactly that.
+Confirm the base (Step 3): this path moves it.
 
 If tests fail on the collapsed change: stop, leave the branch's changes and bookmark where they
 are, and investigate — nothing has been pushed, and the collapse is one `jj undo` away from
@@ -137,9 +138,13 @@ jj abandon <those change ids>          # tip first, and every one the list print
 jj bookmark delete <feature-bookmark>  # only if the abandon left one behind
 ```
 
+If the list printed nothing — `main@origin` already contains the branch — there is nothing for
+`jj abandon` to take, so skip it and delete the bookmark by name.
+
 No divergence arises on this path: the collapsed change *is* the commit that lands, so there is
 never a second copy of it. That is also why there is no second recipe — an in-place collapse
-leaves emptied changes behind and needs its own abandon step, for no gain here.
+leaves emptied changes behind and needs its own abandon step, for no gain here. Then run Step 7's
+hand-off.
 
 ### Option 2: Push and Create PR
 
@@ -206,25 +211,25 @@ cd "$WRAPPER"
 jj abandon <change-list>   # every change id from the confirmation, not just the tip
 ```
 
-Then run Step 7's dirty check, report it, and hand the directory off the way Step 7 ends: the
-store is clean, and the directory may now be deleted by whoever owns it.
+Then run Step 7 and follow its hand-off.
 
 ## Step 6: Clear the phase
 
  call `set_phase({ phase: "" })`
 
-## Step 7: Cleanup Workspace
+## Step 7: Report and Hand Off the Workspace
 
 **Runs for Option 1 and confirmed discards.** Options 2 and 3 always preserve the workspace. Use
-the `WORKSPACE`/`WRAPPER` values captured in Step 2, from before any `cd`.
+the `WORKSPACE` value captured in Step 2, from before any `cd`.
 
 **Report, do not remove.** This skill makes the store clean. The directory is somebody else's to
-delete: rex-config creates a session's workspace, so rex-config tears it down. What is left to do
-here is the check that must be reported, and the rule about whose workspace it is.
+delete: rex-config creates a session's workspace, so rex-config tears it down; where it is not in
+use, the directory belongs to whoever created it — your host environment or your human partner.
+What is left to do here is the check that must be reported, and the rule about whose workspace
+it is.
 
 ```bash
-WRAPPER=/path/step-2-printed      # ← substitute both paths Step 2 printed
-WORKSPACE=/path/step-2-printed
+WORKSPACE=/path/step-2-printed      # ← substitute the path Step 2 printed
 (cd "$WORKSPACE" && jj diff --from @- --to @ --name-only)
 ```
 
@@ -235,12 +240,11 @@ check prints paths, report them, with the paths, before you hand the directory o
 discard, report them anyway: the work is part of what the human asked to lose, and the paths are
 their last chance to say stop. Commit them or carry them over only if they asked.
 
-**Whose workspace it is decides who deletes it.** If `WORKSPACE` is a sibling of `main` under the
-wrapper — the placement `/skill:using-jj-workspaces` Step 1 creates — it is a workspace in the
-standard placement, and the hand-off below covers it. If `WORKSPACE` is the wrapper or
-`<wrapper>/main`, there is no isolated workspace at all, so the hand-off is the store report alone.
-If it lies outside the wrapper layout, your host environment or your human partner created it:
-never forget a workspace you did not create, and leave it in place.
+**Whose workspace it is decides who deletes it.** A workspace in the standard placement — a
+sibling of `main` under the wrapper — is the one the hand-off below covers. If `WORKSPACE` is
+the wrapper or `<wrapper>/main`, there is no isolated workspace at all, so the hand-off is the
+store report alone. If it lies outside the wrapper layout, your host environment or your human
+partner created it: never forget a workspace you did not create, and leave it in place.
 
 **End with the hand-off**, in every case: say where the workspace is, that the store is clean —
 no bookmark of ours, no change of ours left behind — and that the directory may now be deleted by
@@ -251,7 +255,7 @@ remove.
 
 - **`/skill:subagent-driven-development`** - After all tasks complete, this skill finishes the work
 - **`/skill:executing-plans`** - After all batches complete, this skill finishes the work
-- **`/skill:using-jj-workspaces`** - Cleans up the workspace created by that skill
+- **`/skill:using-jj-workspaces`** - Creates the isolated workspace this skill reports on and hands off
 
 ## Reference material
 
