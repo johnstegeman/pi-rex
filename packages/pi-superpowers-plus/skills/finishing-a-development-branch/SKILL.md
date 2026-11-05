@@ -251,6 +251,79 @@ no bookmark of ours, no change of ours left behind — and that the directory ma
 whoever owns it. The store is what this skill makes clean; the directory is not this skill's to
 remove.
 
+## Step 8: After the Merge
+
+**Runs at the end of Option 2, when your human partner says the PR is merged**, and cold when they
+name this skill and say an earlier one merged. It touches the store only: it deletes no directory,
+forgets no workspace, and removes no tab.
+
+**Confirm the merge was a squash**, because everything below rests on that:
+`gh repo view --json squashMergeAllowed,rebaseMergeAllowed`. If rebase is still allowed, say that
+Option 2's no-divergence guarantee rests on squash, and let your human partner decide what to do
+about a merge that may have been replayed instead.
+
+**Name the two commits the proof compares.** The merge commit is the one the forge wrote:
+`main@origin` immediately after a merge, and for an older one the PR's own `mergeCommit.oid`, from
+`gh pr list --state merged --limit 50 --json number,headRefName,mergeCommit`, fetched so the object
+is local. The leftover is this branch's local tip — by change id, or by commit id when a
+`--delete-branch` fetch already abandoned the change and its change id stopped resolving. Capture
+that tip's commit id before the merge whenever you can: it is the only name that survives.
+
+```bash
+jj git fetch
+scripts/jj-finish-audit pair <merge-commit> <leftover>
+```
+
+The script is **read-only**: it answers for the store of the workspace it runs in, and prints what
+it found instead of running anything. It leaves `jj bookmark delete` and `jj abandon` to you, in
+the open, one command at a time. **`verdict: safe-to-delete` with exit status 0 is the only
+pass.** Anything else stops the run and is reported: `verdict: do-not-delete` exits 1, and so
+does every check the script could not run, because a failed diff prints nothing and reading that
+nothing as clean is the one way this doctrine loses work. If the fetch already abandoned the branch,
+there is nothing left to prove and nothing left to delete — say so, and go to the report.
+
+**Verify the base, and only the base:** `jj log -r 'main | main@origin'`. A tracked `main`
+fast-forwards on fetch; if it lagged, `jj bookmark set main -r main@origin`, and never move `main`
+back. Move the primary `main` workspace onto `main@origin` only when it is provably empty —
+`jj diff --from @- --to @ --name-only` prints nothing and `@` has no description. Every other
+workspace is a report, not a target.
+
+**Delete only what the proof covered**, one command at a time, saying which one you are running:
+
+```bash
+jj bookmark delete <feature-bookmark>
+jj abandon <change-id>…    # every change the proof covered, tip first
+```
+
+`jj abandon` rebases descendants and never reaches ancestors, so that list is the whole branch.
+Never delete a history branch your human partner chose to keep, and never remove the remote branch
+on your own: that is `--delete-branch` at merge time or an explicit request, because it is a push.
+
+**Report the end state and hand the directory off.** Say what the bookmarks and each workspace now
+hold, and that the directory may be deleted by whoever owns it: Step 7's hand-off applies unchanged.
+
+Three findings stop the run instead of inviting a judgment call. **A workspace reporting `dirty=yes`
+is reported, never moved** — its uncommitted work lives in `@`, outside every bookmark and every
+`@-` range, so nothing downstream can recover it. **A bookmark that exists only as an `@origin` twin
+is reported, not deleted** — its local copy is already gone, and the remote name is your human
+partner's to deal with. **A repo with no `main@origin` stops the run** — `state` prints `base=none`,
+and there is no base to compare against, so ask instead of inventing one.
+
+### Cold start: a merge you did not watch
+
+When the merge happened in an earlier session, run `scripts/jj-finish-audit state` after the fetch.
+It inventories the store: divergent commits with both their ids, every local bookmark with whether
+its `@origin` is still present, and every workspace with its `@`, its base and whether it is dirty.
+**It is an inventory, not a verdict, and it exits 0 either way** — a read that failed prints nothing
+for the lines it could not answer and says why on stderr, so non-empty stderr means the picture is
+incomplete. Stop and report that, rather than sweeping a partial one. `main` never appears in its
+bookmark list, because `main` is the base it measures against; the dolt `__dolt_remote_info__`
+bookmark does, and it is noise, not a leftover.
+
+Then work the inventory one item at a time, and never on the strength of the inventory alone: each
+leftover it names gets the same `scripts/jj-finish-audit pair` proof against its own merge commit,
+same exit-0 rule, before anything is deleted.
+
 ## Integration
 
 - **`/skill:subagent-driven-development`** - After all tasks complete, this skill finishes the work
@@ -261,3 +334,4 @@ remove.
 
 - [reference/rationalizations.md](reference/rationalizations.md) — the common excuses that lead to skipping tests, merging without consent, or over-cleaning workspaces, and the reality that counters each.
 - [reference/quick-reference.md](reference/quick-reference.md) — the option-by-option summary of merge, push, workspace, and bookmark-cleanup behavior.
+- [scripts/jj-finish-audit](scripts/jj-finish-audit) — the read-only audit behind Step 8: `pair` proves a leftover holds no work its merge commit does not, `state` prints the cold-start inventory.

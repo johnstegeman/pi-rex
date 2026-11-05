@@ -428,4 +428,53 @@ test("the finishing skill hands the workspace off instead of deleting it", () =>
   );
 });
 
+// ----- Step 8: prove, then delete, then hand off (design §4) -----
+// Option 2 ends on the human's word that the PR merged, and the doctrine is that nothing is
+// deleted until a mechanical proof says the leftover holds no work the merge commit does not.
+// The proof is `jj-finish-audit pair`, the cold start is `jj-finish-audit state`, and both are
+// read-only — so these pins are the wiring: the two subcommands, the exit-code rule, and the
+// three cases where the prose must stop instead of sweep.
+test("the finishing skill pins the post-merge doctrine to the script", () => {
+  const src = readFileSync(join(root, "skills", "finishing-a-development-branch", "SKILL.md"), "utf8");
+  for (const required of [
+    "jj-finish-audit pair",
+    "jj-finish-audit state",
+    "Step 8: After the Merge",
+    "do-not-delete",
+  ]) {
+    assert.ok(src.includes(required), `finishing-a-development-branch is missing ${required}`);
+  }
+});
+
+test("Step 8 proves before it deletes, and stops instead of sweeping", () => {
+  const src = readFileSync(join(root, "skills", "finishing-a-development-branch", "SKILL.md"), "utf8");
+  // Flatten whitespace and scope to the section: these phrases live in prose wrapped at ~100
+  // columns, so a literal-space match would pin the wrap point rather than the content.
+  const start = src.indexOf("## Step 8: After the Merge");
+  assert.notEqual(start, -1, "the skill must carry a `## Step 8: After the Merge` section");
+  const next = src.indexOf("\n## ", start + 1);
+  const step8 = src.slice(start, next === -1 ? undefined : next).replace(/\s+/g, " ");
+
+  // The script is read-only, and one exit status is a pass: a failed diff prints nothing, so
+  // empty output alone would read as clean.
+  assert.match(step8, /read-only/);
+  assert.match(step8, /with exit status 0 is the only pass/);
+  // The forge's merge mode is the fact the no-divergence guarantee stands on.
+  assert.match(step8, /squashMergeAllowed/);
+  // A branch the human chose to keep is never swept.
+  assert.match(step8, /history branch/);
+
+  // Review Focus 3, 4 and 5: each stop rule is prose the agent must obey rather than a state
+  // the script can judge.
+  assert.match(step8, /dirty=yes` is reported, never moved/);
+  assert.match(step8, /@origin` twin is reported, not deleted/);
+  assert.match(step8, /no `main@origin` stops the run/);
+
+  // `state` exits 0 either way, so the prose, not the exit status, has to say that a partial
+  // read is a stop — and that the store's dolt bookmark is noise.
+  assert.match(step8, /inventory, not a verdict/);
+  assert.match(step8, /stderr/);
+  assert.match(step8, /__dolt_remote_info__/);
+});
+
 run();
