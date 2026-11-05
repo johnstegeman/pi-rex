@@ -179,6 +179,21 @@ Then create the PR against the base bookmark with `gh pr create`, following the 
 and conventions if present, and report the URL to your human partner — that is where the review
 happens.
 
+**Before you tell your human partner to merge, check the merge shape the forge allows**, because
+everything Step 8 does rests on squash: `gh repo view --json squashMergeAllowed,rebaseMergeAllowed`.
+If `rebaseMergeAllowed` is true, say that the no-divergence guarantee rests on squash alone and let
+them decide — a rebase-merge replays the commits and writes new ones, which is exactly the
+divergence Step 8 then has to sort out.
+
+**Capture the pushed tip's commit id before the merge**, while the name still resolves:
+
+```bash
+jj log -r <name> -T 'commit_id' -n 1   # the branch's tip, before the merge
+```
+
+It is the only name that survives a `--delete-branch` fetch, which abandons the local change and
+leaves its change id unresolvable.
+
 **The merge is theirs.** Say so when you report the URL: the human merges, with
 `gh pr merge <n> --squash --delete-branch` or the green button with squash selected. Never run it
 yourself — the skill acts on their word that a PR is merged, not on its own.
@@ -257,17 +272,20 @@ remove.
 name this skill and say an earlier one merged. It touches the store only: it deletes no directory,
 forgets no workspace, and removes no tab.
 
-**Confirm the merge was a squash**, because everything below rests on that:
-`gh repo view --json squashMergeAllowed,rebaseMergeAllowed`. If rebase is still allowed, say that
-Option 2's no-divergence guarantee rests on squash, and let your human partner decide what to do
-about a merge that may have been replayed instead.
+**Read the merge-mode evidence from the store, not from the forge.** `gh repo view` reports what
+the forge permits — Option 2 asked it before the merge, when the answer could still change what
+happened — never what this PR did, so a repo that allows both shapes says nothing here. What does
+say it: a non-empty `divergent:` from `jj-finish-audit state`, or a `change-id` header still
+surviving on `main@origin` (`jj log -r main@origin -T description`). Either one means this merge
+replayed the commits rather than squashing them, so report it and stop before deleting anything.
 
 **Name the two commits the proof compares.** The merge commit is the one the forge wrote:
 `main@origin` immediately after a merge, and for an older one the PR's own `mergeCommit.oid`, from
 `gh pr list --state merged --limit 50 --json number,headRefName,mergeCommit`, fetched so the object
-is local. The leftover is this branch's local tip — by change id, or by commit id when a
-`--delete-branch` fetch already abandoned the change and its change id stopped resolving. Capture
-that tip's commit id before the merge whenever you can: it is the only name that survives.
+is local. The leftover is this branch's local tip — by change id, or by the commit id you captured
+before the merge in Option 2.
+
+The script is not on `PATH`. Run it from this skill's directory:
 
 ```bash
 jj git fetch
@@ -279,14 +297,20 @@ it found instead of running anything. It leaves `jj bookmark delete` and `jj aba
 the open, one command at a time. **`verdict: safe-to-delete` with exit status 0 is the only
 pass.** Anything else stops the run and is reported: `verdict: do-not-delete` exits 1, and so
 does every check the script could not run, because a failed diff prints nothing and reading that
-nothing as clean is the one way this doctrine loses work. If the fetch already abandoned the branch,
-there is nothing left to prove and nothing left to delete — say so, and go to the report.
+nothing as clean is the one way this doctrine loses work. Exit status 2 prints no `verdict:` line
+at all — the revision you named does not resolve — so there is no verdict to wait for: fix the
+name, or stop.
+
+**If a `--delete-branch` fetch already abandoned the branch**, the tree proof still runs on the
+captured commit id and only confirms the abandonment lost nothing; without that commit id there is
+nothing left to prove and nothing left to delete, so say so and go to the report. Never delete on
+the strength of a change id that no longer resolves.
 
 **Verify the base, and only the base:** `jj log -r 'main | main@origin'`. A tracked `main`
 fast-forwards on fetch; if it lagged, `jj bookmark set main -r main@origin`, and never move `main`
 back. Move the primary `main` workspace onto `main@origin` only when it is provably empty —
-`jj diff --from @- --to @ --name-only` prints nothing and `@` has no description. Every other
-workspace is a report, not a target.
+`jj diff --from @- --to @ --name-only` prints nothing and `@` has no description — and move it by
+running `jj new main@origin` in that workspace. Every other workspace is a report, not a target.
 
 **Delete only what the proof covered**, one command at a time, saying which one you are running:
 

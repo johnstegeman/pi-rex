@@ -459,8 +459,26 @@ test("Step 8 proves before it deletes, and stops instead of sweeping", () => {
   // empty output alone would read as clean.
   assert.match(step8, /read-only/);
   assert.match(step8, /with exit status 0 is the only pass/);
-  // The forge's merge mode is the fact the no-divergence guarantee stands on.
-  assert.match(step8, /squashMergeAllowed/);
+  // `gh repo view` reports what the forge permits, never what this PR did, so the merge-mode
+  // check belongs in Option 2, before the human merges (design §5). Step 8 reads the store's own
+  // evidence instead: divergence, or a change-id header only a replayed merge leaves behind.
+  assert.ok(!step8.includes("squashMergeAllowed"), "the merge-mode check must run before the merge, not after it");
+  assert.match(step8, /divergent:/);
+  assert.match(step8, /change-id/);
+  const option2Start = src.indexOf("### Option 2: Push and Create PR");
+  assert.notEqual(option2Start, -1, "the skill must carry Option 2");
+  const option2End = src.indexOf("### Option 3", option2Start);
+  const option2 = src.slice(option2Start, option2End === -1 ? undefined : option2End).replace(/\s+/g, " ");
+  assert.match(option2, /squashMergeAllowed/);
+  // The tip's commit id is the only name a `--delete-branch` fetch leaves resolvable, so the
+  // deadline for capturing it is before the merge, not after.
+  assert.match(option2, /Capture the pushed tip's commit id before the merge/);
+
+  // The exit contract has three outcomes, not two: a revision that does not resolve is exit 2
+  // with no verdict line at all, so waiting for one hangs on the Review Focus 2 case.
+  assert.match(step8, /Exit status 2 prints no `verdict:` line/);
+  // The script is a relative path and the agent's cwd is elsewhere: anchor it once.
+  assert.match(step8, /from this skill's directory/);
   // A branch the human chose to keep is never swept.
   assert.match(step8, /history branch/);
 
