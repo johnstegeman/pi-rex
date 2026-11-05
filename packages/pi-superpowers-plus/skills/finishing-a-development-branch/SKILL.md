@@ -106,7 +106,8 @@ include it. Then rebuild the branch's tree as one change on the current remote b
 
 ```bash
 jj git fetch
-TIP=<tip-commit-or-change-id>   # the branch's last committed change, captured before anything moves
+# commit what is uncommitted in @ first, then capture the tip
+TIP=<tip-commit-or-change-id>   # the branch's last committed change, once @ is clean
 jj new main@origin              # a fresh change on the current remote base
 jj restore --from "$TIP"        # the whole branch's tree, collapsed into that one change
 jj commit -m "<message>"        # compose the message with your human partner first
@@ -154,9 +155,8 @@ cannot get the steps to succeed, stop and ask the user for advice.
 
 **Ask nothing about PR shape.** There is one shape: push the branch's real commits and let
 GitHub squash them. Squashing locally makes a new tip that is a sibling of the old one, and a
-rebase-merge of that pair is exactly how this repo ended up with four divergent commits under two
-change ids. GitHub's own squash writes the commit itself, with no `change-id` header, so nothing
-diverges.
+rebase-merge of that pair is how a local squash turns into divergence. GitHub's own squash
+writes the commit itself, with no `change-id` header, so nothing diverges.
 
 **Compose the PR title and body first, and show them to your human partner before creating the
 PR.** GitHub copies them into the squash commit verbatim, so they *are* the permanent message on
@@ -196,7 +196,7 @@ leaves its change id unresolvable.
 
 **The merge is theirs.** Say so when you report the URL: the human merges, with
 `gh pr merge <n> --squash --delete-branch` or the green button with squash selected. Never run it
-yourself — the skill acts on their word that a PR is merged, not on its own.
+yourself — the skill acts only on their word that the PR is merged.
 
 Keep the workspace — your human partner iterates on PR feedback there.
 
@@ -323,7 +323,7 @@ running `jj new main@origin` in that workspace. Every other workspace is a repor
 
 ```bash
 jj bookmark delete <feature-bookmark>
-TIP=<the commit id you captured in Option 2>   # the pushed tip, read before the merge
+TIP=<the branch's tip — the commit id captured in Option 2, or its change id>   # cold has no capture
 jj log -r "main@origin..$TIP" --no-graph -T 'change_id.short() ++ "\n"'   # the whole branch
 jj abandon <those change ids>   # every one the list printed, tip first
 ```

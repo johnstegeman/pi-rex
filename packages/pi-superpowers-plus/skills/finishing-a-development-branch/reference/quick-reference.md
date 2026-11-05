@@ -24,14 +24,16 @@ jj commit -m "<message>"        # composed with your human partner first
 Run the suite on the collapsed change; if it fails, stop with the branch's changes and bookmark
 where they are — nothing has been pushed, and one `jj undo` takes the collapse back. Then
 `jj bookmark set main -r @-` and `jj git push -b main`. Once the push lands, abandon the originals:
-`jj log -r "main@origin..$TIP"` lists them, `jj abandon` takes every change id it printed, tip
-first, and `jj bookmark delete` takes the feature bookmark if it is still there — an empty list
-means there is nothing to abandon, so the delete is the whole cleanup.
+`jj log -r "main@origin..$TIP" --no-graph -T 'change_id.short() ++ "\n"'` lists them, `jj abandon`
+takes every change id it printed, tip first, and `jj bookmark delete` takes the feature bookmark if
+it is still there — an empty list means there is nothing to abandon, so the delete is the whole
+cleanup.
 
-Option 2 has one shape, not two. Push the branch's real commits — `jj bookmark set <name> -r @-`,
-`jj git push -b <name>` — and let GitHub squash them; a tip squashed locally is a sibling of the
-old one, and a rebase-merge of that pair is exactly how this repo grew four divergent commits under
-two change ids. The PR title and body become the commit body GitHub copies onto `main`, so compose
+Option 2 has one shape, not two. Run the repo's CI checks locally first, if `.github/workflows`
+holds any, and open no PR until they pass. Then push the branch's real commits —
+`jj bookmark set <name> -r @-`, `jj git push -b <name>` — and let GitHub squash them; a tip squashed
+locally is a sibling of the old one, and a rebase-merge of that pair is how a local squash turns
+into divergence. The PR title and body become the commit body GitHub copies onto `main`, so compose
 them and show them to your human partner before `gh pr create`, with no heredoc. Capture the pushed
 tip's commit id before the merge — after a `--delete-branch` fetch its change id stops resolving,
 and that commit id is what Step 8's proof still compares. Check the merge shapes the forge allows
@@ -42,11 +44,13 @@ runs on their word that it happened.
 
 Step 8's proof is `jj-finish-audit pair <merge-commit> <leftover>`, invoked as
 `bash <this skill's directory>/scripts/jj-finish-audit …` from the workspace whose store it
-audits: `verdict: safe-to-delete` with exit 0 is the only pass, and non-zero never is. The
-script is read-only, and the `jj bookmark delete` and `jj abandon` stay with the agent, one
-command at a time. Cold, `jj-finish-audit state` prints the inventory of divergence, bookmarks
-and workspaces and judges nothing; a dirty workspace, an `@origin`-only bookmark and a repo with
-no `main@origin` are each a stop and a report, not a judgment call.
+audits, after a `jj git fetch`: `verdict: safe-to-delete` with exit 0 is the only pass, and
+non-zero never is. The script is read-only, and the `jj bookmark delete` and `jj abandon` stay with
+the agent, one command at a time. Cold, `jj-finish-audit state` prints the inventory of
+divergence, bookmarks and workspaces and judges nothing — but a `divergent:` count above zero is
+what signals a replayed merge, and non-empty stderr means the inventory is incomplete: stop and
+report. A dirty workspace, an `@origin`-only bookmark and a repo with no `main@origin` are each a
+stop and a report, not a judgment call.
 
 jj's push is lease-guarded by itself and has **no** force flag — not `--force`, not
 `--force-with-lease`. A rejected push means the remote moved, so fetch and resolve.

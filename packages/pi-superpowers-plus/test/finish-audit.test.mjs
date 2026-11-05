@@ -19,7 +19,7 @@
 // jj is required rather than skipped, so the suite can never pass by testing nothing.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { test } from "node:test";
@@ -413,6 +413,9 @@ test("state counts divergence from a real divergent pair", (t) => {
 
   const r = audit(dir, ["state"]);
   assert.equal(r.status, 0, `an inventory never gates: ${r.stdout}${r.stderr}`);
+  // The divergence is real, so nothing here is a failed read: Step 8 treats any stderr as
+  // "the picture is incomplete — stop", and a jj hint leaking in would trip that rule.
+  assert.equal(r.stderr, "", `a real divergence is an answer, not a failed read: ${r.stderr}`);
   assert.match(r.stdout, /^divergent: 2$/m, `both halves of the pair are counted: ${r.stdout}`);
 
   const lines = r.stdout.split("\n").filter((line) => line.startsWith("  "));
@@ -508,6 +511,42 @@ test("state reports workspaces with base and dirtiness", (t) => {
     /^workspace: w2 @=[0-9a-f]+ base=other dirty=no$/m,
     `a workspace ahead of the base is still reported, clean: ${after.stdout}`,
   );
+});
+
+test("state reports a workspace whose root is gone, and keeps reporting the rest", (t) => {
+  const { dir, remote } = repoWithOrigin();
+  const wsParent = mkdtempSync(join(tmpdir(), "finish-audit-ws-gone-"));
+  const ws2 = join(wsParent, "w2");
+  t.after(() => {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(remote, { recursive: true, force: true });
+    rmSync(wsParent, { recursive: true, force: true });
+  });
+
+  jj(dir, "workspace", "add", "--colocate", ws2, "--name=w2");
+  // jj reports its own resolved root, and on macOS `/var` is a symlink into `/private/var`,
+  // so the expected path is the real one — taken while the directory still exists.
+  const wsReal = realpathSync(ws2);
+  // A workspace whose directory is gone is still registered in the store: `jj workspace list`
+  // names it, so `state` must say it could not read it rather than drop it silently or invent
+  // a line for it. Non-empty stderr is Step 8's "the picture is incomplete — stop".
+  rmSync(ws2, { recursive: true, force: true });
+
+  const r = audit(dir, ["state"]);
+  assert.equal(r.status, 0, `an inventory never gates: ${r.stdout}${r.stderr}`);
+  assert.match(
+    r.stderr,
+    new RegExp(`^error: workspace w2 cannot be read at ${wsReal}$`, "m"),
+    `the unreadable workspace is named, not dropped: ${r.stderr}`,
+  );
+  // The failure is per-workspace: the one that can be read is still reported, so a cold start
+  // with one broken workspace is a complete picture of everything else.
+  assert.match(
+    r.stdout,
+    /^workspace: default @=[0-9a-f]+ base=main@origin dirty=no$/m,
+    `the surviving workspace is still inventoried: ${r.stdout}`,
+  );
+  assert.doesNotMatch(r.stdout, /^workspace: w2 /m, `no line for a workspace it could not read: ${r.stdout}`);
 });
 
 test("state reports base=none when main@origin does not resolve", (t) => {
