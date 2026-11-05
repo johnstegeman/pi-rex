@@ -46,11 +46,17 @@ Step 8's proof is `jj-finish-audit pair <merge-commit> <leftover>`, invoked as
 `bash <this skill's directory>/scripts/jj-finish-audit …` from the workspace whose store it
 audits, after a `jj git fetch`: `verdict: safe-to-delete` with exit 0 is the only pass, and
 non-zero never is. The script is read-only, and the `jj bookmark delete` and `jj abandon` stay with
-the agent, one command at a time. Cold, `jj-finish-audit state` prints the inventory of
-divergence, bookmarks and workspaces and judges nothing — but a `divergent:` count above zero is
-what signals a replayed merge, and non-empty stderr means the inventory is incomplete: stop and
-report. A dirty workspace, an `@origin`-only bookmark and a repo with no `main@origin` are each a
-stop and a report, not a judgment call.
+the agent, one command at a time. A `--delete-branch` fetch can revert the tree that holds the
+script before it runs, so extract it by its **repo-root-relative** path, with the extraction joined
+to the run by `&&` — a failed extraction still creates the file, and `bash` exits 0 on an empty
+script: `jj file show -r main@origin <skill-dir>/scripts/jj-finish-audit > "$STAGED" &&
+bash "$STAGED" pair <merge-commit> <leftover>`. "Not on `main`" is not the sweep operand — old
+leftovers are history unless `pair` has proven them, and a clean end state is one `@` per workspace
+(a dirty `@` reported, never swept) plus the dolt remote-info commit, which nothing removes. Cold,
+`jj-finish-audit state` prints the inventory of divergence, bookmarks and workspaces and judges
+nothing — but a `divergent:` count above zero is what signals a replayed merge, and non-empty stderr
+means the inventory is incomplete: stop and report. A dirty workspace, an `@origin`-only bookmark and
+a repo with no `main@origin` are each a stop and a report, not a judgment call.
 
 jj's push is lease-guarded by itself and has **no** force flag — not `--force`, not
 `--force-with-lease`. A rejected push means the remote moved, so fetch and resolve.

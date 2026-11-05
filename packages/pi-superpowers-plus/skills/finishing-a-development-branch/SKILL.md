@@ -299,6 +299,29 @@ jj git fetch
 bash <this skill's directory>/scripts/jj-finish-audit pair <merge-commit> <leftover>
 ```
 
+**A `--delete-branch` fetch can take the audit with it.** That fetch abandons the branch's changes
+and reverts the working copy to `main`, so the path above answers `No such file or directory`
+(exit 127) whenever the tree it resolved into held the only copy — a workspace copy of this skill,
+or a package checkout older than the script. Nothing committed is lost: the merge is what put the
+script on `main@origin`, and a squash carries the branch's tree there, so the copy to run is the
+one in the merged commit. Extract it by the same path **relative to the repo root** — `jj file
+show` takes a fileset, so an absolute path outside the repo (which is where pi loads this skill
+from, in its installed package) fails with `Failed to parse fileset`:
+
+```bash
+# in the workspace, after the fetch; <skill-dir> is this skill's directory from the repo root
+STAGED=$(mktemp)
+jj file show -r main@origin <skill-dir>/scripts/jj-finish-audit > "$STAGED" &&
+  bash "$STAGED" pair <merge-commit> <leftover>
+```
+
+The `&&` is what carries the refusal, and it is not decoration: a redirect creates the file even
+when `jj file show` fails (`Error: No such path: …` for a wrong path, `Failed to parse fileset` for
+one outside the repo), and `bash` runs an empty script happily — exit 0 printing nothing, which is
+the silence this step must never read as a verdict. An extraction that failed is a proof that was
+not made: fix the path, or stop. Either way nothing is deleted on it. `mktemp` rather than one
+fixed name, because two sessions finishing two PRs would otherwise share the staged copy.
+
 The script is **read-only**: it answers for the store of the workspace it runs in, and prints what
 it found instead of running anything. It leaves `jj bookmark delete` and `jj abandon` to you, in
 the open, one command at a time. **`verdict: safe-to-delete` with exit status 0 is the only
@@ -333,6 +356,46 @@ so abandoning only the tip leaves the rest of the branch behind while Step 8 goe
 success — the list above is what makes the abandon complete. Never delete a history branch your
 human partner chose to keep, and never remove the remote branch on your own: that is
 `--delete-branch` at merge time or an explicit request, because it is a push.
+
+**Old leftovers are history, and staying is a clean end state.** The list above is the whole of what
+this step cleans. A leftover from work that landed before this branch is not this branch's to sweep
+without its own `pair` proof; the cold start's inventory is a list you may act on under that rule,
+never a list you must clear, and leaving it costs nothing.
+
+**"Not on `main`" is not the sweep operand.** The obvious next command,
+`jj abandon 'all() ~ ::main@origin'`, fails on a repo that syncs beads through git, and it refuses
+the whole revset rather than the one commit that cannot move:
+
+```
+Error: Commit a735aed4e86d is immutable
+Hint: Could not modify commit: rululzuq a735aed4 __dolt_remote_info__@origin | dolt remote info
+Hint: This operation would rewrite 1 immutable commits.
+```
+
+`__dolt_remote_info__@origin` has no local counterpart, so it is an **untracked** remote bookmark —
+untracked remote bookmarks and tags are what jj's immutable set holds besides `trunk()`. Nothing
+this step does removes it: it is beads' data, and it is expected in a clean end state. The same
+revset also matches every workspace's empty `@`, so abandoning one rewrites that workspace,
+including the ones you are not standing in. If your human partner asks for a sweep anyway, three
+things have to hold and the operand is only the first:
+
+```bash
+HEADS=$(jj workspace list -T 'target.change_id().short() ++ "\n"' | paste -sd'|' -)
+jj abandon "(all() ~ ::main@origin) & mutable() ~ ($HEADS)"
+```
+
+`mutable()` is jj's own name for "outside the immutable set", and the heads come from the store,
+not from memory. **Read that list before you run it**: it still contains every change of a branch
+that has not merged yet, and a sweep asked for while another PR is in flight abandons that PR's
+work. And the exclusion spares the heads from being abandoned, not from being rewritten —
+abandoning one of their ancestors rebases them, which leaves any workspace holding unmerged work
+stale (`jj workspace update-stale` in each). So this operand is for leftovers `pair` has already
+proven, and it is never a substitute for the proof.
+
+What is left after a run like that is the irreducible end state: one empty `@` per workspace —
+counted from `jj workspace list`, the one you are standing in included — plus the dolt commit. Read
+`jj log` against that and not against "only `main`": a workspace whose `@` is dirty is reported and
+left alone, never swept, and calling any of it leftovers is what invites the sweep above.
 
 **Two refusals the live run hit, both around a history branch.** A divergent local copy that a
 remote bookmark still names is **immutable**: `jj abandon` refuses it until the remote branch is
