@@ -292,6 +292,9 @@ Environment detection becomes `jj workspace list` + `jj bookmark list` — which
 and does `@` carry a bookmark — and the "detached HEAD" case disappears as a concept: a change
 without a bookmark is the jj equivalent, and the menu stays a menu.
 
+**Superseded in part:** this section's pre-squash flow is superseded by
+`docs/superpowers/specs/2026-11-05-jj-finishing-doctrine-design.md` §3.
+
 ## 4. Keeping the doctrine executable
 
 A new `test/no-git.test.mjs` in the package:
