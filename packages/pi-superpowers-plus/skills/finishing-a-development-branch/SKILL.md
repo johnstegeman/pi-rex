@@ -41,7 +41,8 @@ else
   SHARED=$(cd "$ROOT/.jj/repo" && pwd -P)
 fi
 WRAPPER=$(dirname "$(dirname "$SHARED")")
-# Capture now, while still inside the workspace — Step 7 needs these after you cd out
+# Capture now, while this shell is still in the workspace — Step 7 reads these from a (cd …)
+# subshell, and the discard path cds to $WRAPPER before it abandons
 WORKSPACE=$ROOT
 jj workspace list
 jj bookmark list -r @     # does @ carry a bookmark?
@@ -98,11 +99,10 @@ move all of it: `jj rebase -b @ -o main@origin`, where `-b` takes the change and
 flag is `-o`/`--onto`, never `-d`. This path does not rebase, though: a local merge has no forge
 to squash for it, so the branch collapses first, and `main` must read as one commit.
 
-One recipe, and every step of it is visible in the log. Capture the branch's tip before you start
-— it is what you abandon afterwards — then rebuild the branch's tree as one change on the current
-remote base. Commit anything uncommitted in `@` first: `jj new` folds the working copy's dirty
-snapshot into the branch, and this path abandons the branch's originals, so uncommitted work
-would be discarded with them.
+One recipe, and every step of it is visible in the log. Commit anything uncommitted in `@` first,
+then capture the branch's tip — it is what you abandon afterwards — because `jj new` folds that
+dirty snapshot into the branch and this path abandons the branch's originals, so `$TIP` has to
+include it. Then rebuild the branch's tree as one change on the current remote base.
 
 ```bash
 jj git fetch
@@ -323,8 +323,8 @@ running `jj new main@origin` in that workspace. Every other workspace is a repor
 
 ```bash
 jj bookmark delete <feature-bookmark>
-# $TIP is the tip captured in Option 2; the list is the whole branch
-jj log -r "main@origin..$TIP" --no-graph -T 'change_id.short() ++ "\n"'
+TIP=<the commit id you captured in Option 2>   # the pushed tip, read before the merge
+jj log -r "main@origin..$TIP" --no-graph -T 'change_id.short() ++ "\n"'   # the whole branch
 jj abandon <those change ids>   # every one the list printed, tip first
 ```
 
@@ -340,9 +340,10 @@ gone, and removing a remote branch is a push, so it is your human partner's call
 `jj git push --deleted` only queues deletions jj already tracked, while
 `gh api -X DELETE repos/<owner>/<repo>/git/refs/heads/<branch>` is the reliable route. And
 abandoning a divergent copy **rewrites its descendants**, which is how a deliberately-kept history
-branch came back conflicted: rebase the descendants onto the merged twin first
-(`jj rebase -s <first child> -o <merged twin>` — identical trees, so conflict-free), then abandon
-the now-childless copy. `jj undo` is the way back if it goes wrong.
+branch came back conflicted: rebase its descendants onto the merged twin first
+(`jj rebase -s 'children(<copy>)' -o <merged twin>` — every child of the copy in one source, and
+identical trees, so conflict-free), then abandon the now-childless copy. `jj undo` is the way back
+if it goes wrong.
 
 **Report the end state and hand the directory off.** Say what the bookmarks and each workspace now
 hold, and that the directory may be deleted by whoever owns it: Step 7's hand-off applies unchanged.

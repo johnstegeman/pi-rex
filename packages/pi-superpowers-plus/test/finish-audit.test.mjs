@@ -384,6 +384,9 @@ test("state reports an empty store without inventing anything", (t) => {
 
   const r = audit(dir, ["state"]);
   assert.equal(r.status, 0, `an inventory never gates: ${r.stdout}${r.stderr}`);
+  // Step 8 reads non-empty stderr as "the picture is incomplete — stop", so a healthy store must
+  // produce none: an inventory this quiet is the only kind worth acting on.
+  assert.equal(r.stderr, "", `a healthy inventory says why only when a read failed: ${r.stderr}`);
   assert.match(r.stdout, /^divergent: 0$/m, `nothing is divergent here: ${r.stdout}`);
   // One line per local bookmark, two-space padding is the divergent block's alone — a stray
   // indented line here would read as a divergent commit that does not exist.
@@ -438,6 +441,7 @@ test("state reports bookmark origin presence", (t) => {
   const r = audit(dir, ["state"]);
   assert.equal(r.status, 0, `an inventory never gates: ${r.stdout}${r.stderr}`);
   assert.match(r.stdout, /^bookmark: feat\/pushed origin=present$/m, `a pushed bookmark has an origin: ${r.stdout}`);
+  assert.equal(r.stderr, "", `a healthy inventory says why only when a read failed: ${r.stderr}`);
   assert.match(r.stdout, /^bookmark: feat\/local origin=absent$/m, `an unpushed one does not: ${r.stdout}`);
   // `main` is the base the report compares against, never a leftover to sweep.
   assert.doesNotMatch(r.stdout, /^bookmark: main\b/m, `main is excluded from the report: ${r.stdout}`);
@@ -480,6 +484,8 @@ test("state reports workspaces with base and dirtiness", (t) => {
 
   const r = audit(dir, ["state"]);
   assert.equal(r.status, 0, `an inventory never gates: ${r.stdout}${r.stderr}`);
+  // Both reads of this fixture are healthy, so any stderr here would stop the sweep it feeds.
+  assert.equal(r.stderr, "", `a healthy inventory says why only when a read failed: ${r.stderr}`);
   assert.match(
     r.stdout,
     /^workspace: w2 @=[0-9a-f]+ base=main@origin dirty=yes$/m,
@@ -496,6 +502,7 @@ test("state reports workspaces with base and dirtiness", (t) => {
   jj(ws2, "commit", "-m", "work in w2");
   const after = audit(dir, ["state"]);
   assert.equal(after.status, 0, `an inventory never gates: ${after.stdout}${after.stderr}`);
+  assert.equal(after.stderr, "", `a healthy inventory says why only when a read failed: ${after.stderr}`);
   assert.match(
     after.stdout,
     /^workspace: w2 @=[0-9a-f]+ base=other dirty=no$/m,
