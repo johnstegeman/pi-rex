@@ -397,4 +397,19 @@ test("the CHANGELOG's [Unreleased] formula bullet matches the shipped formula ve
   );
 });
 
+// ----- one PR shape (docs/superpowers/specs/2026-11-05-jj-finishing-doctrine-design.md §3.1) -----
+// Option 2 used to offer two PR shapes, and pre-squashed locally for one of them. A local squash
+// makes the new tip a sibling of the old one, which is how a rebase-merge produced divergence (§2).
+// The doctrine is one shape now: push the branch's real commits and let GitHub squash them, and the
+// merge is the human's. The pin is that the squash machinery is gone and the forge merge is named.
+test("the finishing skill has one PR shape: squash on the forge", () => {
+  const src = readFileSync(join(root, "skills", "finishing-a-development-branch", "SKILL.md"), "utf8");
+  for (const gone of ["--allow-backwards", "jj squash --from", "Which PR shape?"]) {
+    assert.ok(!src.includes(gone), `finishing-a-development-branch still contains ${gone}`);
+  }
+  for (const required of ["gh pr merge", "--squash", "Compose the PR title and body"]) {
+    assert.ok(src.includes(required), `finishing-a-development-branch is missing ${required}`);
+  }
+});
+
 run();

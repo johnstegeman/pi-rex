@@ -127,54 +127,36 @@ If there are any CI checks set up in Github, (eg in .github/workflows), you must
 them and re-run the checks before continuing. Do not create a PR until the checks succeed. If you
 cannot get the steps to succeed, stop and ask the user for advice.
 
-**PR shape — ask before pushing:**
+**Ask nothing about PR shape.** There is one shape: push the branch's real commits and let
+GitHub squash them. Squashing locally makes a new tip that is a sibling of the old one, and a
+rebase-merge of that pair is exactly how this repo ended up with four divergent commits under two
+change ids. GitHub's own squash writes the commit itself, with no `change-id` header, so nothing
+diverges.
 
-```
-Which PR shape?
+**Compose the PR title and body first, and show them to your human partner before creating the
+PR.** GitHub copies them into the squash commit verbatim, so they *are* the permanent message on
+`main` — the subject from the plan or the spec, the body for the why and the notable pieces, as
+today. No heredoc for the PR body.
 
-1. All changes — the PR shows the branch's full history
-2. Squashed — the PR shows one clean change for the whole thing
-```
-
-For **all changes**, push the bookmark as-is. For **squashed**, collapse the branch to a single
-change first — this rewrites the branch, so it must happen before the push and PR creation, never
-on an already-open PR. The rebuild shape leaves exactly one change, on the branch point:
-
-```bash
-TIP=<tip-change>     # @- before the rebuild: the branch's last committed change
-BASE=<base-change>   # the branch point from Step 3
-jj new "$BASE"       # a fresh empty change on the base
-jj restore --from "$TIP"
-jj commit -m "<one message for the whole change>"
-```
-
-The collapse shape folds every later change into the branch's first one —
-`jj squash --from <tip-change> --into <first-change>` — and leaves the changes it emptied in
-place; abandon them (`jj abandon <change>`) if you use it.
-
-- Compose the single message from the whole change — subject from the
-  plan/spec or the branch's purpose, body for the why and the notable pieces —
-  and show it to your human partner before committing.
-- Only squash a branch no one else has based work on. The original changes
-  remain recoverable from `jj op log`, and `jj undo` puts them back.
-
-Then name the work and push:
+Then name the work and push it:
 
 ```bash
-jj bookmark set <name> -r @-    # create-or-move; after a squash add --allow-backwards
+jj bookmark set <name> -r @-    # create-or-move; the branch keeps its real commits
 jj git push -b <name>
 ```
 
 jj's push is lease-guarded on its own — it moves the remote bookmark only if the remote's state
 matches what jj last fetched, the same guarantee git spells with a lease-guarded force push — and
-**jj has no force flag to pass**, not even a leased one. A rewritten branch pushes normally. If a
-push is rejected, the remote moved: `jj git fetch`, resolve, push again.
+**jj has no force flag to pass**, not even a leased one. If a push is rejected, the remote moved:
+`jj git fetch`, resolve, push again.
 
-Then create the pull/merge request against the base bookmark with the forge's
-tooling — its CLI if one is available, or the creation URL most forges
-print when you push — following the repo's PR template and conventions if
-present, and report the URL to your human partner. Do not use a heredoc
-for the PR body.
+Then create the PR against the base bookmark with `gh pr create`, following the repo's PR template
+and conventions if present, and report the URL to your human partner — that is where the review
+happens.
+
+**The merge is theirs.** Say so when you report the URL: the human merges, with
+`gh pr merge <n> --squash --delete-branch` or the green button with squash selected. Never run it
+yourself — the skill acts on their word that a PR is merged, not on its own.
 
 Keep the workspace — your human partner iterates on PR feedback there.
 
