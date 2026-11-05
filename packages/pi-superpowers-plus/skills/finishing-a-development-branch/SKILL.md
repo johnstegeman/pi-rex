@@ -259,7 +259,8 @@ their last chance to say stop. Commit them or carry them over only if they asked
 sibling of `main` under the wrapper — is the one the hand-off below covers. If `WORKSPACE` is
 the wrapper or `<wrapper>/main`, there is no isolated workspace at all, so the hand-off is the
 store report alone. If it lies outside the wrapper layout, your host environment or your human
-partner created it: never forget a workspace you did not create, and leave it in place.
+partner created it: this skill forgets no workspace at all, whose ever it is, and leaves it in
+place.
 
 **End with the hand-off**, in every case: say where the workspace is, that the store is clean —
 no bookmark of ours, no change of ours left behind — and that the directory may now be deleted by
@@ -272,12 +273,16 @@ remove.
 name this skill and say an earlier one merged. It touches the store only: it deletes no directory,
 forgets no workspace, and removes no tab.
 
-**Read the merge-mode evidence from the store, not from the forge.** `gh repo view` reports what
-the forge permits — Option 2 asked it before the merge, when the answer could still change what
-happened — never what this PR did, so a repo that allows both shapes says nothing here. What does
-say it: a non-empty `divergent:` from `jj-finish-audit state`, or a `change-id` header still
-surviving on `main@origin` (`jj log -r main@origin -T description`). Either one means this merge
-replayed the commits rather than squashing them, so report it and stop before deleting anything.
+**Fetch first, then read the merge-mode evidence from the store, not from the forge.** The fetch
+is what makes `main@origin` and any divergence visible; `gh repo view` reports what the forge
+permits — Option 2 asked it before the merge, when the answer could still change what happened —
+never what this PR did, so a repo that allows both shapes says nothing here. What does say it: a
+`divergent:` count above zero from `jj-finish-audit state`, or the branch's change id still
+sitting on `main@origin` — `jj log -r main@origin --no-graph -T 'change_id.short()'` against the
+same read of the commit id you captured. Equal means the merge replayed the commit; a fresh change
+id means the forge squashed it. There is no `change-id` header to check instead: jj consumes it on
+import, so the comparison is the whole of that evidence. On a replay, report it and stop before
+deleting anything.
 
 **Name the two commits the proof compares.** The merge commit is the one the forge wrote:
 `main@origin` immediately after a merge, and for an older one the PR's own `mergeCommit.oid`, from
@@ -285,11 +290,13 @@ replayed the commits rather than squashing them, so report it and stop before de
 is local. The leftover is this branch's local tip — by change id, or by the commit id you captured
 before the merge in Option 2.
 
-The script is not on `PATH`. Run it from this skill's directory:
+The script is not on `PATH`. Invoke it by path, from the workspace whose store you are auditing —
+the store it answers for is the one it runs in:
 
 ```bash
+# in the workspace
 jj git fetch
-scripts/jj-finish-audit pair <merge-commit> <leftover>
+bash <this skill's directory>/scripts/jj-finish-audit pair <merge-commit> <leftover>
 ```
 
 The script is **read-only**: it answers for the store of the workspace it runs in, and prints what
@@ -316,12 +323,26 @@ running `jj new main@origin` in that workspace. Every other workspace is a repor
 
 ```bash
 jj bookmark delete <feature-bookmark>
-jj abandon <change-id>…    # every change the proof covered, tip first
+# $TIP is the tip captured in Option 2; the list is the whole branch
+jj log -r "main@origin..$TIP" --no-graph -T 'change_id.short() ++ "\n"'
+jj abandon <those change ids>   # every one the list printed, tip first
 ```
 
-`jj abandon` rebases descendants and never reaches ancestors, so that list is the whole branch.
-Never delete a history branch your human partner chose to keep, and never remove the remote branch
-on your own: that is `--delete-branch` at merge time or an explicit request, because it is a push.
+An abandoned tip alone is not enough: `jj abandon` rebases descendants and never reaches ancestors,
+so abandoning only the tip leaves the rest of the branch behind while Step 8 goes on to report
+success — the list above is what makes the abandon complete. Never delete a history branch your
+human partner chose to keep, and never remove the remote branch on your own: that is
+`--delete-branch` at merge time or an explicit request, because it is a push.
+
+**Two refusals the live run hit, both around a history branch.** A divergent local copy that a
+remote bookmark still names is **immutable**: `jj abandon` refuses it until the remote branch is
+gone, and removing a remote branch is a push, so it is your human partner's call —
+`jj git push --deleted` only queues deletions jj already tracked, while
+`gh api -X DELETE repos/<owner>/<repo>/git/refs/heads/<branch>` is the reliable route. And
+abandoning a divergent copy **rewrites its descendants**, which is how a deliberately-kept history
+branch came back conflicted: rebase the descendants onto the merged twin first
+(`jj rebase -s <first child> -o <merged twin>` — identical trees, so conflict-free), then abandon
+the now-childless copy. `jj undo` is the way back if it goes wrong.
 
 **Report the end state and hand the directory off.** Say what the bookmarks and each workspace now
 hold, and that the directory may be deleted by whoever owns it: Step 7's hand-off applies unchanged.
@@ -330,14 +351,19 @@ Three findings stop the run instead of inviting a judgment call. **A workspace r
 is reported, never moved** — its uncommitted work lives in `@`, outside every bookmark and every
 `@-` range, so nothing downstream can recover it. **A bookmark that exists only as an `@origin` twin
 is reported, not deleted** — its local copy is already gone, and the remote name is your human
-partner's to deal with. **A repo with no `main@origin` stops the run** — `state` prints `base=none`,
-and there is no base to compare against, so ask instead of inventing one.
+partner's to deal with. `state` cannot tell the two apart, printing one `bookmark: <name>
+origin=present` line either way, so `jj bookmark list` is what says a live local bookmark is
+there; and that line lingers after your own `jj bookmark delete` until the remote branch is gone
+and you fetch again, which is expected and not a reason to keep sweeping. **A repo with no
+`main@origin` stops the run** — `state` prints `base=none`, and there is no base to compare
+against, so ask instead of inventing one.
 
 ### Cold start: a merge you did not watch
 
-When the merge happened in an earlier session, run `scripts/jj-finish-audit state` after the fetch.
-It inventories the store: divergent commits with both their ids, every local bookmark with whether
-its `@origin` is still present, and every workspace with its `@`, its base and whether it is dirty.
+When the merge happened in an earlier session, run
+`bash <this skill's directory>/scripts/jj-finish-audit state` after the fetch. It inventories the
+store: divergent commits with both their ids, every local bookmark with whether its `@origin` is
+still present, and every workspace with its `@`, its base and whether it is dirty.
 **It is an inventory, not a verdict, and it exits 0 either way** — a read that failed prints nothing
 for the lines it could not answer and says why on stderr, so non-empty stderr means the picture is
 incomplete. Stop and report that, rather than sweeping a partial one. `main` never appears in its
@@ -345,7 +371,7 @@ bookmark list, because `main` is the base it measures against; the dolt `__dolt_
 bookmark does, and it is noise, not a leftover.
 
 Then work the inventory one item at a time, and never on the strength of the inventory alone: each
-leftover it names gets the same `scripts/jj-finish-audit pair` proof against its own merge commit,
+leftover it names gets the same `jj-finish-audit pair` proof against its own merge commit,
 same exit-0 rule, before anything is deleted.
 
 ## Integration

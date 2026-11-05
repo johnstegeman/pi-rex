@@ -222,9 +222,8 @@ test("pair rejects an unresolvable revision", (t) => {
   const dir = repo({ "a.txt": "one\n" });
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
-  // A leftover named by commit id survives a `--delete-branch` fetch whose abandon
-  // takes its change id with it (§2), so the argument is checked as a revset and
-  // nothing else — "nope" is not one.
+  // The argument is checked as a revset and nothing else, so the refusal is jj's own
+  // answer rather than a pattern match: "nope" does not resolve here.
   const r = audit(dir, ["pair", "nope", commitId(dir, "@-")]);
   assert.equal(r.status, 2, `an unresolved revision is a usage error: ${r.stdout}${r.stderr}`);
   assert.match(r.stderr, /^error: unknown revision nope$/m, `stderr names the argument: ${r.stderr}`);
@@ -252,6 +251,54 @@ test("pair names the leftover by bookmark", (t) => {
   );
   assert.match(r.stdout, /^tree: identical$/m, `the verdict's reason: ${r.stdout}`);
   assert.match(r.stdout, /^verdict: safe-to-delete$/m, `the verdict: ${r.stdout}`);
+});
+
+test("pair proves a leftover named only by commit id, after its change was abandoned", (t) => {
+  const dir = repo({ "a.txt": "one\n" });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  // The `--delete-branch` shape (§2): the merge commit's tree already holds everything the
+  // branch had, so the local copy is abandoned and its change id stops resolving — only the
+  // commit id captured before the merge still names the leftover. That is why the argument
+  // is a revset and not a change id, and why the proof has to run on the commit id.
+  const merge = commitId(dir, "@-");
+  jj(dir, "describe", "-r", "@", "-m", "squashed by the forge");
+  const leftover = commitId(dir, "@");
+  const changeId = capture(dir, "log", "-r", "@", "--no-graph", "-T", "change_id.short()");
+  assert.notEqual(merge, leftover, "the fixture must hold two distinct commits, or the case proves nothing");
+
+  jj(dir, "abandon", "@");
+  // The abandon took the change id with it, so a proof that ran on the change id would have
+  // nothing to compare — and a fixture that quietly kept it visible would prove the wrong case.
+  assert.throws(
+    () => jj(dir, "log", "-r", changeId, "--no-graph", "-T", "commit_id"),
+    `the abandoned change id no longer resolves: ${changeId}`,
+  );
+
+  const r = audit(dir, ["pair", merge, leftover]);
+  assert.equal(r.status, 0, `a captured commit id still proves the tree: ${r.stdout}${r.stderr}`);
+  assert.match(r.stdout, new RegExp(`^leftover: ${leftover}$`, "m"), `the leftover is echoed in full: ${r.stdout}`);
+  assert.match(r.stdout, /^tree: identical$/m, `the verdict's reason: ${r.stdout}`);
+  assert.match(r.stdout, /^verdict: safe-to-delete$/m, `the verdict: ${r.stdout}`);
+});
+
+test("pair refuses a self-comparison", (t) => {
+  const dir = repo({ "a.txt": "one\n" });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  // One commit compared against itself prints `tree: identical` and proves nothing — the
+  // degenerate shape a caller reaches by passing the same name twice. Exit 0 there is a
+  // pass to delete on, so it has to be refused before the diff runs.
+  const same = commitId(dir, "@-");
+  const r = audit(dir, ["pair", same, same]);
+  assert.equal(r.status, 1, `a self-comparison proves nothing: ${r.stdout}${r.stderr}`);
+  assert.match(
+    r.stderr,
+    /^error: both names resolve to one commit, so nothing is compared$/m,
+    `stderr says why nothing was proven: ${r.stderr}`,
+  );
+  assert.equal(r.stdout, "verdict: do-not-delete\n", `nothing is compared, so nothing else is claimed: ${r.stdout}`);
+  assert.doesNotMatch(r.stdout, /safe-to-delete/, `an unproven pair is never safe: ${r.stdout}`);
 });
 
 test("pair reports usage on a missing or short argument list", (t) => {
@@ -464,6 +511,7 @@ test("state reports base=none when main@origin does not resolve", (t) => {
   // §4 review focus 5. The alternative, guessing a base, is how a sweep deletes the wrong thing.
   const r = audit(dir, ["state"]);
   assert.equal(r.status, 0, `an inventory never gates: ${r.stdout}${r.stderr}`);
+  assert.equal(r.stderr, "", `a missing base is an answer, not a failed read: ${r.stderr}`);
   assert.match(r.stdout, /^workspace: default @=[0-9a-f]+ base=none dirty=no$/m, `no base, no guess: ${r.stdout}`);
 });
 

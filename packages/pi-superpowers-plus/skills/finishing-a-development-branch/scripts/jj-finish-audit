@@ -37,7 +37,8 @@
 # `jj diff --from @- --to @` prints something in that workspace.
 #
 # Exit codes. pair: 0 when the trees are identical and the leftover is safe to delete;
-# 1 when they differ, when a check could not be run, or when jj itself cannot answer
+# 1 when they differ, when both names resolve to one commit — a commit compared against
+# itself proves nothing — when a check could not be run, or when jj itself cannot answer
 # at all (no repo here, or jj missing from PATH) — an unrunnable jj is a check that
 # could not be run, not a bad argument, so it prints `error: jj is unusable here` and
 # `verdict: do-not-delete` rather than a usage error; 2 for a usage error or an
@@ -49,14 +50,32 @@
 #
 # Read-only by contract: it runs `jj log`, `jj diff`, `jj bookmark list` and
 # `jj workspace list`, prints what it found, and leaves the destructive commands
-# (`jj bookmark delete`, `jj abandon`) to the agent, in the open, one at a time. It never
-# touches the network, and it never writes to the store.
+# (`jj bookmark delete`, `jj abandon`) to the agent, in the open, one at a time. It
+# deletes nothing, moves nothing, abandons nothing and never touches the network; it does
+# not pass `--ignore-working-copy`, so jj snapshots each working copy it reads, exactly as
+# any other jj command does — which is also why `dirty=` answers from the working copy and
+# not from a stale snapshot.
 set -euo pipefail
 
 usage() {
   echo "usage: jj-finish-audit pair MERGE LEFTOVER" >&2
   echo "       jj-finish-audit state" >&2
   exit 2
+}
+
+# Whether jj can answer here at all. `@` always resolves inside a repo, so a failure is the
+# environment and not a revset: both subcommands probe once, before either judges anything —
+# `pair` as a check that could not be run, `state` as an inventory with nothing to read. The
+# reason is passed through, because jj's own stderr is the only thing that can explain it.
+# The probe is a `jj log`, inside the read-only command allowance like every other read.
+jj_usable() {
+  local probe
+  if ! probe=$(jj log -r @ --no-graph -T 'commit_id' -n 1 2>&1); then
+    [ -z "$probe" ] || printf '%s\n' "$probe" >&2
+    echo "error: jj is unusable here" >&2
+    return 1
+  fi
+  return 0
 }
 
 # The full commit id of `rev`, or exit 2 when the revset does not resolve. The check
@@ -81,25 +100,45 @@ resolve_rev() {
   printf '%s\n' "$id"
 }
 
+# Run one read and print what it found, or say on stderr why it could not be read and
+# return that status. A read that fails prints nothing: the inventory must not answer
+# `divergent: 0` or an empty bookmark list to a question it could not ask, because the
+# prose reads a short report as a clean store. Callers therefore print a block only when
+# its read succeeded.
+read_state() {
+  local what=$1 out status=0
+  shift
+  out=$("$@" 2>/dev/null) || status=$?
+  if [ "$status" -ne 0 ]; then
+    echo "error: $what could not be read (exit $status)" >&2
+  else
+    printf '%s' "$out"
+  fi
+  return "$status"
+}
+
 pair() {
   [ $# -eq 2 ] || usage
 
-  # jj itself must be able to answer before either argument is judged. `@` always
-  # resolves inside a repo, so a failure here is the environment and not a revset: the
-  # argument names are irrelevant, the exit is 1 (nothing was proven) and the verdict is
-  # printed as well, because a caller reading only stdout must still see a refusal.
-  # Read-only like the rest of the script — the probe is a `jj log`, the same command
-  # `resolve_rev` runs, so it stays inside the audit's command allowance.
-  local probe merge_id leftover_id diff_paths diff_status path
-  if ! probe=$(jj log -r @ --no-graph -T 'commit_id' -n 1 2>&1); then
-    [ -z "$probe" ] || printf '%s\n' "$probe" >&2
-    echo "error: jj is unusable here" >&2
+  # jj must be able to answer before either argument is judged: nothing was proven, so the
+  # exit is 1 and the verdict is printed as well, because a caller reading only stdout must
+  # still see a refusal.
+  if ! jj_usable; then
     echo "verdict: do-not-delete"
     exit 1
   fi
 
   merge_id=$(resolve_rev "$1") || exit 2
   leftover_id=$(resolve_rev "$2") || exit 2
+
+  # Two names for one commit compare a commit against itself: `tree: identical` there says
+  # nothing about a leftover, and exit 0 on it is a pass to delete on. Refuse before the
+  # diff, so the only road to a pass is two distinct commits.
+  if [ "$merge_id" = "$leftover_id" ]; then
+    echo "error: both names resolve to one commit, so nothing is compared" >&2
+    echo "verdict: do-not-delete"
+    exit 1
+  fi
 
   echo "merge: $merge_id"
   echo "leftover: $leftover_id"
@@ -137,40 +176,11 @@ pair() {
   exit 1
 }
 
-state() {
-  [ $# -eq 0 ] || usage
-
-  # The inventory is not a gate, so an unreadable store is exit 0 — but it is not a report
-  # either, and `divergent: 0` where nothing was counted would read as a clean store. So
-  # stdout stays empty and the reason goes to stderr. The probe is a `jj log`, inside the
-  # command allowance like every other read here.
-  local probe
-  if ! probe=$(jj log -r @ --no-graph -T 'commit_id' -n 1 2>&1); then
-    [ -z "$probe" ] || printf '%s\n' "$probe" >&2
-    echo "error: jj is unusable here" >&2
-    exit 0
-  fi
-
-  # A read that fails prints nothing here, says so on stderr, and returns the status: the
-  # inventory must not answer `divergent: 0` or an empty bookmark list to a question it could
-  # not ask, because the prose reads a short report as a clean store. Callers therefore print
-  # a block only when its read succeeded.
-  read_state() {
-    local what=$1 out status=0
-    shift
-    out=$("$@" 2>/dev/null) || status=$?
-    if [ "$status" -ne 0 ]; then
-      echo "error: $what could not be read (exit $status)" >&2
-    else
-      printf '%s' "$out"
-    fi
-    return "$status"
-  }
-
-  # 1. Divergence: two visible commits under one change id (§2), the symptom a cold start
-  # sweeps by abandoning the local copy. The count is the number of commits jj reports, and
-  # each is printed with both short ids, so the prose can name the one to abandon instead of
-  # matching change ids by eye.
+# 1. Divergence: two visible commits under one change id (§2), the symptom a cold start
+# sweeps by abandoning the local copy. The count is the number of commits jj reports, and
+# each is printed with both short ids, so the prose can name the one to abandon instead of
+# matching change ids by eye.
+state_divergence() {
   local divergent_lines divergent_out line divergent_count
   divergent_out=""
   divergent_count=0
@@ -184,11 +194,15 @@ state() {
     echo "divergent: $divergent_count"
     [ -z "$divergent_out" ] || printf '%s' "$divergent_out"
   fi
+  return 0
+}
 
-  # 2. Bookmarks. Every name once, so a bookmark pushed to `origin` is not doubled by its
-  # twin; `main` is the base this report measures against, not a leftover. Presence is jj's
-  # own resolution of `<name>@origin` rather than a parse of `jj bookmark list`, because the
-  # question is whether the remote still holds it (§4.6-2) and only the revset answers that.
+# 2. Bookmarks. Every name once, so a bookmark pushed to `origin` is not doubled by its
+# twin; `main` is the base this report measures against, not a leftover. Presence is jj's
+# own resolution of `<name>@origin` rather than a parse of `jj bookmark list`, because the
+# question is whether the remote still holds it (§4.6-2) and only the revset answers that.
+state_bookmarks() {
+  local bookmark_names seen name origin
   if bookmark_names=$(read_state bookmarks jj bookmark list --all -T 'name ++ "\n"'); then
     seen=$'\n'
     while IFS= read -r name; do
@@ -203,9 +217,12 @@ state() {
       echo "bookmark: $name origin=$origin"
     done <<< "$bookmark_names"
   fi
+  return 0
+}
 
-  # 3. Workspaces. `-R <root>` in every read keeps the caller's directory out of it: the
-  # report is about each workspace's own working copy, and the process cwd is not evidence.
+# 3. Workspaces. `-R <root>` in every read keeps the caller's directory out of it: the
+# report is about each workspace's own working copy, and the process cwd is not evidence.
+state_workspaces() {
   local ws_list ws_name ws_root at parent base dirty diff_out main_origin
   # `main@origin` not resolving is `base=none`, not a failed read: a repo with no remote has
   # no base, and the revset's own answer is the one the prose needs (§4 review focus 5).
@@ -248,6 +265,20 @@ state() {
     fi
     echo "workspace: $ws_name @=${at:0:12} base=$base dirty=$dirty"
   done <<< "$ws_list"
+  return 0
+}
+
+state() {
+  [ $# -eq 0 ] || usage
+
+  # The inventory is not a gate, so an unreadable store is exit 0 — but it is not a report
+  # either, and `divergent: 0` where nothing was counted would read as a clean store. So
+  # stdout stays empty and the reason goes to stderr.
+  jj_usable || exit 0
+
+  state_divergence
+  state_bookmarks
+  state_workspaces
 
   # An inventory answers, it does not judge: nothing here is a pass or a fail.
   exit 0

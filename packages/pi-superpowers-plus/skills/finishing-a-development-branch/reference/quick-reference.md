@@ -8,12 +8,13 @@
 | Discard (explicit request only) | - | - | handed off | yes (every change, tip first) |
 
 Option 1 does not rebase — a local merge has no forge to squash for it, so the branch collapses
-first and `main` must read as one commit. One recipe, every step of it visible in the log. Capture
-the tip before anything moves, and commit anything dirty in `@` first, because `jj new` folds that
-snapshot into the branch and this path abandons the branch's originals:
+first and `main` must read as one commit. One recipe, every step of it visible in the log. Commit
+anything dirty in `@` first, then capture the tip: `jj new` folds that snapshot into the branch
+and this path abandons the branch's originals, so `$TIP` has to include it.
 
 ```bash
 jj git fetch
+# commit what is uncommitted in @ first, then capture the tip
 TIP=<tip-commit-or-change-id>
 jj new main@origin
 jj restore --from "$TIP"        # the whole branch's tree, collapsed into one change
@@ -39,12 +40,13 @@ rebase is allowed, the no-divergence guarantee rests on squash alone. The merge 
 `gh pr merge <n> --squash --delete-branch`, or the green button with squash selected — and Step 8
 runs on their word that it happened.
 
-Step 8's proof is `scripts/jj-finish-audit pair <merge-commit> <leftover>`, run from the skill's
-directory: `verdict: safe-to-delete` with exit 0 is the only pass, and non-zero never is. The
-script is read-only, and the `jj bookmark delete` and `jj abandon` stay with the agent, one command
-at a time. Cold, `scripts/jj-finish-audit state` prints the inventory of divergence, bookmarks and
-workspaces and judges nothing; a dirty workspace, an `@origin`-only bookmark and a repo with no
-`main@origin` are each a stop and a report, not a judgment call.
+Step 8's proof is `jj-finish-audit pair <merge-commit> <leftover>`, invoked as
+`bash <this skill's directory>/scripts/jj-finish-audit …` from the workspace whose store it
+audits: `verdict: safe-to-delete` with exit 0 is the only pass, and non-zero never is. The
+script is read-only, and the `jj bookmark delete` and `jj abandon` stay with the agent, one
+command at a time. Cold, `jj-finish-audit state` prints the inventory of divergence, bookmarks
+and workspaces and judges nothing; a dirty workspace, an `@origin`-only bookmark and a repo with
+no `main@origin` are each a stop and a report, not a judgment call.
 
 jj's push is lease-guarded by itself and has **no** force flag — not `--force`, not
 `--force-with-lease`. A rejected push means the remote moved, so fetch and resolve.

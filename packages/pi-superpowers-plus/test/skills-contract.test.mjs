@@ -461,10 +461,13 @@ test("Step 8 proves before it deletes, and stops instead of sweeping", () => {
   assert.match(step8, /with exit status 0 is the only pass/);
   // `gh repo view` reports what the forge permits, never what this PR did, so the merge-mode
   // check belongs in Option 2, before the human merges (design §5). Step 8 reads the store's own
-  // evidence instead: divergence, or a change-id header only a replayed merge leaves behind.
+  // evidence instead: divergence, or a change id still equal to the branch's — never a `change-id`
+  // header, which jj consumes on import and which therefore always reads clean.
   assert.ok(!step8.includes("squashMergeAllowed"), "the merge-mode check must run before the merge, not after it");
   assert.match(step8, /divergent:/);
   assert.match(step8, /change-id/);
+  assert.match(step8, /change_id\.short\(\)/);
+  assert.match(step8, /count above zero/);
   const option2Start = src.indexOf("### Option 2: Push and Create PR");
   assert.notEqual(option2Start, -1, "the skill must carry Option 2");
   const option2End = src.indexOf("### Option 3", option2Start);
@@ -477,8 +480,11 @@ test("Step 8 proves before it deletes, and stops instead of sweeping", () => {
   // The exit contract has three outcomes, not two: a revision that does not resolve is exit 2
   // with no verdict line at all, so waiting for one hangs on the Review Focus 2 case.
   assert.match(step8, /Exit status 2 prints no `verdict:` line/);
-  // The script is a relative path and the agent's cwd is elsewhere: anchor it once.
-  assert.match(step8, /from this skill's directory/);
+  // The script is not on `PATH`, and it answers for the store of the workspace it runs in: it is
+  // invoked by path from that workspace, never as a relative path whose meaning depends on where
+  // the package happens to be installed.
+  assert.match(step8, /bash <this skill's directory>\/scripts\/jj-finish-audit pair/);
+  assert.match(step8, /from the workspace whose store you are auditing/);
   // A branch the human chose to keep is never swept.
   assert.match(step8, /history branch/);
 
