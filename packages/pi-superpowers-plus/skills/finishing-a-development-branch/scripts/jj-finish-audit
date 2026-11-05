@@ -23,8 +23,11 @@
 # `tree: differs`, one two-space-indented `<path>` line per difference (differing
 # trees only), then `verdict: safe-to-delete` or `verdict: do-not-delete`.
 #
-# Exit codes: 0 when the trees are identical and the leftover is safe to delete,
-# 1 when they differ *or* a check could not be run, 2 for a usage error or an
+# Exit codes: 0 when the trees are identical and the leftover is safe to delete;
+# 1 when they differ, when a check could not be run, or when jj itself cannot answer
+# at all (no repo here, or jj missing from PATH) — an unrunnable jj is a check that
+# could not be run, not a bad argument, so it prints `error: jj is unusable here` and
+# `verdict: do-not-delete` rather than a usage error; 2 for a usage error or an
 # unresolvable revision. Non-zero is never a pass: a `jj diff` that fails prints
 # nothing, and reading that nothing as "identical" is the one way this audit could
 # lose work.
@@ -41,14 +44,19 @@ usage() {
 
 # The full commit id of `rev`, or exit 2 when the revset does not resolve. The check
 # is jj's own rather than a pattern match on the argument: an abandoned commit answers
-# to no change id but still diffs by commit id, and only jj can say which it is.
+# to no change id but still diffs by commit id, and only jj can say which it is. jj's
+# own stderr is passed through rather than discarded — it is the only thing that can
+# explain why a revset did not resolve — but the environment probe that runs before
+# any argument is judged has already ruled out "jj cannot work here at all", so a
+# failure left at this point is the argument's.
 resolve_rev() {
-  local rev=$1 id
-  if ! id=$(jj log -r "$rev" --no-graph -T 'commit_id' -n 1 2>/dev/null); then
+  local rev=$1 out id
+  if ! out=$(jj log -r "$rev" --no-graph -T 'commit_id' -n 1 2>&1); then
+    [ -z "$out" ] || printf '%s\n' "$out" >&2
     echo "error: unknown revision $rev" >&2
     exit 2
   fi
-  id=${id//[[:space:]]/}
+  id=${out//[[:space:]]/}
   if [ -z "$id" ]; then
     echo "error: unknown revision $rev" >&2
     exit 2
@@ -61,6 +69,19 @@ case "${1:-}" in
   *) usage ;;
 esac
 [ $# -eq 2 ] || usage
+
+# jj itself must be able to answer before either argument is judged. `@` always
+# resolves inside a repo, so a failure here is the environment and not a revset: the
+# argument names are irrelevant, the exit is 1 (nothing was proven) and the verdict is
+# printed as well, because a caller reading only stdout must still see a refusal.
+# Read-only like the rest of the script — the probe is a `jj log`, the same command
+# `resolve_rev` runs, so it stays inside the audit's command allowance.
+if ! probe=$(jj log -r @ --no-graph -T 'commit_id' -n 1 2>&1); then
+  [ -z "$probe" ] || printf '%s\n' "$probe" >&2
+  echo "error: jj is unusable here" >&2
+  echo "verdict: do-not-delete"
+  exit 1
+fi
 
 merge_id=$(resolve_rev "$1") || exit 2
 leftover_id=$(resolve_rev "$2") || exit 2

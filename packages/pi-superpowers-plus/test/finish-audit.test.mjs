@@ -55,11 +55,6 @@ function capture(cwd, ...args) {
   return jj(cwd, ...args).trim();
 }
 
-/** Run jj in `cwd` for its effect on the repo only. */
-function run(cwd, ...args) {
-  jj(cwd, ...args);
-}
-
 /** A colocated jj repo with `files` committed as one change; returns its directory. */
 function repo(files) {
   const dir = mkdtempSync(join(tmpdir(), "finish-audit-"));
@@ -101,14 +96,16 @@ test("pair passes on identical trees", (t) => {
   // top of `@-`, so it carries the same files under a different commit id — exactly
   // what GitHub's squash merge leaves behind.
   const merge = commitId(dir, "@-");
-  run(dir, "describe", "-r", "@", "-m", "squashed by the forge");
+  jj(dir, "describe", "-r", "@", "-m", "squashed by the forge");
   const leftover = commitId(dir, "@");
   assert.notEqual(merge, leftover, "the fixture must hold two distinct commits, or the case proves nothing");
 
   const r = audit(dir, ["pair", merge, leftover]);
   assert.equal(r.status, 0, `identical trees must pass: ${r.stdout}${r.stderr}`);
-  assert.match(r.stdout, /^merge: [0-9a-f]{40}$/m, `the merge commit is echoed in full: ${r.stdout}`);
-  assert.match(r.stdout, /^leftover: [0-9a-f]{40}$/m, `the leftover is echoed in full: ${r.stdout}`);
+  // The exact ids, not merely their shape: a swapped merge/leftover order would still
+  // match a 40-hex pattern, and it is the mapping that makes the echo meaningful.
+  assert.match(r.stdout, new RegExp(`^merge: ${merge}$`, "m"), `the merge commit is echoed in full: ${r.stdout}`);
+  assert.match(r.stdout, new RegExp(`^leftover: ${leftover}$`, "m"), `the leftover is echoed in full: ${r.stdout}`);
   assert.match(r.stdout, /^tree: identical$/m, `the verdict's reason: ${r.stdout}`);
   assert.match(r.stdout, /^verdict: safe-to-delete$/m, `the verdict: ${r.stdout}`);
 });
@@ -118,17 +115,21 @@ test("pair refuses when the trees differ", (t) => {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
   const merge = commitId(dir, "@-");
+  // Two differing paths, so the indenting loop is exercised with more than one entry —
+  // a loop that prints only its first line would otherwise pass this suite.
   writeFileSync(join(dir, "b.txt"), "two\n");
-  run(dir, "commit", "-m", "add b");
+  writeFileSync(join(dir, "c.txt"), "three\n");
+  jj(dir, "commit", "-m", "add b and c");
   const leftover = commitId(dir, "@-");
   assert.notEqual(merge, leftover, "the leftover must be a later commit than the merge commit");
 
   const r = audit(dir, ["pair", merge, leftover]);
   assert.equal(r.status, 1, `differing trees must refuse: ${r.stdout}${r.stderr}`);
-  assert.match(r.stdout, /^merge: [0-9a-f]{40}$/m, `the merge commit is echoed in full: ${r.stdout}`);
-  assert.match(r.stdout, /^leftover: [0-9a-f]{40}$/m, `the leftover is echoed in full: ${r.stdout}`);
+  assert.match(r.stdout, new RegExp(`^merge: ${merge}$`, "m"), `the merge commit is echoed in full: ${r.stdout}`);
+  assert.match(r.stdout, new RegExp(`^leftover: ${leftover}$`, "m"), `the leftover is echoed in full: ${r.stdout}`);
   assert.match(r.stdout, /^tree: differs$/m, `the verdict's reason: ${r.stdout}`);
   assert.match(r.stdout, /^ {2}b\.txt$/m, `each differing path is listed, two-space indented: ${r.stdout}`);
+  assert.match(r.stdout, /^ {2}c\.txt$/m, `each differing path is listed, two-space indented: ${r.stdout}`);
   assert.match(r.stdout, /^verdict: do-not-delete$/m, `the verdict: ${r.stdout}`);
   assert.doesNotMatch(r.stdout, /safe-to-delete/, `a difference is never safe: ${r.stdout}`);
 });
@@ -146,6 +147,71 @@ test("pair rejects an unresolvable revision", (t) => {
   assert.equal(r.stdout, "", `nothing is compared, so nothing is claimed: ${r.stdout}`);
 });
 
+test("pair names the leftover by bookmark", (t) => {
+  const dir = repo({ "a.txt": "one\n" });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  // The task's contract says both arguments are revsets, so a bookmark name must land on
+  // the same commit id a full id would. Naming it by bookmark is how a careless caller
+  // writes it, and the echo is what proves the name resolved instead of merely parsing.
+  const merge = commitId(dir, "@-");
+  jj(dir, "describe", "-r", "@-", "-m", "squashed by the forge");
+  const leftover = commitId(dir, "@-");
+  jj(dir, "bookmark", "create", "audit-leftover", "-r", leftover);
+
+  const r = audit(dir, ["pair", merge, "audit-leftover"]);
+  assert.equal(r.status, 0, `a bookmark names the leftover: ${r.stdout}${r.stderr}`);
+  assert.match(
+    r.stdout,
+    new RegExp(`^leftover: ${leftover}$`, "m"),
+    `the bookmark resolved to the leftover commit: ${r.stdout}`,
+  );
+  assert.match(r.stdout, /^tree: identical$/m, `the verdict's reason: ${r.stdout}`);
+  assert.match(r.stdout, /^verdict: safe-to-delete$/m, `the verdict: ${r.stdout}`);
+});
+
+test("pair reports usage on a missing or short argument list", (t) => {
+  // A usage error is decided before jj is consulted at all, so this case needs no repo —
+  // and an empty directory proves that: if the argument check ever moved behind the
+  // environment probe, this would report the environment instead of the usage.
+  const dir = mkdtempSync(join(tmpdir(), "finish-audit-usage-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const bare = audit(dir, []);
+  assert.equal(bare.status, 2, `no subcommand is a usage error: ${bare.stdout}${bare.stderr}`);
+  assert.match(
+    bare.stderr,
+    /^usage: jj-finish-audit pair MERGE LEFTOVER$/m,
+    `stderr carries the usage line: ${bare.stderr}`,
+  );
+  assert.equal(bare.stdout, "", `a usage error claims nothing: ${bare.stdout}`);
+
+  const short = audit(dir, ["pair", "abcdef"]);
+  assert.equal(short.status, 2, `a missing argument is a usage error: ${short.stdout}${short.stderr}`);
+  assert.match(
+    short.stderr,
+    /^usage: jj-finish-audit pair MERGE LEFTOVER$/m,
+    `stderr carries the usage line: ${short.stderr}`,
+  );
+  assert.equal(short.stdout, "", `a usage error claims nothing: ${short.stdout}`);
+});
+
+test("pair refuses when jj cannot run here at all", (t) => {
+  // Not a repo: the revsets were never the problem, jj itself cannot answer. That is a
+  // check that could not be run, so it is exit 1 with a verdict on stdout — never the
+  // exit 2 of an unresolvable revision, which would blame the arguments for it, and
+  // never a `tree:` line, because nothing was compared.
+  const dir = mkdtempSync(join(tmpdir(), "finish-audit-norepo-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const r = audit(dir, ["pair", "@-", "@"]);
+  assert.equal(r.status, 1, `an unrunnable jj is not a usage error: ${r.stdout}${r.stderr}`);
+  assert.match(r.stderr, /^error: jj is unusable here$/m, `stderr says which failure it is: ${r.stderr}`);
+  assert.match(r.stdout, /^verdict: do-not-delete$/m, `the verdict refuses: ${r.stdout}`);
+  assert.doesNotMatch(r.stdout, /safe-to-delete/, `nothing proven is never safe: ${r.stdout}`);
+  assert.doesNotMatch(r.stdout, /^tree:/m, `no comparison ran, so no tree line: ${r.stdout}`);
+});
+
 test("a failed diff is never a pass", (t) => {
   const dir = repo({ "a.txt": "one\n" });
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -155,7 +221,7 @@ test("a failed diff is never a pass", (t) => {
   // diff prints nothing, and an empty stdout read as "clean" is the one way this
   // audit could lose work — so the verdict must be do-not-delete.
   const merge = commitId(dir, "@-");
-  run(dir, "describe", "-r", "@", "-m", "squashed by the forge");
+  jj(dir, "describe", "-r", "@", "-m", "squashed by the forge");
   const leftover = commitId(dir, "@");
   assert.notEqual(merge, leftover, "the fixture must hold two distinct commits");
 
