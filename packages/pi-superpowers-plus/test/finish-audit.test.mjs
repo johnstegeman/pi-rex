@@ -1,5 +1,5 @@
-// Behaviour tests for `jj-finish-audit pair` — the proof a merged branch may be
-// deleted (docs/superpowers/specs/2026-11-05-jj-finishing-doctrine-design.md §4.1-4.2).
+// Behaviour tests for `jj-finish-audit` — the proof a merged branch may be deleted (`pair`,
+// §4.1-4.2) and the inventory a cold start reads (`state`, §4.6).
 //
 // A squash merge is the doctrine's default, and GitHub authors the merged commit
 // itself: after it, the local branch tip and `main@origin` are two commit objects
@@ -8,6 +8,11 @@
 // run prints nothing, and nothing is exactly what a naive reading calls "identical".
 // So the cases below pin both halves: identical trees pass, differing trees refuse,
 // and a diff that fails refuses too.
+//
+// `state` answers the other question: what is in this store at all? It is an inventory
+// and never a gate, so every case below ends at exit 0 — but each fact it prints is
+// pinned against a repo that really holds it, because a report that quietly says
+// `divergent: 0` while a divergent pair sits in the store is worse than no report.
 //
 // The fixture is a real jj repo, not a mock of jj's output: jj is part of the world
 // this package runs in, and a fabricated divergence would test our own imagination.
@@ -29,25 +34,41 @@ const auditSrc = join(
   "jj-finish-audit",
 );
 
-// A missing jj is a failure, never a skip (§6 of the design), and the failure has to
-// say so rather than surface as an opaque `command -v` error.
-function resolveJj() {
+// A missing `jj` or `git` is a failure, never a skip (§6 of the design), and the failure
+// has to say so rather than surface as an opaque `command -v` error.
+function resolveBinary(name, why) {
   try {
-    const found = execFileSync("bash", ["-c", "command -v jj"], { encoding: "utf8" }).trim();
+    const found = execFileSync("bash", ["-c", `command -v ${name}`], { encoding: "utf8" }).trim();
     if (found !== "") return found;
   } catch {
     // fall through to the explicit error
   }
-  throw new Error("jj is required for this suite (design §6); install jj 0.46.0");
+  throw new Error(`${name} is required for this suite (${why})`);
 }
 
-const jjPath = resolveJj();
+const jjPath = resolveBinary("jj", "design §6; install jj 0.46.0");
+// git is here for one fixture only: `state`'s divergent pair has to be built out of raw
+// commit objects, which jj itself cannot write (see `diverge`).
+const gitPath = resolveBinary("git", "the divergence fixture needs git's object plumbing");
 const jjBinDir = dirname(jjPath);
 const JJ_IDENTITY = ["--config", "user.name=Test", "--config", "user.email=test@example.com"];
 
-/** Run jj in `cwd` with a fixed identity, so the fixture does not need a global config. */
+/**
+ * Run jj in `cwd` with a fixed identity, so the fixture does not need a global config.
+ * stderr is piped and dropped: jj's hints (`jj bookmark delete` suggests a push) are not
+ * findings here, and a suite's output should carry only its own assertions.
+ */
 function jj(cwd, ...args) {
-  return execFileSync(jjPath, [...JJ_IDENTITY, ...args], { cwd, encoding: "utf8" });
+  return execFileSync(jjPath, [...JJ_IDENTITY, ...args], {
+    cwd,
+    encoding: "utf8",
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+}
+
+/** Run git in `cwd`; `input` feeds stdin, which is how a commit object is rewritten. */
+function git(cwd, args, input) {
+  return execFileSync(gitPath, args, { cwd, encoding: "utf8", input, stdio: ["pipe", "pipe", "pipe"] });
 }
 
 /** What jj prints for one log invocation, trimmed — a commit id, in these tests. */
@@ -77,6 +98,69 @@ function audit(cwd, args, shimDir = "") {
 /** The commit id of `rev` in `cwd`. */
 function commitId(cwd, rev) {
   return capture(cwd, "log", "-r", rev, "--no-graph", "-T", "commit_id");
+}
+
+/**
+ * The bookmark names a `state` run reported, in order. The grammar is one
+ * `bookmark: <name> origin=<present|absent>` line per bookmark, so the extraction is
+ * deliberately strict: a malformed line fails here rather than silently going uncounted.
+ */
+function bookmarkNames(stdout) {
+  return stdout
+    .split("\n")
+    .filter((line) => line.startsWith("bookmark: "))
+    .map((line) => {
+      const match = /^bookmark: (\S+) origin=(?:present|absent)$/.exec(line);
+      assert.ok(match, `a bookmark line carries a name and an origin: ${line}`);
+      return match[1];
+    });
+}
+
+/**
+ * Make `cwd` hold a real divergent pair: two visible commits under one change id (§2).
+ *
+ * jj imports a second commit under an existing change id only when the commit object
+ * carries a `change-id` header, so the fixture copies the tip's raw commit object, moves
+ * its committer timestamp by a second, writes the copy back as a loose object and points a
+ * git ref at it. It then asserts the divergence took: a fixture that quietly failed to
+ * diverge would leave the `state` case asserting `divergent: 0` at a store with no
+ * divergence, which is the one shape of green this suite must never produce.
+ *
+ * Returns the shared change id.
+ */
+function diverge(cwd) {
+  const raw = git(cwd, ["cat-file", "commit", commitId(cwd, "@-")]);
+  const moved = raw.replace(/^(committer .*) (\d+) ([+-]\d+)$/m, (_, who, seconds, zone) => {
+    return `${who} ${Number(seconds) + 1} ${zone}`;
+  });
+  assert.notEqual(moved, raw, "the fixture must move the committer timestamp, or the copy is the same object");
+
+  const copy = git(cwd, ["hash-object", "-t", "commit", "-w", "--stdin"], moved).trim();
+  assert.match(copy, /^[0-9a-f]{40}$/, `the copy is a commit object: ${copy}`);
+  git(cwd, ["update-ref", "refs/heads/side", copy]);
+  jj(cwd, "git", "import");
+
+  const changeIds = capture(cwd, "log", "-r", "divergent()", "--no-graph", "-T", 'change_id.short() ++ "\\n"')
+    .split("\n")
+    .filter((line) => line !== "");
+  assert.equal(changeIds.length, 2, `the fixture must leave two visible commits; found ${changeIds.length}`);
+  assert.equal(changeIds[0], changeIds[1], `the two commits must share one change id: ${changeIds.join(", ")}`);
+  return changeIds[0];
+}
+
+/**
+ * A colocated repo whose `main` is pushed to a bare remote named `origin`, so `main@origin`
+ * resolves — §4.6's cold start starts from a fetch, and `base` is read against it.
+ * Returns the repo directory and the remote, which are temp dirs the caller cleans up.
+ */
+function repoWithOrigin(files = { "a.txt": "one\n" }) {
+  const remote = mkdtempSync(join(tmpdir(), "finish-audit-origin-"));
+  git(remote, ["init", "--bare", "--initial-branch=main", "."]);
+  const dir = repo(files);
+  jj(dir, "git", "remote", "add", "origin", remote);
+  jj(dir, "bookmark", "create", "main", "-r", "@-");
+  jj(dir, "git", "push", "-b", "main");
+  return { dir, remote };
 }
 
 /** A temp directory holding a `jj` shim, cleaned up by the test that made it. */
@@ -236,4 +320,184 @@ test("a failed diff is never a pass", (t) => {
   assert.doesNotMatch(r.stdout, /safe-to-delete/, `a failed diff is never safe: ${r.stdout}`);
   assert.doesNotMatch(r.stdout, /tree: identical/, `trees that were not compared are not identical: ${r.stdout}`);
   assert.match(r.stderr, /shim: jj diff refused/, `the failure is reported, not swallowed: ${r.stderr}`);
+});
+
+// ---- `state`: the cold-start inventory (§4.6) --------------------------------------
+//
+// A merge that happened in an earlier session has no recorded state, so the audit reports
+// what the store can still answer: divergence, each bookmark's remote presence, and each
+// workspace's base and dirtiness. It judges nothing and gates nothing — every case below
+// ends at exit 0 — which is exactly why each printed fact has to be pinned to a repo that
+// really holds it. A report is only worth its accuracy.
+
+test("state reports an empty store without inventing anything", (t) => {
+  const dir = repo({ "a.txt": "one\n" });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  jj(dir, "bookmark", "create", "feat/one", "-r", "@-");
+
+  const r = audit(dir, ["state"]);
+  assert.equal(r.status, 0, `an inventory never gates: ${r.stdout}${r.stderr}`);
+  assert.match(r.stdout, /^divergent: 0$/m, `nothing is divergent here: ${r.stdout}`);
+  // One line per local bookmark, two-space padding is the divergent block's alone — a stray
+  // indented line here would read as a divergent commit that does not exist.
+  assert.doesNotMatch(r.stdout, /^ {2}/m, `no per-commit lines without divergence: ${r.stdout}`);
+  assert.deepEqual(bookmarkNames(r.stdout), ["feat/one"], `one line per local bookmark: ${r.stdout}`);
+  assert.match(r.stdout, /^bookmark: feat\/one origin=absent$/m, `no remote, so no origin: ${r.stdout}`);
+  // The three blocks come in the grammar's order, so a reader (and Task 5's prose) can
+  // find each one by position rather than by scanning.
+  const order = ["divergent:", "bookmark:", "workspace:"].map((block) => r.stdout.indexOf(block));
+  assert.deepEqual(
+    [...order].sort((a, b) => a - b),
+    order,
+    `divergent, then bookmarks, then workspaces: ${r.stdout}`,
+  );
+});
+
+test("state counts divergence from a real divergent pair", (t) => {
+  const dir = repo({ "a.txt": "one\n" });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  // `diverge` asserts its own fixture: two visible commits, one change id (§2). Without that
+  // the case would be asserting a count of 2 against a store holding no divergence at all.
+  const changeId = diverge(dir);
+
+  const r = audit(dir, ["state"]);
+  assert.equal(r.status, 0, `an inventory never gates: ${r.stdout}${r.stderr}`);
+  assert.match(r.stdout, /^divergent: 2$/m, `both halves of the pair are counted: ${r.stdout}`);
+
+  const lines = r.stdout.split("\n").filter((line) => line.startsWith("  "));
+  assert.equal(lines.length, 2, `one line per divergent commit: ${r.stdout}`);
+  const commitIds = lines.map((line) => {
+    const match = /^ {2}(\S+) ([0-9a-f]+)$/.exec(line);
+    assert.ok(match, `a divergent line is a short change id and a short commit id: ${line}`);
+    assert.equal(match[1], changeId, `each line names the divergent change id: ${line}`);
+    return match[2];
+  });
+  // Two distinct commits, one change id: the shape that says "divergent" rather than "listed".
+  assert.notEqual(commitIds[0], commitIds[1], `the two commits are distinct: ${lines.join(" / ")}`);
+});
+
+test("state reports bookmark origin presence", (t) => {
+  const { dir, remote } = repoWithOrigin();
+  t.after(() => {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(remote, { recursive: true, force: true });
+  });
+
+  jj(dir, "bookmark", "create", "feat/pushed", "-r", "@-");
+  jj(dir, "git", "push", "-b", "feat/pushed");
+  jj(dir, "bookmark", "create", "feat/local", "-r", "@-");
+
+  const r = audit(dir, ["state"]);
+  assert.equal(r.status, 0, `an inventory never gates: ${r.stdout}${r.stderr}`);
+  assert.match(r.stdout, /^bookmark: feat\/pushed origin=present$/m, `a pushed bookmark has an origin: ${r.stdout}`);
+  assert.match(r.stdout, /^bookmark: feat\/local origin=absent$/m, `an unpushed one does not: ${r.stdout}`);
+  // `main` is the base the report compares against, never a leftover to sweep.
+  assert.doesNotMatch(r.stdout, /^bookmark: main\b/m, `main is excluded from the report: ${r.stdout}`);
+  // A bookmark with a `@origin` twin is one bookmark with a remote, not two: jj lists the
+  // twin separately, and a report that echoed both would double every pushed branch.
+  assert.deepEqual(
+    bookmarkNames(r.stdout).sort(),
+    ["feat/local", "feat/pushed"],
+    `each bookmark is reported once: ${r.stdout}`,
+  );
+
+  // §4 review focus 4: the local bookmark is gone and only its `@origin` twin survives. The
+  // store must still name it — that is the case where the prose stops rather than guessing.
+  jj(dir, "bookmark", "delete", "feat/pushed");
+  const after = audit(dir, ["state"]);
+  assert.equal(after.status, 0, `an inventory never gates: ${after.stdout}${after.stderr}`);
+  assert.equal(
+    bookmarkNames(after.stdout).filter((name) => name === "feat/pushed").length,
+    1,
+    `a bookmark left only as feat/pushed@origin is reported once: ${after.stdout}`,
+  );
+  assert.match(after.stdout, /^bookmark: feat\/pushed origin=present$/m, `and it still has an origin: ${after.stdout}`);
+  assert.doesNotMatch(after.stdout, /feat\/pushed@/, `the remote suffix is never part of the name: ${after.stdout}`);
+});
+
+test("state reports workspaces with base and dirtiness", (t) => {
+  const { dir, remote } = repoWithOrigin();
+  const wsParent = mkdtempSync(join(tmpdir(), "finish-audit-ws-"));
+  const ws2 = join(wsParent, "w2");
+  t.after(() => {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(remote, { recursive: true, force: true });
+    rmSync(wsParent, { recursive: true, force: true });
+  });
+
+  jj(dir, "workspace", "add", "--colocate", ws2, "--name=w2");
+  // Uncommitted work in the second workspace: the report is the only thing that says so,
+  // and §4.5 forbids moving or forgetting a workspace that holds any.
+  writeFileSync(join(ws2, "wip.txt"), "uncommitted\n");
+
+  const r = audit(dir, ["state"]);
+  assert.equal(r.status, 0, `an inventory never gates: ${r.stdout}${r.stderr}`);
+  assert.match(
+    r.stdout,
+    /^workspace: w2 @=[0-9a-f]+ base=main@origin dirty=yes$/m,
+    `a workspace on the base with uncommitted work: ${r.stdout}`,
+  );
+  assert.match(
+    r.stdout,
+    /^workspace: default @=[0-9a-f]+ base=main@origin dirty=no$/m,
+    `the primary workspace sits on the base and is clean: ${r.stdout}`,
+  );
+
+  // A commit of its own moves w2 off the base: `base=other` is the fact that says "this is
+  // not the primary workspace's position, so do not touch it" (§4.5).
+  jj(ws2, "commit", "-m", "work in w2");
+  const after = audit(dir, ["state"]);
+  assert.equal(after.status, 0, `an inventory never gates: ${after.stdout}${after.stderr}`);
+  assert.match(
+    after.stdout,
+    /^workspace: w2 @=[0-9a-f]+ base=other dirty=no$/m,
+    `a workspace ahead of the base is still reported, clean: ${after.stdout}`,
+  );
+});
+
+test("state reports base=none when main@origin does not resolve", (t) => {
+  const dir = repo({ "a.txt": "one\n" });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  // No remote at all: there is no base to invent, so the report says so and still exits 0 —
+  // §4 review focus 5. The alternative, guessing a base, is how a sweep deletes the wrong thing.
+  const r = audit(dir, ["state"]);
+  assert.equal(r.status, 0, `an inventory never gates: ${r.stdout}${r.stderr}`);
+  assert.match(r.stdout, /^workspace: default @=[0-9a-f]+ base=none dirty=no$/m, `no base, no guess: ${r.stdout}`);
+});
+
+test("state stays an inventory where jj cannot answer at all", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "finish-audit-state-norepo-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  // `state` is not a gate, so a store it cannot read is exit 0 with nothing claimed on
+  // stdout — never a `divergent: 0` it did not measure, and never the exit 2 of a bad
+  // argument, since no argument was given.
+  const r = audit(dir, ["state"]);
+  assert.equal(r.status, 0, `an inventory never gates: ${r.stdout}${r.stderr}`);
+  assert.equal(r.stdout, "", `nothing was read, so nothing is claimed: ${r.stdout}`);
+  assert.match(r.stderr, /^error: jj is unusable here$/m, `stderr says why the report is empty: ${r.stderr}`);
+});
+
+test("state never claims a fact it could not read", (t) => {
+  const dir = repo({ "a.txt": "one\n" });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  diverge(dir);
+
+  // The divergence read is the one a stale jj could fail. A `divergent: 0` printed anyway
+  // would be the worst line this report can emit: the prose reads it as a clean store. So
+  // the block is omitted and stderr names the read — the inventory answers only what it
+  // measured, and still exits 0, because it is not a gate.
+  const jjShim = shim(
+    `#!/usr/bin/env bash\nfor a in "$@"; do\n  if [ "$a" = 'divergent()' ]; then\n    echo 'shim: divergent() refused' >&2\n    exit 1\n  fi\ndone\nexec ${JSON.stringify(jjPath)} "$@"\n`,
+  );
+  t.after(() => rmSync(jjShim, { recursive: true, force: true }));
+
+  const r = audit(dir, ["state"], jjShim);
+  assert.equal(r.status, 0, `an inventory never gates: ${r.stdout}${r.stderr}`);
+  assert.doesNotMatch(r.stdout, /^divergent:/m, `nothing was counted, so nothing is counted out: ${r.stdout}`);
+  assert.match(r.stderr, /^error: divergence could not be read \(exit 1\)$/m, `stderr names the read: ${r.stderr}`);
+  // The reads that did succeed are still reported: a partial inventory beats no inventory.
+  assert.match(r.stdout, /^workspace: default @=[0-9a-f]+ base=none dirty=no$/m, `the rest still reports: ${r.stdout}`);
 });
