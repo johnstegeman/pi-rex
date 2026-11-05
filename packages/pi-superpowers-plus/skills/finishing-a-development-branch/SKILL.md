@@ -41,7 +41,7 @@ else
   SHARED=$(cd "$ROOT/.jj/repo" && pwd -P)
 fi
 WRAPPER=$(dirname "$(dirname "$SHARED")")
-# Capture now, while still inside the workspace — Step 7 removes the directory
+# Capture now, while still inside the workspace — Step 7 needs these after you cd out
 WORKSPACE=$ROOT
 jj workspace list
 jj bookmark list -r @     # does @ carry a bookmark?
@@ -92,34 +92,54 @@ is theirs.
 
 ### Option 1: Merge Locally
 
-The rebase happens in this workspace: the **branch** moves onto the current remote base — every committed change of this branch, not just the working copy — and nothing is pushed until the rebased result is green:
+The branch merges, not the working copy — every committed change of this branch. A rebase would
+move all of it: `jj rebase -b @ -o main@origin`, where `-b` takes the change and its ancestors and
+`-s @` would move only the empty `@` and strand the committed changes below it, and the destination
+flag is `-o`/`--onto`, never `-d`. This path does not rebase, though: a local merge has no forge
+to squash for it, so the branch collapses first, and `main` must read as one commit.
+
+One recipe, and every step of it is visible in the log. Capture the branch's tip before you start
+— it is what you abandon afterwards — then rebuild the branch's tree as one change on the current
+remote base:
 
 ```bash
 jj git fetch
-# -b moves the branch (the change and its ancestors) onto the new base. -s @ would move only
-# the empty @ and strand the committed changes below it. The destination flag is -o/--onto, never -d.
-jj rebase -b @ -o main@origin
+TIP=<tip-commit-or-change-id>   # the branch's last committed change, captured before anything moves
+jj new main@origin              # a fresh change on the current remote base
+jj restore --from "$TIP"        # the whole branch's tree, collapsed into that one change
+jj commit -m "<message>"        # compose the message with your human partner first
 
-# Verify tests on the rebased result, in this workspace
+# Verify tests on the collapsed change, in this workspace
 <test command>
 ```
 
-If tests fail on the rebased result: stop, leave the change and its bookmark where they are,
-and investigate — nothing has been pushed, and the rebase is one `jj undo` away from being gone.
+Confirm the base first (Step 3): moving the wrong base bookmark forward is expensive to undo, and
+this path does exactly that.
 
-Once the rebased result is green: move the base bookmark forward onto it and push it:
+If tests fail on the collapsed change: stop, leave the branch's changes and bookmark where they
+are, and investigate — nothing has been pushed, and the collapse is one `jj undo` away from
+being gone.
+
+Once the collapsed change is green, move the base bookmark onto it and push it:
 
 ```bash
 jj bookmark set main -r @-
 jj git push -b main
 ```
 
-Then clean up the workspace (Step 7), and drop the feature bookmark — `main` now contains
-that change, so the bookmark is redundant:
+Once the push has landed, drop the originals and the name that pointed at them. Abandoning the
+change that carried the feature bookmark takes the bookmark with it; delete it only if the
+abandon left one behind:
 
 ```bash
-jj bookmark delete <feature-bookmark>   # only when the change carried one
+jj log -r "main@origin..$TIP" --no-graph -T 'change_id.short() ++ "\n"'   # the branch's changes
+jj abandon <those change ids>          # tip first, and every one the list printed
+jj bookmark delete <feature-bookmark>  # only if the abandon left one behind
 ```
+
+No divergence arises on this path: the collapsed change *is* the commit that lands, so there is
+never a second copy of it. That is also why there is no second recipe — an in-place collapse
+leaves emptied changes behind and needs its own abandon step, for no gain here.
 
 ### Option 2: Push and Create PR
 
@@ -166,14 +186,12 @@ Report: "Keeping change <change-id> (<bookmark>, if `@` carries one). Workspace 
 
 ### If your human partner asks to discard the work
 
-This path exists only as a response to an explicit request to throw the
-work away. Confirm first:
+This path exists only as a response to an explicit request to throw the work away. Confirm first:
 
 ```
 This will permanently delete:
 - Bookmark <name> (if any)
 - Changes <change-list>   (change ids, tip first)
-- Workspace at <path>
 
 Type 'discard' to confirm.
 ```
@@ -188,7 +206,8 @@ cd "$WRAPPER"
 jj abandon <change-list>   # every change id from the confirmation, not just the tip
 ```
 
-Then clean up the workspace (Step 7) — which forgets it and removes its directory.
+Then run Step 7's dirty check, report it, and hand the directory off the way Step 7 ends: the
+store is clean, and the directory may now be deleted by whoever owns it.
 
 ## Step 6: Clear the phase
 
@@ -196,40 +215,37 @@ Then clean up the workspace (Step 7) — which forgets it and removes its direct
 
 ## Step 7: Cleanup Workspace
 
-**Runs for Option 1 and confirmed discards.** Options 2 and 3 always
-preserve the workspace. Use the `WORKSPACE`/`WRAPPER` values captured in Step 2, from before
-any `cd`.
+**Runs for Option 1 and confirmed discards.** Options 2 and 3 always preserve the workspace. Use
+the `WORKSPACE`/`WRAPPER` values captured in Step 2, from before any `cd`.
 
-**If `WORKSPACE` is the wrapper or `<wrapper>/main`:** not an isolated workspace — there is
-nothing of ours to forget. Done.
-
-**If `WORKSPACE` is a sibling of `main` under the wrapper** — the placement the
-`/skill:using-jj-workspaces` Step 1 creates — we own cleanup. Forgetting the workspace is a
-repository operation; removing the directory is a filesystem one, and it must happen from
-outside the directory:
+**Report, do not remove.** This skill makes the store clean. The directory is somebody else's to
+delete: rex-config creates a session's workspace, so rex-config tears it down. What is left to do
+here is the check that must be reported, and the rule about whose workspace it is.
 
 ```bash
 WRAPPER=/path/step-2-printed      # ← substitute both paths Step 2 printed
 WORKSPACE=/path/step-2-printed
-DIRTY=$(cd "$WORKSPACE" && jj diff --from @- --to @ --name-only)
-if [ -n "$DIRTY" ]; then
-  printf 'NOT deleting %s — uncommitted work:\n%s\n' "$WORKSPACE" "$DIRTY"
-  exit 1                          # report these paths; the human decides what to do with them
-fi
-jj workspace forget <name>        # the workspace name from `jj workspace list`
-cd "$WRAPPER" && rm -rf -- "$WORKSPACE"   # only the workspace path, never the wrapper or main
+(cd "$WORKSPACE" && jj diff --from @- --to @ --name-only)
 ```
 
-**The dirty check is not optional.** `rm -rf` refuses nothing, and uncommitted work lives in
-`@`: it is outside every bookmark and outside every `@-` range, so an Option-1 push that
-succeeds still leaves it only in this directory. If the check reports paths, stop and report
-them instead of deleting; commit or carry them over first, deliberately. On a confirmed discard
-that advice is not for you to follow — the work is part of what the human asked to lose — so the
-check is there to show it to them once more, paths and all, while they can still say stop.
+**The dirty check is not optional, and it is a report, not a gate.** Uncommitted work lives in
+`@`: it is outside every bookmark and outside every `@-` range, so an Option-1 push that succeeds
+still leaves it only in this directory — and a directory that is deleted takes it with it. If the
+check prints paths, report them, with the paths, before you hand the directory off. On a confirmed
+discard, report them anyway: the work is part of what the human asked to lose, and the paths are
+their last chance to say stop. Commit them or carry them over only if they asked.
 
-**Otherwise** the workspace lives outside the wrapper layout — your host environment or your
-human partner created it. Leave it in place, and never `jj workspace forget` a workspace you
-did not create. If your platform provides a workspace-exit tool, use it.
+**Whose workspace it is decides who deletes it.** If `WORKSPACE` is a sibling of `main` under the
+wrapper — the placement `/skill:using-jj-workspaces` Step 1 creates — it is a workspace in the
+standard placement, and the hand-off below covers it. If `WORKSPACE` is the wrapper or
+`<wrapper>/main`, there is no isolated workspace at all, so the hand-off is the store report alone.
+If it lies outside the wrapper layout, your host environment or your human partner created it:
+never forget a workspace you did not create, and leave it in place.
+
+**End with the hand-off**, in every case: say where the workspace is, that the store is clean —
+no bookmark of ours, no change of ours left behind — and that the directory may now be deleted by
+whoever owns it. The store is what this skill makes clean; the directory is not this skill's to
+remove.
 
 ## Integration
 
