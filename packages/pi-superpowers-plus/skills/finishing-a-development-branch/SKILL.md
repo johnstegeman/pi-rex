@@ -10,7 +10,7 @@ disable-model-invocation: true
 
 ## Overview
 
-**Core principle:** Verify tests → Detect environment → Present options → Execute choice → Clean up.
+**Core principle:** Verify tests → Detect environment → Present options → Execute choice → Report and hand off.
 
 **Announce at start:** "I'm using the finishing-a-development-branch skill to complete this work."
 
@@ -41,7 +41,8 @@ else
   SHARED=$(cd "$ROOT/.jj/repo" && pwd -P)
 fi
 WRAPPER=$(dirname "$(dirname "$SHARED")")
-# Capture now, while still inside the workspace — Step 7 removes the directory
+# Capture now, while this shell is still in the workspace — Step 7 reads these from a (cd …)
+# subshell, and the discard path cds to $WRAPPER before it abandons
 WORKSPACE=$ROOT
 jj workspace list
 jj bookmark list -r @     # does @ carry a bookmark?
@@ -51,7 +52,7 @@ The workspace's position decides how cleanup works; the bookmark list only tells
 
 | State | Menu | Cleanup |
 |-------|------|---------|
-| `WORKSPACE` is the wrapper or `<wrapper>/main` | Standard 3 options | No workspace of ours to forget |
+| `WORKSPACE` is the wrapper or `<wrapper>/main` | Standard 3 options | No workspace of ours to hand off |
 | `WORKSPACE` is any other path | Standard 3 options | Provenance-based (see Step 7) |
 
 **A change without a bookmark is not a second menu.** In git a detached HEAD forced a reduced
@@ -92,34 +93,59 @@ is theirs.
 
 ### Option 1: Merge Locally
 
-The rebase happens in this workspace: the **branch** moves onto the current remote base — every committed change of this branch, not just the working copy — and nothing is pushed until the rebased result is green:
+The branch merges, not the working copy — every committed change of this branch. A rebase would
+move all of it: `jj rebase -b @ -o main@origin`, where `-b` takes the change and its ancestors and
+`-s @` would move only the empty `@` and strand the committed changes below it, and the destination
+flag is `-o`/`--onto`, never `-d`. This path does not rebase, though: a local merge has no forge
+to squash for it, so the branch collapses first, and `main` must read as one commit.
+
+One recipe, and every step of it is visible in the log. Commit anything uncommitted in `@` first,
+then capture the branch's tip — it is what you abandon afterwards — because `jj new` folds that
+dirty snapshot into the branch and this path abandons the branch's originals, so `$TIP` has to
+include it. Then rebuild the branch's tree as one change on the current remote base.
 
 ```bash
 jj git fetch
-# -b moves the branch (the change and its ancestors) onto the new base. -s @ would move only
-# the empty @ and strand the committed changes below it. The destination flag is -o/--onto, never -d.
-jj rebase -b @ -o main@origin
+# commit what is uncommitted in @ first, then capture the tip
+TIP=<tip-commit-or-change-id>   # the branch's last committed change, once @ is clean
+jj new main@origin              # a fresh change on the current remote base
+jj restore --from "$TIP"        # the whole branch's tree, collapsed into that one change
+jj commit -m "<message>"        # compose the message with your human partner first
 
-# Verify tests on the rebased result, in this workspace
+# Verify tests on the collapsed change, in this workspace
 <test command>
 ```
 
-If tests fail on the rebased result: stop, leave the change and its bookmark where they are,
-and investigate — nothing has been pushed, and the rebase is one `jj undo` away from being gone.
+Confirm the base (Step 3): this path moves it.
 
-Once the rebased result is green: move the base bookmark forward onto it and push it:
+If tests fail on the collapsed change: stop, leave the branch's changes and bookmark where they
+are, and investigate — nothing has been pushed, and the collapse is one `jj undo` away from
+being gone.
+
+Once the collapsed change is green, move the base bookmark onto it and push it:
 
 ```bash
 jj bookmark set main -r @-
 jj git push -b main
 ```
 
-Then clean up the workspace (Step 7), and drop the feature bookmark — `main` now contains
-that change, so the bookmark is redundant:
+Once the push has landed, drop the originals and the name that pointed at them. Abandoning the
+change that carried the feature bookmark takes the bookmark with it; delete it only if the
+abandon left one behind:
 
 ```bash
-jj bookmark delete <feature-bookmark>   # only when the change carried one
+jj log -r "main@origin..$TIP" --no-graph -T 'change_id.short() ++ "\n"'   # the branch's changes
+jj abandon <those change ids>          # tip first, and every one the list printed
+jj bookmark delete <feature-bookmark>  # only if the abandon left one behind
 ```
+
+If the list printed nothing — `main@origin` already contains the branch — there is nothing for
+`jj abandon` to take, so skip it and delete the bookmark by name.
+
+No divergence arises on this path: the collapsed change *is* the commit that lands, so there is
+never a second copy of it. That is also why there is no second recipe — an in-place collapse
+leaves emptied changes behind and needs its own abandon step, for no gain here. Then run Step 7's
+hand-off.
 
 ### Option 2: Push and Create PR
 
@@ -127,54 +153,50 @@ If there are any CI checks set up in Github, (eg in .github/workflows), you must
 them and re-run the checks before continuing. Do not create a PR until the checks succeed. If you
 cannot get the steps to succeed, stop and ask the user for advice.
 
-**PR shape — ask before pushing:**
+**Ask nothing about PR shape.** There is one shape: push the branch's real commits and let
+GitHub squash them. Squashing locally makes a new tip that is a sibling of the old one, and a
+rebase-merge of that pair is how a local squash turns into divergence. GitHub's own squash
+writes the commit itself, with no `change-id` header, so nothing diverges.
 
-```
-Which PR shape?
+**Compose the PR title and body first, and show them to your human partner before creating the
+PR.** GitHub copies them into the squash commit verbatim, so they *are* the permanent message on
+`main` — the subject from the plan or the spec, the body for the why and the notable pieces, as
+today. No heredoc for the PR body.
 
-1. All changes — the PR shows the branch's full history
-2. Squashed — the PR shows one clean change for the whole thing
-```
-
-For **all changes**, push the bookmark as-is. For **squashed**, collapse the branch to a single
-change first — this rewrites the branch, so it must happen before the push and PR creation, never
-on an already-open PR. The rebuild shape leaves exactly one change, on the branch point:
-
-```bash
-TIP=<tip-change>     # @- before the rebuild: the branch's last committed change
-BASE=<base-change>   # the branch point from Step 3
-jj new "$BASE"       # a fresh empty change on the base
-jj restore --from "$TIP"
-jj commit -m "<one message for the whole change>"
-```
-
-The collapse shape folds every later change into the branch's first one —
-`jj squash --from <tip-change> --into <first-change>` — and leaves the changes it emptied in
-place; abandon them (`jj abandon <change>`) if you use it.
-
-- Compose the single message from the whole change — subject from the
-  plan/spec or the branch's purpose, body for the why and the notable pieces —
-  and show it to your human partner before committing.
-- Only squash a branch no one else has based work on. The original changes
-  remain recoverable from `jj op log`, and `jj undo` puts them back.
-
-Then name the work and push:
+Then name the work and push it:
 
 ```bash
-jj bookmark set <name> -r @-    # create-or-move; after a squash add --allow-backwards
+jj bookmark set <name> -r @-    # create-or-move; the branch keeps its real commits
 jj git push -b <name>
 ```
 
 jj's push is lease-guarded on its own — it moves the remote bookmark only if the remote's state
 matches what jj last fetched, the same guarantee git spells with a lease-guarded force push — and
-**jj has no force flag to pass**, not even a leased one. A rewritten branch pushes normally. If a
-push is rejected, the remote moved: `jj git fetch`, resolve, push again.
+**jj has no force flag to pass**, not even a leased one. If a push is rejected, the remote moved:
+`jj git fetch`, resolve, push again.
 
-Then create the pull/merge request against the base bookmark with the forge's
-tooling — its CLI if one is available, or the creation URL most forges
-print when you push — following the repo's PR template and conventions if
-present, and report the URL to your human partner. Do not use a heredoc
-for the PR body.
+Then create the PR against the base bookmark with `gh pr create`, following the repo's PR template
+and conventions if present, and report the URL to your human partner — that is where the review
+happens.
+
+**Before you tell your human partner to merge, check the merge shape the forge allows**, because
+everything Step 8 does rests on squash: `gh repo view --json squashMergeAllowed,rebaseMergeAllowed`.
+If `rebaseMergeAllowed` is true, say that the no-divergence guarantee rests on squash alone and let
+them decide — a rebase-merge replays the commits and writes new ones, which is exactly the
+divergence Step 8 then has to sort out.
+
+**Capture the pushed tip's commit id before the merge**, while the name still resolves:
+
+```bash
+jj log -r <name> -T 'commit_id' -n 1   # the branch's tip, before the merge
+```
+
+It is the only name that survives a `--delete-branch` fetch, which abandons the local change and
+leaves its change id unresolvable.
+
+**The merge is theirs.** Say so when you report the URL: the human merges, with
+`gh pr merge <n> --squash --delete-branch` or the green button with squash selected. Never run it
+yourself — the skill acts only on their word that the PR is merged.
 
 Keep the workspace — your human partner iterates on PR feedback there.
 
@@ -184,14 +206,12 @@ Report: "Keeping change <change-id> (<bookmark>, if `@` carries one). Workspace 
 
 ### If your human partner asks to discard the work
 
-This path exists only as a response to an explicit request to throw the
-work away. Confirm first:
+This path exists only as a response to an explicit request to throw the work away. Confirm first:
 
 ```
 This will permanently delete:
 - Bookmark <name> (if any)
 - Changes <change-list>   (change ids, tip first)
-- Workspace at <path>
 
 Type 'discard' to confirm.
 ```
@@ -206,56 +226,163 @@ cd "$WRAPPER"
 jj abandon <change-list>   # every change id from the confirmation, not just the tip
 ```
 
-Then clean up the workspace (Step 7) — which forgets it and removes its directory.
+Then run Step 7 and follow its hand-off.
 
 ## Step 6: Clear the phase
 
  call `set_phase({ phase: "" })`
 
-## Step 7: Cleanup Workspace
+## Step 7: Report and Hand Off the Workspace
 
-**Runs for Option 1 and confirmed discards.** Options 2 and 3 always
-preserve the workspace. Use the `WORKSPACE`/`WRAPPER` values captured in Step 2, from before
-any `cd`.
+**Runs for Option 1 and confirmed discards.** Options 2 and 3 always preserve the workspace. Use
+the `WORKSPACE` value captured in Step 2, from before any `cd`.
 
-**If `WORKSPACE` is the wrapper or `<wrapper>/main`:** not an isolated workspace — there is
-nothing of ours to forget. Done.
-
-**If `WORKSPACE` is a sibling of `main` under the wrapper** — the placement the
-`/skill:using-jj-workspaces` Step 1 creates — we own cleanup. Forgetting the workspace is a
-repository operation; removing the directory is a filesystem one, and it must happen from
-outside the directory:
+**Report, do not remove.** This skill makes the store clean. The directory is somebody else's to
+delete: rex-config creates a session's workspace, so rex-config tears it down; where it is not in
+use, the directory belongs to whoever created it — your host environment or your human partner.
+What is left to do here is the check that must be reported, and the rule about whose workspace
+it is.
 
 ```bash
-WRAPPER=/path/step-2-printed      # ← substitute both paths Step 2 printed
-WORKSPACE=/path/step-2-printed
-DIRTY=$(cd "$WORKSPACE" && jj diff --from @- --to @ --name-only)
-if [ -n "$DIRTY" ]; then
-  printf 'NOT deleting %s — uncommitted work:\n%s\n' "$WORKSPACE" "$DIRTY"
-  exit 1                          # report these paths; the human decides what to do with them
-fi
-jj workspace forget <name>        # the workspace name from `jj workspace list`
-cd "$WRAPPER" && rm -rf -- "$WORKSPACE"   # only the workspace path, never the wrapper or main
+WORKSPACE=/path/step-2-printed      # ← substitute the path Step 2 printed
+(cd "$WORKSPACE" && jj diff --from @- --to @ --name-only)
 ```
 
-**The dirty check is not optional.** `rm -rf` refuses nothing, and uncommitted work lives in
-`@`: it is outside every bookmark and outside every `@-` range, so an Option-1 push that
-succeeds still leaves it only in this directory. If the check reports paths, stop and report
-them instead of deleting; commit or carry them over first, deliberately. On a confirmed discard
-that advice is not for you to follow — the work is part of what the human asked to lose — so the
-check is there to show it to them once more, paths and all, while they can still say stop.
+**The dirty check is not optional, and it is a report, not a gate.** Uncommitted work lives in
+`@`: it is outside every bookmark and outside every `@-` range, so an Option-1 push that succeeds
+still leaves it only in this directory — and a directory that is deleted takes it with it. If the
+check prints paths, report them, with the paths, before you hand the directory off. On a confirmed
+discard, report them anyway: the work is part of what the human asked to lose, and the paths are
+their last chance to say stop. Commit them or carry them over only if they asked.
 
-**Otherwise** the workspace lives outside the wrapper layout — your host environment or your
-human partner created it. Leave it in place, and never `jj workspace forget` a workspace you
-did not create. If your platform provides a workspace-exit tool, use it.
+**Whose workspace it is decides who deletes it.** A workspace in the standard placement — a
+sibling of `main` under the wrapper — is the one the hand-off below covers. If `WORKSPACE` is
+the wrapper or `<wrapper>/main`, there is no isolated workspace at all, so the hand-off is the
+store report alone. If it lies outside the wrapper layout, your host environment or your human
+partner created it: this skill forgets no workspace at all, whose ever it is, and leaves it in
+place.
+
+**End with the hand-off**, in every case: say where the workspace is, that the store is clean —
+no bookmark of ours, no change of ours left behind — and that the directory may now be deleted by
+whoever owns it. The store is what this skill makes clean; the directory is not this skill's to
+remove.
+
+## Step 8: After the Merge
+
+**Runs at the end of Option 2, when your human partner says the PR is merged**, and cold when they
+name this skill and say an earlier one merged. It touches the store only: it deletes no directory,
+forgets no workspace, and removes no tab.
+
+**Fetch first, then read the merge-mode evidence from the store, not from the forge.** The fetch
+is what makes `main@origin` and any divergence visible; `gh repo view` reports what the forge
+permits — Option 2 asked it before the merge, when the answer could still change what happened —
+never what this PR did, so a repo that allows both shapes says nothing here. What does say it: a
+`divergent:` count above zero from `jj-finish-audit state`, or the branch's change id still
+sitting on `main@origin` — `jj log -r main@origin --no-graph -T 'change_id.short()'` against the
+same read of the commit id you captured. Equal means the merge replayed the commit; a fresh change
+id means the forge squashed it. There is no `change-id` header to check instead: jj consumes it on
+import, so the comparison is the whole of that evidence. On a replay, report it and stop before
+deleting anything.
+
+**Name the two commits the proof compares.** The merge commit is the one the forge wrote:
+`main@origin` immediately after a merge, and for an older one the PR's own `mergeCommit.oid`, from
+`gh pr list --state merged --limit 50 --json number,headRefName,mergeCommit`, fetched so the object
+is local. The leftover is this branch's local tip — by change id, or by the commit id you captured
+before the merge in Option 2.
+
+The script is not on `PATH`. Invoke it by path, from the workspace whose store you are auditing —
+the store it answers for is the one it runs in:
+
+```bash
+# in the workspace
+jj git fetch
+bash <this skill's directory>/scripts/jj-finish-audit pair <merge-commit> <leftover>
+```
+
+The script is **read-only**: it answers for the store of the workspace it runs in, and prints what
+it found instead of running anything. It leaves `jj bookmark delete` and `jj abandon` to you, in
+the open, one command at a time. **`verdict: safe-to-delete` with exit status 0 is the only
+pass.** Anything else stops the run and is reported: `verdict: do-not-delete` exits 1, and so
+does every check the script could not run, because a failed diff prints nothing and reading that
+nothing as clean is the one way this doctrine loses work. Exit status 2 prints no `verdict:` line
+at all — the revision you named does not resolve — so there is no verdict to wait for: fix the
+name, or stop.
+
+**If a `--delete-branch` fetch already abandoned the branch**, the tree proof still runs on the
+captured commit id and only confirms the abandonment lost nothing; without that commit id there is
+nothing left to prove and nothing left to delete, so say so and go to the report. Never delete on
+the strength of a change id that no longer resolves.
+
+**Verify the base, and only the base:** `jj log -r 'main | main@origin'`. A tracked `main`
+fast-forwards on fetch; if it lagged, `jj bookmark set main -r main@origin`, and never move `main`
+back. Move the primary `main` workspace onto `main@origin` only when it is provably empty —
+`jj diff --from @- --to @ --name-only` prints nothing and `@` has no description — and move it by
+running `jj new main@origin` in that workspace. Every other workspace is a report, not a target.
+
+**Delete only what the proof covered**, one command at a time, saying which one you are running:
+
+```bash
+jj bookmark delete <feature-bookmark>
+TIP=<the branch's tip — the commit id captured in Option 2, or its change id>   # cold has no capture
+jj log -r "main@origin..$TIP" --no-graph -T 'change_id.short() ++ "\n"'   # the whole branch
+jj abandon <those change ids>   # every one the list printed, tip first
+```
+
+An abandoned tip alone is not enough: `jj abandon` rebases descendants and never reaches ancestors,
+so abandoning only the tip leaves the rest of the branch behind while Step 8 goes on to report
+success — the list above is what makes the abandon complete. Never delete a history branch your
+human partner chose to keep, and never remove the remote branch on your own: that is
+`--delete-branch` at merge time or an explicit request, because it is a push.
+
+**Two refusals the live run hit, both around a history branch.** A divergent local copy that a
+remote bookmark still names is **immutable**: `jj abandon` refuses it until the remote branch is
+gone, and removing a remote branch is a push, so it is your human partner's call —
+`jj git push --deleted` only queues deletions jj already tracked, while
+`gh api -X DELETE repos/<owner>/<repo>/git/refs/heads/<branch>` is the reliable route. And
+abandoning a divergent copy **rewrites its descendants**, which is how a deliberately-kept history
+branch came back conflicted: rebase its descendants onto the merged twin first
+(`jj rebase -s 'children(<copy>)' -o <merged twin>` — every child of the copy in one source, and
+identical trees, so conflict-free), then abandon the now-childless copy. `jj undo` is the way back
+if it goes wrong.
+
+**Report the end state and hand the directory off.** Say what the bookmarks and each workspace now
+hold, and that the directory may be deleted by whoever owns it: Step 7's hand-off applies unchanged.
+
+Three findings stop the run instead of inviting a judgment call. **A workspace reporting `dirty=yes`
+is reported, never moved** — its uncommitted work lives in `@`, outside every bookmark and every
+`@-` range, so nothing downstream can recover it. **A bookmark that exists only as an `@origin` twin
+is reported, not deleted** — its local copy is already gone, and the remote name is your human
+partner's to deal with. `state` cannot tell the two apart, printing one `bookmark: <name>
+origin=present` line either way, so `jj bookmark list` is what says a live local bookmark is
+there; and that line lingers after your own `jj bookmark delete` until the remote branch is gone
+and you fetch again, which is expected and not a reason to keep sweeping. **A repo with no
+`main@origin` stops the run** — `state` prints `base=none`, and there is no base to compare
+against, so ask instead of inventing one.
+
+### Cold start: a merge you did not watch
+
+When the merge happened in an earlier session, run
+`bash <this skill's directory>/scripts/jj-finish-audit state` after the fetch. It inventories the
+store: divergent commits with both their ids, every local bookmark with whether its `@origin` is
+still present, and every workspace with its `@`, its base and whether it is dirty.
+**It is an inventory, not a verdict, and it exits 0 either way** — a read that failed prints nothing
+for the lines it could not answer and says why on stderr, so non-empty stderr means the picture is
+incomplete. Stop and report that, rather than sweeping a partial one. `main` never appears in its
+bookmark list, because `main` is the base it measures against; the dolt `__dolt_remote_info__`
+bookmark does, and it is noise, not a leftover.
+
+Then work the inventory one item at a time, and never on the strength of the inventory alone: each
+leftover it names gets the same `jj-finish-audit pair` proof against its own merge commit,
+same exit-0 rule, before anything is deleted.
 
 ## Integration
 
 - **`/skill:subagent-driven-development`** - After all tasks complete, this skill finishes the work
 - **`/skill:executing-plans`** - After all batches complete, this skill finishes the work
-- **`/skill:using-jj-workspaces`** - Cleans up the workspace created by that skill
+- **`/skill:using-jj-workspaces`** - Creates the isolated workspace this skill reports on and hands off
 
 ## Reference material
 
 - [reference/rationalizations.md](reference/rationalizations.md) — the common excuses that lead to skipping tests, merging without consent, or over-cleaning workspaces, and the reality that counters each.
 - [reference/quick-reference.md](reference/quick-reference.md) — the option-by-option summary of merge, push, workspace, and bookmark-cleanup behavior.
+- [scripts/jj-finish-audit](scripts/jj-finish-audit) — the read-only audit behind Step 8: `pair` proves a leftover holds no work its merge commit does not, `state` prints the cold-start inventory.
