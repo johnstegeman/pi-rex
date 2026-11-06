@@ -17,13 +17,14 @@
 // the pane is born on the first frame there is something to show, not before it.
 //
 // There is deliberately no non-Rex fallback: pi-rex is Rex-only, so a branch for "Rex is not
-// here" would be a branch nothing can ever run. A failed probe therefore warns once and binds
-// nothing, and never throws into the session - the widget is a status surface, and the work it
-// reports on must not stop for it.
+// here" would be a branch nothing can ever run. A failed probe therefore binds nothing and never
+// throws into the session - the widget is a status surface, and the work it reports on must not
+// stop for it. It is not final either: every turn boundary re-probes while the tab is unnamed,
+// and the one warning it may print describes the current run of failures rather than the session.
 import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExecResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createPaneBridge } from "../pane/pane-bridge.mjs";
 import { PANE_FALLBACK_COLS } from "../pane/pane-layout.mjs";
 import { readGeometry, stateDir } from "../pane/pane-protocol.mjs";
@@ -42,9 +43,13 @@ const RENDERER = fileURLToPath(new URL("../pane/widget-pane.mjs", import.meta.ur
 // widget and far longer than a drag.
 const OWNER_GRACE_MS = 250;
 
+// How long `rex whoami` gets to name the tab. A Rex server that is wedged (or a socket that
+// never answers) would otherwise park `session_start`, and pi startup is not the widget's to
+// hold up: two seconds is far longer than a healthy whoami and short enough to be a hiccup.
+const WHOAMI_TIMEOUT_MS = 2000;
+
 type WidgetTheme = { fg?: (color: string, text: string) => string };
 type SessionContext = { ui?: { theme?: WidgetTheme }; cwd?: string };
-type ExecResult = { code?: number; stdout?: string; stderr?: string };
 /** What `rex whoami --json` names: the tab (window) this process is in, and its session. */
 type WindowIdentity = { sessionId: string; windowId: string };
 /** An ownership answer: `owner` (with the pane's ids) or `silent`. */
@@ -151,7 +156,7 @@ export default function (pi: ExtensionAPI) {
   async function resolveWindow(): Promise<WindowIdentity | null> {
     let result: ExecResult | undefined;
     try {
-      result = await pi.exec("rex", ["whoami", "--json"]);
+      result = await pi.exec("rex", ["whoami", "--json"], { timeout: WHOAMI_TIMEOUT_MS });
     } catch {
       return null; // rex not installed, or not answering: no tab, no widget
     }
@@ -169,12 +174,16 @@ export default function (pi: ExtensionAPI) {
     return { sessionId, windowId };
   }
 
-  /** One line, once: a status surface must not narrate its own absence every turn. */
+  /**
+   * One line, once per run of failures: a status surface must not narrate its own absence every
+   * turn. The latch is cleared by a probe that works again, so a later failure can say its one
+   * line afresh - the warning describes the run of failures the human is in, not the session.
+   */
   function warnNoWindow() {
     if (warnedNoWindow) return;
     warnedNoWindow = true;
     console.warn(
-      "[pi-superpowers-plus] the superpowers widget needs a Rex window, and `rex whoami --json` named none, so the widget is off for this session",
+      "[pi-superpowers-plus] the superpowers widget needs a Rex window, and `rex whoami --json` named none, so the widget is off for now",
     );
   }
 
@@ -211,7 +220,11 @@ export default function (pi: ExtensionAPI) {
    * behind it.
    */
   async function reassert({ fresh = false }: { fresh?: boolean } = {}): Promise<boolean> {
-    if (pane === null) return false;
+    // No null check, because there is no null case to handle: every caller has just checked the
+    // pane (`publish` and `clear` capture it before queueing, the turn boundary gates on
+    // `ownsPane`), and the only place it becomes null is `session_shutdown`, which drains this
+    // queue first. The assertion below is what keeps a dead branch out of the function.
+    const tab = pane as PaneBridge;
     // A verdict this young is reused, because a drag-resize repaints on every SIGWINCH and one
     // `rex` subprocess per repaint is more than a status surface should cost. Only an `owner`
     // verdict is ever reused: standing down is the decision that must never be second-guessed, so a
@@ -219,7 +232,7 @@ export default function (pi: ExtensionAPI) {
     // The per-turn backstop passes `fresh` - it is the recovery check, and once a turn is cheap
     // enough to pay for.
     if (!fresh && ownsPane && Date.now() - ownerCheckedAt < OWNER_GRACE_MS) return true;
-    const answer = await pane.assert();
+    const answer = await tab.assert();
     ownerCheckedAt = Date.now();
     ownsPane = answer.role === "owner";
     ownedLayer = ownsPane ? (answer.layerId ?? null) : null;
@@ -282,7 +295,12 @@ export default function (pi: ExtensionAPI) {
       // Rex that refuses bounds from being re-asked on every report for the rest of the session.
       calibratedRows = settledRows ?? rows;
     };
-    void pane.calibrate().then(settle, () => settle(null));
+    // The bridge never rejects, and this still ends its own pass on a throw: a status surface
+    // must not leave `calibrating` stuck true for the rest of the session.
+    void pane
+      .calibrate()
+      .then(settle, () => settle(null))
+      .catch(() => {});
   }
 
   /**
@@ -372,14 +390,28 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("agent_start", async (_event: unknown, ctx: SessionContext) => {
-    // Nothing to draw into: the widget is off for this session, and a failed probe is not retried.
-    if (identity === null) return;
+    // A tab that was never named is asked for again at every turn boundary, not written off: the
+    // usual cause is a Rex server that was still coming up when pi started, and a widget that is
+    // off for the whole session over one early refusal is a worse answer than one `whoami` per
+    // turn. A probe that keeps failing stays at one warning, because the latch is not cleared
+    // until a probe works.
+    let tab = identity;
+    if (tab === null) {
+      tab = await resolveWindow();
+      if (tab === null) {
+        warnNoWindow();
+        return;
+      }
+      identity = tab;
+      // A probe that works clears the latch, so a tab lost again later can say its one line anew.
+      warnedNoWindow = false;
+    }
     // Per-turn resync: this is NOT startup, so it must keep refreshing. It is the backstop that
     // surfaces out-of-band mutations (raw `bd`, another session) that never emit `beads:changed`.
     const cwd = ctx?.cwd ?? process.cwd();
     const key = await resolveWorkspaceKey(cwd);
     if (key === null) return; // keep the last good frame; never re-scope to a guess
-    makePane(identity, cwd);
+    makePane(tab, cwd);
     if (!bound) {
       // `session_start` found the tab taken, or found no scope at all. The tab may be free by now
       // - the owner's pane leaves with its program - so it is asked again, and the first frame
