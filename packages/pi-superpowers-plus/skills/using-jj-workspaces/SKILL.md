@@ -87,13 +87,13 @@ cd "$WRAPPER/<dir>" && jj bookmark create <name> -r @
 
 `jws`, a fish function in the human's config, does the same job and more: it creates the workspace, names it after the branch, gives it its bookmark, and runs the repo's `post-start` hooks for it through `djo hook post-start`. It is not on an agent's PATH, so use the raw commands.
 
-`djo switch` is not a substitute for them here. In a wrapper its exit status cannot be trusted to say whether a workspace was made: `djo switch <name> -c` creates the workspace and runs the hooks and *then* exits 1 on the shared store's path, while `djo switch <existing-name>` exits 1 with the same path error having done nothing at all. It also asks — a name it does not know offers `Create it? [y/N]` — and there is nobody in an agent's shell to answer.
+`djo switch` is not a substitute for them here. In a wrapper its exit status cannot be trusted to say whether a workspace was made: `djo switch <name> -c` creates the workspace and runs the hooks and *then* exits 1 on the shared store's path, while `djo switch <existing-name>` exits 1 with the same path error having done nothing at all. `djo switch <name>` (no `-c`) offers `Create it? [y/N]` for a name it does not know, and there is nobody in an agent's shell to answer.
 
 **Sandbox fallback:** if `jj workspace add` fails with a permission error (sandbox denial), tell the human the sandbox blocked workspace creation and you are working in the current directory instead. Then run setup and baseline tests in place.
 
 ## Step 2: Project Setup
 
-A fresh workspace materialises **tracked files only** — no `node_modules`, no build cache, no `.env`. A repo that wants ignored payload carried across declares the copy step in `.config/wt.toml`, a tracked file every workspace therefore has — pi-rex's is `copy = "djo copy-ignored --from main"`. Run the same command in the new workspace:
+A fresh workspace materialises **tracked files only** — no `node_modules`, no build cache, no `.env`. A repo hook can carry some of that across: `.config/wt.toml` is a tracked file every workspace therefore has, and pi-rex's carries `copy = "djo copy-ignored --from main"`. Run the same command in the new workspace:
 
 ```bash
 djo copy-ignored --from main

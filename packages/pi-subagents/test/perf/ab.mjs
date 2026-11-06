@@ -172,6 +172,29 @@ function teardown() {
   tornDown = true;
 }
 
+/**
+ * Refuse the run: clean up, say why, exit.
+ *
+ * Every guard below ends here, so the cleanup must not be able to replace the message it is
+ * cleaning up after — a throwing `rmSync` would escape before `usage()` printed anything, and the
+ * `finally` below would then throw a second time. A cleanup failure is folded into the message
+ * instead: the human is left with a directory to remove either way, and should know which one.
+ */
+function refuse(message) {
+  let cleanup = "";
+  try {
+    teardown();
+  } catch (error) {
+    const why = String(error?.message ?? error).trim();
+    cleanup =
+      ` (and cleanup failed: ${why}` +
+      (baseDir ? ` — remove ${baseDir} by hand` : "") +
+      (workspaceName ? `, and \`jj workspace forget ${workspaceName}\` if it is still registered` : "") +
+      ")";
+  }
+  usage(`${message}${cleanup}`);
+}
+
 try {
   // Both directories are created inside the `try` so the `finally` reclaims the first one when
   // the second `mkdtempSync` throws.
@@ -182,15 +205,9 @@ try {
   try {
     jj("workspace", "add", baseDir, "--name", workspaceName, "-r", opts.ref);
   } catch (error) {
-    // A revset jj cannot resolve is the likeliest failure here, and it must say which one — so a
-    // failing cleanup may not replace that message with a raw filesystem error.
+    // A revset jj cannot resolve is the likeliest failure here, and it must say which one.
     const detail = String(error.stderr ?? error.message).trim();
-    try {
-      teardown();
-    } catch {
-      /* the message below is what the caller needs */
-    }
-    usage(`Cannot materialise ${opts.ref} as a workspace: ${detail}`);
+    refuse(`Cannot materialise ${opts.ref} as a workspace: ${detail}`);
   }
 
   // A revset can resolve to a tree identical to the working copy's — `@-` while `@` is an
@@ -206,12 +223,10 @@ try {
   // newline: one revision then reads back as a single line, several as several.
   const baseCommit = jj("-R", baseDir, "log", "-r", "@-", "--no-graph", "-T", 'commit_id ++ "\\n"');
   if (baseCommit.includes("\n")) {
-    teardown();
-    usage(`${opts.ref} resolves to more than one revision — the A/B comparison needs a single-revision revset.`);
+    refuse(`${opts.ref} resolves to more than one revision — the A/B comparison needs a single-revision revset.`);
   }
   if (jj("diff", "--summary", "--from", baseCommit, "--to", "@") === "") {
-    teardown();
-    usage(`${opts.ref} is the working copy's own tree, so there is nothing to compare — try a further ancestor such as \`@---\`.`);
+    refuse(`${opts.ref} is the working copy's own tree, so there is nothing to compare — try a further ancestor such as \`@---\`.`);
   }
 
   // Dependencies are identical for both sides by construction; installing them

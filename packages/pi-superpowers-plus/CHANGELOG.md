@@ -39,12 +39,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `fix-loop` and `sdd-workspace` shell out to `jj` and **record change ids, never commit shas**: an
   amend rewrites a commit id, so a sha-based BASE would not survive the fix round it was recorded
   for, while a change id does. The two extensions that discover a root (`beads-molecule-widget`,
-  `formula-seed`) probe `jj workspace root` and `.jj/repo` and stay advisory on failure. git
-  survives in two human-only places, both documented in `using-jj-workspaces`: `wt step
-  copy-ignored --require-include` for the ignored-file gap a fresh workspace has, and the
-  `git checkout <name>` re-attach line that gives `wt` back its branch view. A new
-  `scripts/ci/no-git.test.mjs` fails on any git invocation reintroduced into the skills, the agent
-  templates, the extensions or the SDD scripts, allowlisting those two lines by exact text.
+  `formula-seed`) probe `jj workspace root` and `.jj/repo` and stay advisory on failure. The
+  ignored-file gap a fresh workspace has is documented in `using-jj-workspaces` rather than left to
+  a git command, and a new `scripts/ci/no-git.test.mjs` fails on any git invocation reintroduced
+  into the skills, the agent templates, the extensions or the SDD scripts.
 
 - **Worktrunk is retired; `djo` replaces it, and the no-git guard now covers the whole repo.** The two
   human-only git lines the entry above kept are gone: `.config/wt.toml` keeps its filename (dojjo reads

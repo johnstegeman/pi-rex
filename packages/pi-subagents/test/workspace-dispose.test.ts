@@ -155,14 +155,13 @@ describe("AgentManager.dispose — a running agent keeps its workspace", () => {
       vi.mocked(pruneWorkspaces).mock.calls.filter((call) => call[1] === repo).map((call) => [...call[2] as string[]]);
     await vi.waitFor(() => expect(prunedFor().length).toBeGreaterThan(0));
 
-    // Exactly one name is prunable: the agent whose run settled AND whose teardown
-    // finished (`workspaceResult` is set on every path `cleanupWorkspace` returns
-    // from). Its registration and directory were already gone — cleanup forgets and
-    // deletes — so what the prune is handed is its tracked NAME, the one trace
-    // cleanup deliberately leaves behind, and the flag is the only thing that
-    // separates it from the agent stuck in teardown.
+    // Nothing is prunable here: the agent whose run settled also finished its
+    // teardown, which forgot the registration and deleted the directory — the name
+    // is untracked at that point, so there is nothing left to hand over. The other
+    // two are held back: one is still running, one is mid-teardown.
     expect(settledRecord.workspaceResult).toBeDefined();
-    expect(prunedFor()[0]).toEqual([settled.name]);
+    expect(prunedFor()[0]).toEqual([]);
+    expect(prunedFor()[0]).not.toContain(settled.name);
     expect(prunedFor()[0]).not.toContain(running.name);
     expect(prunedFor()[0]).not.toContain(teardown.name);
 

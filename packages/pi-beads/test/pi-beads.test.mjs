@@ -23,6 +23,9 @@ import { CONC_GUARD_SH, LOCK_GUARD_SH, concEnv } from "./helpers/fake-bd.mjs";
 // jj builds the real workspace fixtures; a missing jj is a failure, never a skip
 // (the suite must not pass by testing nothing), stated in words rather than as an
 // opaque ENOENT. The identity flags keep the fixtures off the machine's jj config.
+// Resolved inside the one test that needs it, not at module scope: on a machine
+// without jj this would fail all ~198 tests with a message about the workspace
+// label, burying the one test that actually depends on it.
 function resolveJj() {
   try {
     const found = execFileSync("bash", ["-c", "command -v jj"], { encoding: "utf8" }).trim();
@@ -32,7 +35,6 @@ function resolveJj() {
   }
   throw new Error("jj is required for this suite: the workspace label keys on `jj workspace root`");
 }
-const jjBin = resolveJj();
 const JJ_IDENTITY = ["--config", "user.name=Test", "--config", "user.email=test@example.com"];
 
 // ---------------------------------------------------------------------------
@@ -2743,6 +2745,7 @@ test("single-repo: the ws label keys on the jj workspace root, not a subdirector
   // workspace — and a subdirectory cwd must still key on the workspace root, or
   // two sessions in different subdirs of one workspace look like two separate
   // workspaces to the pour guard.
+  const jjBin = resolveJj();
   const wrapper = join(repoDir, "jj-repo");
   const jjWs = join(wrapper, "feat-x");
   const jjSub = join(jjWs, "pkg");
@@ -2754,6 +2757,7 @@ test("single-repo: the ws label keys on the jj workspace root, not a subdirector
   jj("workspace", "add", jjWs, "--name", "feat-x", "-r", "@-");
   mkdirSync(jjSub, { recursive: true });
 
+  // Half one: a cwd inside the workspace's subdirectory keys on the workspace root.
   const s = await openSession("single-dashed", jjSub);
   resetLog();
   const r = await s.byName.get("beads_mol_pour").execute("c", { proto: "superpowers-workflow", vars: "topic=x" });
@@ -2761,6 +2765,29 @@ test("single-repo: the ws label keys on the jj workspace root, not a subdirector
   findInvocation(["update", "proj-m1", "--add-label", `ws:${workspaceKey(realpathSync(jjWs))}`]);
   assertNoInvocation(["update", "proj-m1", "--add-label", `ws:${workspaceKey(realpathSync(jjSub))}`]);
   assertNoInvocation(["update", "proj-m1", "--add-label", `ws:${workspaceKey(realpathSync(wrapper))}`]);
+  // The same exactness the neighbour pins: one ws: label on the molecule root,
+  // never on a step. (The pour guard also READS a ws:<key> label via `bd list
+  // --type molecule --label ws:...`, so count updates only.)
+  assert.equal(
+    invocations().filter((inv) => inv[0] === "update" && inv.some((a) => a.startsWith("ws:"))).length,
+    1,
+  );
+  assert.equal(invocations().filter((inv) => inv[0] === "update").length, 16);
+
+  // Half two: a cwd AT the repo dir — a workspace of the repo, one level above the
+  // linked one — keys on the repo dir's own root, not on `feat-x`.
+  const repoCwd = await openSession("single-dashed", wrapper);
+  resetLog();
+  const repoResult = await repoCwd.byName
+    .get("beads_mol_pour")
+    .execute("c", { proto: "superpowers-workflow", vars: "topic=x" });
+  assert.ok(okResult(repoResult), JSON.stringify(repoResult));
+  findInvocation(["update", "proj-m1", "--add-label", `ws:${workspaceKey(realpathSync(wrapper))}`]);
+  assertNoInvocation(["update", "proj-m1", "--add-label", `ws:${workspaceKey(realpathSync(jjWs))}`]);
+  assert.equal(
+    invocations().filter((inv) => inv[0] === "update" && inv.some((a) => a.startsWith("ws:"))).length,
+    1,
+  );
 });
 
 test("single-repo: beads_mol_pour still succeeds when the ws label write fails", async () => {

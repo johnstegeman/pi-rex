@@ -999,7 +999,10 @@ export class AgentManager {
         releaseSlot();
         const discarding = await cleanupWorkspace(pi, baseCwd, ws, options.description);
         record.workspaceResult = discarding;
-        this.untrackFailedTeardown(baseCwd, ws, discarding);
+        // Deliberately NOT untracked: the child never launched, so there is no
+        // work this copy could be the only copy of, and dropping the name here
+        // would leak the registration instead of leaving it to the one path that
+        // forgets it — `dispose`'s prune.
         this.drainQueue();
         return;
       }
@@ -1195,7 +1198,7 @@ export class AgentManager {
           }
           const wsResult = await cleanupWorkspace(pi, baseCwd, record.workspace, options.description);
           record.workspaceResult = wsResult;
-          this.untrackFailedTeardown(baseCwd, record.workspace, wsResult);
+          this.untrackWorkspace(baseCwd, record.workspace);
           // Appended to the prose only. A structured child's caller parses
           // `structuredJson`, which stays untouched — but `result` is also
           // what a human reads, so the note still belongs on it.
@@ -1251,7 +1254,7 @@ export class AgentManager {
           try {
             const wsResult = await cleanupWorkspace(pi, baseCwd, record.workspace, options.description);
             record.workspaceResult = wsResult;
-            this.untrackFailedTeardown(baseCwd, record.workspace, wsResult);
+            this.untrackWorkspace(baseCwd, record.workspace);
             this.appendWorkspaceNote(record, wsResult, baseCwd, customCwd !== undefined);
           } catch { /* ignore cleanup errors */ }
         }
@@ -1333,22 +1336,20 @@ export class AgentManager {
   }
 
   /**
-   * Stop tracking a workspace whose teardown could NOT collect the work.
+   * Stop tracking a workspace once its teardown has decided what to do with it,
+   * so the set stays the size of the work still outstanding rather than the
+   * number of workspaces the session ever made.
    *
-   * A bookmark-less `hasChanges: true` means the workspace is still registered
-   * and its directory is the only copy of what the agent wrote — deliberately
-   * kept. `pruneWorkspaces` forgets a tracked name unconditionally, so leaving
-   * the name in the set would let the next `dispose()` destroy exactly the work
-   * the failed teardown refused to lose.
+   * Either outcome is done with the prune. Collected — the directory deleted
+   * because it was empty, or the work durable on a bookmark — leaves nothing to
+   * forget. Uncollected (a bookmark-less `hasChanges: true`) leaves a workspace
+   * still registered whose directory is the only copy of what the agent wrote,
+   * deliberately kept: `pruneWorkspaces` forgets a tracked name unconditionally,
+   * so leaving it in the set would let the next `dispose()` destroy exactly the
+   * work the failed teardown refused to lose.
    */
-  private untrackFailedTeardown(
-    repo: string,
-    workspace: Pick<WorkspaceInfo, "name">,
-    result: WorkspaceCleanupResult,
-  ): void {
-    if (result.hasChanges && result.bookmark === undefined) {
-      this.workspacesByRepo.get(repo)?.delete(workspace.name);
-    }
+  private untrackWorkspace(repo: string, workspace: Pick<WorkspaceInfo, "name">): void {
+    this.workspacesByRepo.get(repo)?.delete(workspace.name);
   }
 
   /**
@@ -1386,7 +1387,7 @@ export class AgentManager {
       // registered and its directory is the only copy. The caller must be told
       // to look rather than assume nothing happened.
       record.result = (record.result ?? "") +
-        `\n\n---\nThe agent's work could not be collected: it is still only in \`${workspace.path}\`${repoNote}. ` +
+        `\n\n---\nThe agent's work could not be collected: it is still only in \`${workspace.path}\`. ` +
         `Look there before removing the workspace with \`jj workspace forget ${workspace.name}\`.`;
     }
   }

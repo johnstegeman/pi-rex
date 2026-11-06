@@ -189,6 +189,23 @@ describe("replay", () => {
     expect(second.calls.map(c => c.prompt)).toEqual(["second"]);
   });
 
+  it("says so on the progress stream when a resume stops matching", async () => {
+    // A journal written before a rename — or beside an argument that changed —
+    // turns the resume into a full re-run, and nothing else in the run would say
+    // so: it simply takes as long as it would have without the journal.
+    const first = recorder();
+    await run(twoAgents, { host: stubHost().host, journal: first });
+
+    const second = stubHost(() => ({ ok: true, text: "fresh" }));
+    const edited = 'const a = await agent("first");\nconst b = await agent("second, edited");\nreturn [a, b];';
+    const result = await run(edited, { host: second.host, journal: { entries: first.entries } });
+
+    const logs = result.progress.flatMap(entry => (entry.type === "workflow_log" ? [entry.message] : []));
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toContain("agent 1");
+    expect(logs[0]).toContain("Resume cache discarded");
+  });
+
   it("re-records replayed calls, so a resume can itself be resumed", async () => {
     const first = recorder();
     await run(twoAgents, { host: stubHost().host, journal: first });

@@ -76,7 +76,8 @@ export interface WorkflowHostOptions {
  *
  * The guard is not defensive padding. `cleanupWorkspace` bookmarks the child's
  * changes and *removes* the copy before `spawnAndWait` resolves, so an isolated
- * child's workspace is normally already gone by the time a result is built. That is exactly why a gate cannot wait until here — it runs from
+ * child's workspace is normally already gone by the time a result is built. That
+ * is exactly why a gate cannot wait until here — it runs from
  * `onBeforeWorkspaceCleanup` instead — and why this reports nothing rather than
  * a path that no longer exists: handing a stale path to a command would fail
  * every gated workspace agent with a spawn error instead of a test result.

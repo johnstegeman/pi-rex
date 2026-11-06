@@ -1005,12 +1005,33 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
     },
   });
 
+  /**
+   * A run-level note on the progress stream, with no agent of its own.
+   *
+   * The host-side twin of the worker's `log()`, for the few decisions the host
+   * makes alone — a dropped replay prefix is the one a caller cannot otherwise
+   * see, since the run then simply takes as long as it would have without a
+   * journal.
+   */
+  function logNotice(message: string): void {
+    const entries: WorkflowEntry[] = [{ type: "workflow_log", message }];
+    progress.push(...entries);
+    options.onProgress?.(entries);
+  }
+
   /** The journal entry to reuse at `index`, or undefined to run it live. */
   function replayAt(index: number, key: string): WorkflowJournalEntry | undefined {
     if (!prefixIntact) return undefined;
     const entry = journalEntries[index];
     if (entry === undefined || entry.index !== index || entry.key !== key || !entry.ok) {
       prefixIntact = false;
+      // The whole remaining prefix goes with it — a prefix, not a lookup — so the
+      // run pays for every later agent again. Said out loud, because a journal
+      // written before a rename (or an argument that changed) turns a resume
+      // into a full re-run and nothing else in the run would mention it.
+      logNotice(
+        `Resume cache discarded at agent ${index}: the journal no longer matches, so this agent and every later one run live.`
+      );
       return undefined;
     }
     return entry;

@@ -74,7 +74,12 @@ export interface WorkspaceCleanupResult {
   bookmark?: string;
   /** The agent's changes, oldest first. */
   changeIds?: string[];
-  /** Workspace path, if there were changes. */
+  /**
+   * Workspace path, if there were changes. Two different things live here, told
+   * apart by `bookmark`: with one, the directory has just been deleted and this is
+   * only where the work was; without one, that directory is a retained copy and
+   * this is where the agent's work still is.
+   */
   path?: string;
 }
 
@@ -183,7 +188,12 @@ async function placeBookmark(
  *   forget and delete.
  * - If that fails, or the workspace's state cannot be read at all: keep the
  *   directory and report `hasChanges: true` without a bookmark — the work is
- *   still only in that copy. Only a proven-empty workspace is ever removed.
+ *   still only in that copy.
+ *
+ * So a workspace is removed once its work is *accounted for* — proven empty, or
+ * durable under a bookmark — and the one workspace that is kept is the one whose
+ * state could not be read at all: that is the only answer that leaves a copy
+ * holding work no other place does.
  *
  * A bookmark-less `hasChanges: true` result retains the workspace, and its name
  * must not be handed to `pruneWorkspaces` until that work is collected: prune
@@ -200,6 +210,11 @@ export async function cleanupWorkspace(
   workspace: WorkspaceInfo,
   agentDescription: string,
 ): Promise<WorkspaceCleanupResult> {
+  // A directory that is already gone cannot be read: nothing here can tell whether
+  // the agent left work in it, so this is the third "cannot tell" answer, reported as
+  // "no work" because there is nothing left to look at. The registration survives —
+  // it is `pruneWorkspaces`' job to forget it (`jj workspace forget <name>`), which is
+  // the cleanup path for a workspace whose tree was removed out from under it.
   if (!existsSync(workspace.path)) {
     return { hasChanges: false };
   }
@@ -315,7 +330,10 @@ export async function cleanupWorkspace(
     }
 
     // The work is already in the repo store under a bookmark, or the workspace was
-    // proven empty: cleanup is safe, so it stays best effort.
+    // proven empty, so cleanup is safe and stays best effort. Reached only when
+    // `forgetWorkspace` itself threw — its jj call is swallowed inside it, so that
+    // means the directory delete failed — which is unreachable today; kept as
+    // defence.
     try {
       await forgetWorkspace(pi, cwd, workspace);
     } catch {

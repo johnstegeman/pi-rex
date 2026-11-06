@@ -171,7 +171,7 @@ const REMEDIES = [
   [/rev-list/, "`jj log -r 'A..B' --no-graph -T '\"x\"' | wc -c`"],
   [/branch\s+--show-current/, "`jj bookmark list` (the bookmark whose target is `@`)"],
   [/status/, "`jj status` (the working copy is always the diff against `@-`); `jj diff --from @- --to @ --name-only`"],
-  [/worktree/, '`jj workspace add --colocate "<path>"`, then `jj bookmark create "<name>" -r @`'],
+  [/worktree/, '`jj workspace add "<path>"`, then `jj bookmark create "<name>" -r @`'],
   [/merge-base/, "`jj log -r 'fork_point(main | @)' -n 1 --no-graph -T 'change_id.short()'` — the branch point"],
   [/log\b.*--oneline/, "`jj log -r 'A..B' --no-graph -T 'change_id.short() ++ \" \" ++ description.first_line()'`"],
   [/push/, "`jj bookmark set <name> -r <change>`, then `jj git push -b <name>`"],
@@ -198,8 +198,7 @@ const REMEDIES = [
   [/merge\b/, "move the base bookmark forward: `jj bookmark set main -r <change>` (a fast-forward)"],
   [/diff/, "`jj diff` (against `@-`), or `jj diff --from A --to B --context N [-- <paths>]`"],
 ];
-const REMEDY_FALLBACK =
-  "`jj` — see the command mapping table in docs/superpowers/specs/2026-11-06-pi-rex-retire-git-design.md §2";
+const REMEDY_FALLBACK = "`jj` — see the REMEDIES table in this file for the command mapping";
 
 // The allowlist holds occurrences, not files (§5): an allowlist of files would let a git call
 // come back inside a file that was already listed. Each entry is required — it must appear
@@ -385,6 +384,18 @@ test("the matcher bites on a plausible reintroduction and not on jj's own subcom
     "git --no-pager log --oneline",
     "git fetch origin",
     "git clone https://example.com/x.git",
+    // The subcommands with no other coverage: without a line each, dropping one
+    // from the alternation would leave every test green.
+    "git mv a.txt b.txt",
+    "git tag -d v1",
+    "git config user.name x",
+    "git clean -fd",
+    "git blame a.txt",
+    "git reflog",
+    "git submodule update",
+    "git apply p.patch",
+    "git am p.mbox",
+    "git format-patch -1",
     "wt remove feat-x",
     "wt step copy-ignored --require-include",
     "wt hook post-start",
@@ -398,11 +409,14 @@ test("the matcher bites on a plausible reintroduction and not on jj's own subcom
     // The target parked in a variable is the same shell-out one line later: the literal is the
     // finding, not the call shape.
     'const cmd = "git"; spawn(cmd, args);',
+    // The jj escape is jj-only: a `djo` mention on the line does not exempt a
+    // `"git"` literal, because djo took worktrunk's place, not git's.
+    'const cmd = "git"; // djo took over',
     'run("git", args);',
     // §6's worktrunk, spelled as a string: the same shell-out, one variable later.
     'spawn("wt", ["remove", name]);',
   ]) {
-    assert.ok(flags(code, line), `the scan must flag a "git" literal in code: ${line}`);
+    assert.ok(flags(code, line), `the scan must flag a "git" or "wt" literal in code: ${line}`);
   }
 
   // Not invocations: jj's own namespace (with or without jj's global options between `jj` and
@@ -451,7 +465,7 @@ test("the matcher bites on a plausible reintroduction and not on jj's own subcom
   assert.match(remedy('execFileSync("git", ["status"])'), /shelling out to git/);
   assert.match(remedy("wt remove feat-x"), /djo remove <name> -y/);
   assert.match(remedy("wt step copy-ignored --require-include"), /djo copy-ignored --from main/);
-  assert.match(remedy('git worktree add "$path" -b "$BRANCH"'), /jj workspace add --colocate/);
+  assert.match(remedy('git worktree add "$path" -b "$BRANCH"'), /jj workspace add "<path>"/);
   assert.match(remedy("git push -u origin <branch>"), /jj bookmark set <name> -r <change>/);
   assert.match(remedy("git fetch origin"), /jj git fetch/);
   assert.match(remedy("git clone https://example.com/x.git"), /jj git clone/);

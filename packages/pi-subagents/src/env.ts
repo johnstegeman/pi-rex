@@ -31,7 +31,19 @@ export async function detectEnv(pi: ExtensionAPI, cwd: string): Promise<EnvInfo>
     try {
       const result = await pi.exec(
         "jj",
-        ["log", "-r", "@", "--no-graph", "-T", 'change_id.short() ++ "\t" ++ bookmarks'],
+        // `--ignore-working-copy`, same flag and same reason as the probe above: a
+        // bare `jj log` snapshots the working copy it runs in, and this runs in the
+        // caller's tree on every spawn. `@` and its bookmarks are read from the
+        // store either way.
+        [
+          "log",
+          "-r",
+          "@",
+          "--no-graph",
+          "--ignore-working-copy",
+          "-T",
+          'change_id.short() ++ "\t" ++ bookmarks',
+        ],
         { cwd, timeout: 5000 },
       );
       // A failed read leaves both blank rather than failing the spawn: the

@@ -303,7 +303,7 @@ describe("toolDescriptionMode", () => {
   // telling the model to pass it. Nothing rejects the undeclared key (TypeBox
   // sets no additionalProperties: false) and, by design, nothing notes the
   // downgrade on the result — so the model had every reason to report a
-  // `pi-agent-*` branch that was never created. Schema and prose have to move
+  // `pi-agent-*` bookmark that was never created. Schema and prose have to move
   // together, which is why both are asserted here.
   describe("workspaceIsolation gates the isolation parameter and its prose", () => {
     const props = (tools: Map<string, any>) =>

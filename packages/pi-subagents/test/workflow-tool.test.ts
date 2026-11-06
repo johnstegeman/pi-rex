@@ -159,7 +159,8 @@ describe("createWorkflowHost — spawn mapping", () => {
     await host.spawnAgent(request({ isolation: "workspace" }));
 
     const options = stub.spawnAndWait.mock.calls[0][4];
-    // The worker speaks the old spelling; the manager gets the canonical one.
+    // The worker accepts the pre-rename `worktree` spelling and normalises it, so
+    // what crosses this seam to the manager is always the canonical value.
     expect(options.isolation).toBe("workspace");
     expect(options.signal).toBe(controller.signal);
     expect(options.rootSessionId).toBe("root-1");

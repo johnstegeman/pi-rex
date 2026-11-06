@@ -284,7 +284,10 @@ export default function piBeadsLean(pi: any) {
       const out = (r.stdout ?? "").trim();
       if (out) top = canonicalWorkspacePath(out);
     } catch {
-      // not a jj workspace: fall back to the session cwd
+      // Any reason the probe could not answer — not a jj workspace, no `jj` binary,
+      // a corrupt `.jj`, or a timeout — falls back to the session cwd. The key is
+      // then the cwd's rather than the workspace root's, which is the honest
+      // answer when jj cannot say what the root is.
     }
     return workspaceKey(top);
   }

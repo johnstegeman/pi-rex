@@ -48,6 +48,19 @@ function realPi(): ExtensionAPI {
 }
 
 /**
+ * A throwaway base outside any jj repo.
+ *
+ * Deliberately not `os.tmpdir()`: on macOS that is `/private/tmp`, which is
+ * itself a colocated repo on this machine (djo leaves one behind), so a
+ * directory created there *is* in a jj workspace and "outside a repo" cannot be
+ * tested. `/var/tmp` is the same kind of throwaway location with no repo above
+ * it.
+ */
+function tmpBase(): string {
+  return existsSync("/var/tmp") ? "/var/tmp" : tmpdir();
+}
+
+/**
  * A pi whose exec always comes back killed by its timeout: `killed: true` with
  * exit code 0, the one failure shape that looks like success if only the exit
  * code is checked. The canned stdout is a real workspace root, so a wrapper
@@ -113,7 +126,10 @@ describe("workspace", () => {
   });
 
   it("returns undefined outside a jj workspace", async () => {
-    const plain = mkdtempSync(join(tmpdir(), "pi-ws-plain-"));
+    // In a repo-free base: a directory inside `/private/tmp`'s own repo would
+    // answer "yes" for the wrong reason (its parent cannot be snapshotted) and
+    // the test would pass without ever reaching the not-a-workspace branch.
+    const plain = mkdtempSync(join(tmpBase(), "pi-ws-plain-"));
     created.push(plain);
 
     await expect(createWorkspace(pi, plain, "t2")).resolves.toBeUndefined();

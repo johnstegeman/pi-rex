@@ -39,23 +39,35 @@ function fakePi(): ExtensionAPI {
 
 /** A colocated jj repo with one commit, so `@` is an empty change to describe. */
 function mkJjRepo(): string {
-  const dir = mkdtempSync(join(tmpdir(), "pi-env-jj-"));
+  const dir = mkdtempSync(join(tmpBase(), "pi-env-jj-"));
   jj(dir, "git", "init", "--colocate");
   jj(dir, "commit", "-m", "base");
   return dir;
 }
 
 /**
+ * The throwaway base both fixtures below are created in — outside any jj repo.
+ *
+ * Deliberately not `os.tmpdir()`: on macOS that is `/private/tmp`, which is itself
+ * a colocated repo on this machine (djo leaves one behind), and every child of it
+ * then *is* in a jj workspace — the "no repo here" case could never be reached.
+ * `/var/tmp` is the same kind of throwaway location with no repo above it.
+ */
+function tmpBase(): string {
+  return existsSync("/var/tmp") ? "/var/tmp" : tmpdir();
+}
+
+/**
  * A throwaway directory outside any jj repo.
  *
- * Deliberately not `os.tmpdir()`: on macOS that is `/private/tmp`, which is
- * itself a colocated repo on some machines (djo leaves one behind), and every
- * child of it then *is* in a jj workspace — the "no repo here" case could never
- * be reached. `/var/tmp` is the same kind of throwaway location with no repo
- * above it.
+ * Self-checking, because "outside a jj repo" is a property of the machine rather
+ * than of this file: a base that grew a repo above it would make the case below
+ * untestable, and a silent pass is worse than a loud failure here.
  */
 function mkPlainDir(): string {
-  return mkdtempSync(join(existsSync("/var/tmp") ? "/var/tmp" : tmpdir(), "pi-env-plain-"));
+  const dir = mkdtempSync(join(tmpBase(), "pi-env-plain-"));
+  expect(() => jj(dir, "workspace", "root")).toThrow();
+  return dir;
 }
 
 describe("detectEnv", () => {

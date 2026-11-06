@@ -46,6 +46,15 @@ describe("buildAgentPrompt", () => {
     expect(prompt).toContain("Bookmark: none");
   });
 
+  it("says unknown when the change id could not be read", () => {
+    // The sibling of the `none` bookmark above: a workspace jj can find but whose
+    // `@` read failed leaves `changeId` blank, and the prompt must not render an
+    // empty "Change:" as if the workspace had no change.
+    const config = getDefaultConfig("general-purpose");
+    const prompt = buildAgentPrompt(config, "/workspace", { ...env, changeId: "" });
+    expect(prompt).toContain("Change: unknown");
+  });
+
   it("handles directories that are not a jj workspace", () => {
     const config = getDefaultConfig("Explore");
     const prompt = buildAgentPrompt(config, "/workspace", envNoJj);

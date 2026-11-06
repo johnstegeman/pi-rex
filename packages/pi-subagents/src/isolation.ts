@@ -28,9 +28,10 @@ export const ISOLATION_VALUES: readonly IsolationMode[] = ["workspace", "off"];
  * Every spelling that means `"workspace"`, canonical first.
  *
  * Exported because a boundary that cannot call {@link normaliseIsolation} — the
- * workflow worker's inlined source, chiefly — still has to accept exactly what
- * this module accepts. A second copy of the list would drift from this one, and a
- * spelling only one side knows is the trap this module exists to prevent.
+ * workflow worker's inlined source, chiefly — still has to accept every spelling
+ * that means `workspace`, `"worktree"` included. A second copy of the list would
+ * drift from this one, and a spelling only one side knows is the trap this module
+ * exists to prevent.
  */
 export const WORKSPACE_ISOLATION_SPELLINGS: readonly string[] = ["workspace", "worktree"];
 

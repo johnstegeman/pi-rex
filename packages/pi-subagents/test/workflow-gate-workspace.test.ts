@@ -46,6 +46,8 @@ interface GateRun {
   existed: boolean;
   /** Could it see the child's work — i.e. is this really the child's tree? */
   sawChildWork: boolean;
+  /** Does the tree carry a `.jj` store, i.e. is it a workspace of its own? */
+  sawJjStore: boolean;
 }
 
 interface ExecResult {
@@ -85,6 +87,7 @@ function makePi(
         cwd,
         existed: existsSync(cwd),
         sawChildWork: existsSync(join(cwd, CHILD_FILE)),
+        sawJjStore: existsSync(join(cwd, ".jj")),
       });
       return await gate(args[args.length - 1], cwd);
     },
@@ -176,7 +179,7 @@ describe("gate on an isolated child", () => {
   it("runs the gate inside the isolated jj workspace", async () => {
     // The gate's own view of where its shell stood: a real `jj workspace add`
     // copy named after the agent, not the session's own tree.
-    const { pi } = makePi((_command, cwd) => execOk(cwd));
+    const { pi, gateRuns } = makePi((_command, cwd) => execOk(cwd));
     const host = createWorkflowHost({ pi, ctx: ctx({ cwd: repo }), manager });
 
     const result = await host.spawnAgent(
@@ -187,6 +190,10 @@ describe("gate on an isolated child", () => {
     expect(result.gate?.ok).toBe(true);
     expect(result.gate?.output).toMatch(/pi-agent-/);
     expect(result.gate?.output).not.toBe(repo);
+    // Sampled while the gate ran: the copy is deleted by the time the result
+    // exists. The `.jj` store is what makes it a working copy of its own rather
+    // than a directory copy, which every assertion above would also accept.
+    expect(gateRuns[0].sawJjStore).toBe(true);
   });
 
   it("fails the agent with the gate's output, and still cleans the workspace up", async () => {

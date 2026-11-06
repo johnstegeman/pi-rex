@@ -869,6 +869,28 @@ describe("AgentManager — isolation: workspace", () => {
     expect(manager.getRecord(id)!.workspace?.bookmark).toMatch(/^pi-agent-.+/);
   });
 
+  it("still isolates a caller that delivers the pre-rename `worktree` spelling", async () => {
+    // The tool schema, agent frontmatter and schedule jobs each normalise before
+    // they reach here; a cross-extension RPC caller does not, and `spawn` checks
+    // the value itself rather than trusting the boundary to have spelled it the
+    // new way. Nothing else in this suite exercises that half of the alias.
+    const { createWorkspace } = await import("../src/workspace.js");
+    vi.mocked(createWorkspace).mockClear();
+    vi.mocked(createWorkspace).mockResolvedValueOnce(workspaceInfo() as never);
+    resolvedRun();
+
+    manager = new AgentManager();
+    const id = manager.spawn(mockPi, mockCtx, "general-purpose", "test", {
+      description: "test",
+      isolation: "worktree" as never,
+    });
+    await manager.awaitStartup(id);
+    await manager.getRecord(id)!.promise;
+
+    expect(createWorkspace).toHaveBeenCalledTimes(1);
+    expect(manager.getRecord(id)!.workspace).toEqual(workspaceInfo());
+  });
+
   it("fails loud when the workspace cannot be created", async () => {
     // The failure is async — the workspace copy is an awaited jj call — so it
     // arrives through awaitStartup instead of a throw out of spawn(). Everything
@@ -971,7 +993,6 @@ describe("AgentManager — isolation: workspace", () => {
     await vi.waitFor(() => expect(manager.getRecord(id)!.status).toBe("completed"));
 
     // Neither the bookmark note nor a rebase command: there is no bookmark to
-    // name, and the caller is told where the only copy of the work is.
     // name, and the caller is told where the only copy of the work is.
     const text = manager.getRecord(id)!.result!;
     expect(text).toContain("/ws/copy");
@@ -2286,34 +2307,50 @@ describe("AgentManager — dispose prunes workspaces", () => {
     expect(pruneWorkspaces).not.toHaveBeenCalled();
 
     manager.dispose(mockPi);
-    // The names are the ones THIS manager created — never a pattern match,
-    // which could forget a concurrent session's workspace and its work. Read
-    // through the third argument, which is the iterable of created names.
+    // Each teardown collected its own workspace — forgot the registration and
+    // deleted the directory — so the name is dropped rather than handed over:
+    // pruning a collected workspace would be nothing to do, and keeping the name
+    // would grow the set for the life of the session.
     const prunedIn = (repo: string) =>
       [...(vi.mocked(pruneWorkspaces).mock.calls.find(c => c[1] === repo)?.[2] ?? [])].sort();
-    expect(prunedIn("/")).toEqual(["pi-agent-p-0123abcd"]);
-    // The parent session's repo is pruned even when no spawn named it.
-    expect(prunedIn("/tmp")).toEqual(["pi-agent-q-01234567"]);
+    expect(prunedIn("/")).toEqual([]);
+    // Both repos are still visited: the map keeps its repo keys, so a workspace
+    // left behind in either one is still reached. The names are the ones THIS
+    // manager created — never a pattern match, which could forget a concurrent
+    // session's workspace and its work.
+    expect(vi.mocked(pruneWorkspaces).mock.calls.map(c => c[1]).sort()).toEqual(["/", "/tmp", process.cwd()].sort());
+    expect(prunedIn("/tmp")).toEqual([]);
     expect(prunedIn(process.cwd())).toEqual([]);
   });
 
   it("tracks two workspaces in the same repo as separately-named entries", async () => {
     // Two isolated agents in one repo at once: distinct workspace names, both
-    // remembered, and neither teardown forgets the other's registration.
+    // remembered, and neither teardown forgets the other's registration. Both
+    // copies are still being made when the session ends, so neither teardown has
+    // run and both registrations are the prune's to drop.
     const { createWorkspace, pruneWorkspaces } = await import("../src/workspace.js");
+    const releases: Array<() => void> = [];
+    const pendingCopy = (info: WorkspaceInfo) => () =>
+      new Promise<WorkspaceInfo>(resolve => { releases.push(() => resolve(info)); });
     vi.mocked(createWorkspace)
-      .mockResolvedValueOnce(workspaceInfo({ name: "pi-agent-a-11111111", bookmark: "pi-agent-a" }) as never)
-      .mockResolvedValueOnce(workspaceInfo({ name: "pi-agent-b-22222222", bookmark: "pi-agent-b" }) as never);
+      .mockImplementationOnce(pendingCopy(workspaceInfo({ name: "pi-agent-a-11111111", bookmark: "pi-agent-a" })))
+      .mockImplementationOnce(pendingCopy(workspaceInfo({ name: "pi-agent-b-22222222", bookmark: "pi-agent-b" })));
     vi.mocked(pruneWorkspaces).mockClear().mockResolvedValue(undefined);
     resolvedRun();
 
     const manager = new AgentManager();
     const first = manager.spawn(mockPi, mockCtx, "X", "a", { description: "a", isolation: "workspace" });
     const second = manager.spawn(mockPi, mockCtx, "X", "b", { description: "b", isolation: "workspace" });
+    await vi.waitFor(() => expect(releases).toHaveLength(2));
+
+    // Stopped while both copies are in flight: neither run launches, so no
+    // teardown runs and neither name is dropped — the child never launched, so
+    // there is no work a retained name could be protecting.
+    expect(manager.abort(first)).toBe(true);
+    expect(manager.abort(second)).toBe(true);
+    for (const release of releases) release();
     await manager.awaitStartup(first);
     await manager.awaitStartup(second);
-    await manager.getRecord(first)!.promise;
-    await manager.getRecord(second)!.promise;
 
     manager.dispose(mockPi);
     const pruned = vi.mocked(pruneWorkspaces).mock.calls.find(c => c[1] === "/tmp")?.[2] ?? [];
@@ -2347,10 +2384,17 @@ describe("AgentManager — dispose prunes workspaces", () => {
     await manager.awaitStartup(liveId);
     expect(manager.getRecord(liveId)!.status).toBe("running");
 
+    const liveName = manager.getRecord(liveId)!.workspace!.name;
+
     await manager.dispose(mockPi);
 
-    const pruned = vi.mocked(pruneWorkspaces).mock.calls.find(c => c[1] === "/tmp")?.[2] ?? [];
-    expect([...pruned]).toEqual(["pi-agent-settled-11111111"]);
+    // The live workspace is the one this guards: its own teardown has not run, so
+    // handing its name over would forget the registration and delete the only
+    // copy of everything the agent has written. The settled one was collected by
+    // its own teardown, so it is not the prune's business either.
+    const pruned = vi.mocked(pruneWorkspaces).mock.calls.flatMap(c => [...c[2]]);
+    expect(pruned).not.toContain(liveName);
+    expect(pruned).toEqual([]);
   });
 
   it("does not prune a workspace whose teardown could not collect the work", async () => {
