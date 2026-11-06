@@ -1,0 +1,316 @@
+// The other half of the bridge: the owner renders the widget's rows with the live pi theme and
+// pushes the finished ANSI lines into frame.json, and the pane paints them. So nothing here
+// formats text or knows a colour - these cases are about the frame's fields, the width the owner
+// renders to, and the height calibration that makes the pane exactly ten rows tall.
+//
+// Three facts decide the assertions, all of them from the pane program's own contract:
+//   seq    the pane suppresses a repaint when the frame JSON is byte-identical, so every publish
+//          must move it - that is also how a forced repaint is asked for;
+//   cols   the pane clamps to the narrower of the frame's cols and its own width, so it has to be
+//          the width the lines were actually rendered to;
+//   pid    a frame whose pid is gone means the owner died, and the pane closes itself on it.
+//
+// The fake `rex` is a transport whose replies are bodies the real `rex api call` prints. The
+// "pane" side is played by writing geometry.json, because a fresh geometry report on every
+// SIGWINCH is exactly what paces a calibration.
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createPaneBridge } from "../pane/pane-bridge.mjs";
+import { PANE_BOUNDS, PANE_ROWS } from "../pane/pane-layout.mjs";
+import { FRAME_VERSION, readFrame, stateDir, writeGeometry } from "../pane/pane-protocol.mjs";
+
+const SESSION = "session:s";
+const WINDOW = "window:w1";
+const LAYER = "layer:mine";
+const BLOCK = "block:b1";
+const LABEL = "superpowers-widget";
+// The renderer argv arrives from the caller; this module never resolves it.
+const COMMAND = ["/opt/m/pi/1.5.0/pi/pi", "/p/pane/widget-pane.mjs"];
+const CWD = "/ws/pi-rex";
+// A layer border or a snapped rect adds a constant, so rows are affine in the height fraction
+// and ten rows is not ten row-fractions. 0.35 -> 16 rows, 0.7 -> 30 rows, and 0.2 is exactly ten.
+const AFFINE = (height) => 40 * height + 2;
+
+const ROOT = mkdtempSync(join(tmpdir(), "pane-bridge-publish-"));
+
+const ok = (body) => ({ code: 0, stdout: JSON.stringify(body), stderr: "" });
+const failed = (message) => ({ code: 1, stdout: "", stderr: `Error: ${message}` });
+
+const block = (blockId, label = LABEL) => ({ block_id: blockId, label, flavor: "com.superlogical.terminal.shell" });
+const oneWindow = (blocks) => ({
+  revision: 7,
+  session_id: SESSION,
+  windows: [{ window_id: WINDOW, layers: [{ layer_id: "layer:l1", kind: "floating", blocks }] }],
+});
+
+/**
+ * A fake `rex`: every method answers `ok`, and `session.view` starts empty and then shows the
+ * pane this bridge created, which is the ordinary claim. `hooks` run inside a call, so a
+ * scenario can play the pane's part (a resize is followed by a fresh geometry report).
+ */
+function fakeRex(hooks = {}) {
+  // Every method answers `ok`, and `session.view` starts empty and then shows the pane this
+  // bridge created - the ordinary claim, which reads the view again to verify the create. The
+  // last reply repeats, so a scenario that reads more times than it listed is still answered.
+  const replies = {
+    "session.view": [ok(oneWindow([])), ok(oneWindow([block(BLOCK)]))],
+    "session.new_layer": [ok({ layer_id: LAYER, block_ids: [BLOCK], revision: 8 })],
+    "session.close_layer": [ok({ revision: 9 })],
+    "session.resize_layer": [ok({ revision: 9 })],
+  };
+  const routes = new Map(Object.entries(replies).map(([method, queue]) => [method, [...queue]]));
+  const calls = [];
+  const exec = async (cmd, args) => {
+    const method = args[4];
+    const queue = routes.get(method);
+    calls.push([cmd, ...args]);
+    if (queue === undefined) return failed(`unknown method ${method}`);
+    const reply = queue.length > 1 ? queue.shift() : queue[0];
+    // The pane reports a new size on SIGWINCH; a scenario that wants that writes geometry.json
+    // here, between the request and its answer.
+    hooks[method]?.(JSON.parse(args.at(-1)));
+    return reply;
+  };
+  return {
+    exec,
+    calls,
+    /** How many calls asked for `method`. */
+    count: (method) => calls.filter((call) => call.includes(method)).length,
+    /** The parsed JSON body of the nth (0-based) call to `method`. */
+    body: (method, n = 0) => JSON.parse(calls.filter((call) => call.includes(method))[n].at(-1)),
+  };
+}
+
+/** The pane's part of a resize: one fresh geometry report per SIGWINCH, one seq at a time. */
+function paneReports(dir, rowsAt) {
+  let seq = 1;
+  return (body) => {
+    seq += 1;
+    writeGeometry(dir, { seq, cols: 44, rows: rowsAt(body.bounds[3]) });
+  };
+}
+
+/** A bridge over the fake transport, with the warnings it produced collected. */
+function bridge(pid, overrides = {}, hooks = {}) {
+  const fake = fakeRex(hooks);
+  const warnings = [];
+  const paneBridge = createPaneBridge({
+    exec: fake.exec,
+    sessionId: SESSION,
+    windowId: WINDOW,
+    pid,
+    tmpdir: ROOT,
+    warn: (message) => warnings.push(message),
+    command: COMMAND,
+    cwd: CWD,
+    ...overrides,
+  });
+  return { paneBridge, fake, warnings };
+}
+
+/** Poll a predicate until it is truthy, or fail the case with the label that never landed. */
+async function waitFor(predicate, label, ms = 4000) {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    if (predicate()) return;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+try {
+  // ---------- a frame before the pane reports: the width is unknown, and that is not a crash ----------
+  // The owner can render before geometry.json exists (the pane may still be starting). The frame
+  // is written with no width; the pane clamps to its own, and the next geometry re-renders.
+  {
+    const { paneBridge, warnings } = bridge(101);
+    assert.equal(paneBridge.dir, stateDir(ROOT, WINDOW, 101));
+    assert.equal(paneBridge.width(), null, "no geometry has been reported yet");
+    paneBridge.publish(["early"]);
+    assert.deepEqual(readFrame(paneBridge.dir), {
+      version: FRAME_VERSION,
+      seq: 1,
+      cols: null,
+      pid: 101,
+      close: false,
+      lines: ["early"],
+    });
+    assert.deepEqual(warnings, []);
+    await paneBridge.close();
+  }
+
+  // ---------- the feed: seq moves on every publish, cols is the width rendered to ----------
+  {
+    const { paneBridge, fake, warnings } = bridge(102);
+    await paneBridge.claim();
+    const dir = paneBridge.dir;
+    writeGeometry(dir, { seq: 1, cols: 44, rows: PANE_ROWS });
+    assert.equal(paneBridge.width(), 44, "the width the pane reported");
+
+    paneBridge.publish(["x"]);
+    paneBridge.publish(["y"]);
+    // The whole frame, because every field has a reader: seq moves the repaint past the pane's
+    // identical-bytes suppression, cols is the width the lines were rendered to, and pid is how
+    // a pane notices it has outlived its owner.
+    assert.deepEqual(readFrame(dir), {
+      version: FRAME_VERSION,
+      seq: 2,
+      cols: 44,
+      pid: 102,
+      close: false,
+      lines: ["y"],
+    });
+
+    // A blanked widget is an empty frame, not a closed one: the pane stays and shows nothing.
+    paneBridge.clear();
+    assert.deepEqual(readFrame(dir).lines, []);
+    assert.equal(readFrame(dir).close, false);
+    assert.equal(readFrame(dir).seq, 3, "a blank is still a repaint");
+
+    await paneBridge.close();
+    assert.equal(readFrame(dir).close, true);
+    assert.deepEqual(readFrame(dir).lines, [], "the goodbye frame is a whole state, so lines stay a list");
+    assert.equal(readFrame(dir).seq, 4);
+    assert.equal(fake.count("session.close_layer"), 1, "the layer is closed once");
+    assert.deepEqual(fake.body("session.close_layer"), { session_id: SESSION, layer_id: LAYER });
+
+    // A frame after the goodbye would repaint a pane that is already on its way out.
+    paneBridge.publish(["late"]);
+    assert.equal(readFrame(dir).close, true);
+    assert.deepEqual(warnings, []);
+  }
+
+  // ---------- calibration: the height that yields exactly ten rows, in two resizes ----------
+  {
+    const dir = stateDir(ROOT, WINDOW, 103);
+    const { paneBridge, fake, warnings } = bridge(103, {}, { "session.resize_layer": paneReports(dir, AFFINE) });
+    await paneBridge.claim();
+    // What the pane reported at the initial bounds: sixteen rows for a 0.35-high layer.
+    writeGeometry(dir, { seq: 1, cols: 44, rows: AFFINE(PANE_BOUNDS[3]) });
+    assert.equal(AFFINE(PANE_BOUNDS[3]), 16);
+
+    await paneBridge.calibrate();
+
+    assert.equal(fake.count("session.resize_layer"), 2, "two measurements and a solve, never a search");
+    // The second measurement is taken at twice the current height, keeping x, y and width so the
+    // widget stays where the user sees it.
+    assert.deepEqual(fake.body("session.resize_layer", 0), {
+      session_id: SESSION,
+      layer_id: LAYER,
+      bounds: [PANE_BOUNDS[0], PANE_BOUNDS[1], PANE_BOUNDS[2], 0.7],
+    });
+    assert.deepEqual(fake.body("session.resize_layer", 1), {
+      session_id: SESSION,
+      layer_id: LAYER,
+      bounds: [PANE_BOUNDS[0], PANE_BOUNDS[1], PANE_BOUNDS[2], 0.2],
+    });
+    assert.deepEqual(warnings, []);
+    await paneBridge.close();
+  }
+
+  // ---------- calibration of a map with no slope: one resize, and the pane is left alone ----------
+  // A pane that snaps to a rect reports the same row count at both heights, so there is no line
+  // to solve and no second resize: the closest result stands.
+  {
+    const dir = stateDir(ROOT, WINDOW, 104);
+    const { paneBridge, fake } = bridge(104, {}, { "session.resize_layer": paneReports(dir, () => 12) });
+    await paneBridge.claim();
+    writeGeometry(dir, { seq: 1, cols: 44, rows: 12 });
+
+    await paneBridge.calibrate();
+
+    assert.equal(fake.count("session.resize_layer"), 1, "an unsolvable map stops after the first resize");
+    await paneBridge.close();
+  }
+
+  // ---------- a resize that never reports: a failed calibration, not an endless wait ----------
+  {
+    const dir = stateDir(ROOT, WINDOW, 105);
+    // The hook is silent: the pane never answers the resize with a new geometry.
+    const { paneBridge, fake } = bridge(105, { geometryTimeout: 40 }, { "session.resize_layer": () => {} });
+    await paneBridge.claim();
+    writeGeometry(dir, { seq: 1, cols: 44, rows: AFFINE(PANE_BOUNDS[3]) });
+
+    const started = Date.now();
+    await paneBridge.calibrate();
+    const elapsed = Date.now() - started;
+
+    assert.equal(fake.count("session.resize_layer"), 1, "no second resize on a height it never measured");
+    assert.ok(elapsed < 1000, `calibrate returned in ${elapsed}ms instead of waiting for a report`);
+    await paneBridge.close();
+  }
+
+  // ---------- an unwritable state directory: one warning, then silence, and never a throw ----------
+  // The widget is a status surface: a state directory it cannot write must not fail the workflow
+  // it reports on. A regular file stands in for the unwritable root, so the case is the same for
+  // every user including root.
+  {
+    const notADirectory = join(ROOT, "not-a-directory");
+    writeFileSync(notADirectory, "");
+    const warnings = [];
+    const paneBridge = createPaneBridge({
+      exec: fakeRex().exec,
+      sessionId: SESSION,
+      windowId: WINDOW,
+      pid: 106,
+      tmpdir: notADirectory,
+      warn: (message) => warnings.push(message),
+      command: COMMAND,
+    });
+
+    assert.equal(paneBridge.width(), null);
+    // Three writes, one line: a status surface must not narrate a render loop, and the second
+    // and third are silent no-ops rather than a retry per trigger.
+    paneBridge.publish(["x"]);
+    paneBridge.publish(["y"]);
+    paneBridge.clear();
+    await paneBridge.close();
+
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /state directory/);
+    assert.match(warnings[0], /not-a-directory/);
+    assert.equal(readFrame(stateDir(notADirectory, WINDOW, 106)), null, "nothing was written anywhere");
+  }
+
+  // ---------- the pane reports a new size: the owner is told to re-render at that width ----------
+  {
+    const dir = stateDir(ROOT, WINDOW, 107);
+    const reports = [];
+    const { paneBridge } = bridge(107, { onGeometry: (geometry) => reports.push(geometry) });
+    // The first write makes the directory and starts the watch, exactly as the owner's first
+    // render does before the pane has reported anything.
+    paneBridge.publish(["x"]);
+
+    writeGeometry(dir, { seq: 1, cols: 52, rows: PANE_ROWS });
+    await waitFor(() => reports.length > 0, "the owner to see the pane's geometry");
+    assert.equal(reports[0].cols, 52, "the geometry that triggered the re-render");
+    assert.equal(paneBridge.width(), 52);
+
+    await paneBridge.close();
+  }
+
+  // ---------- a re-claimed pane counts its own reports from one again ----------
+  // A pane that died and was re-claimed in the same process is a fresh program, so its geometry
+  // counter restarts. A report has to be read as new because of what it says, not because its
+  // seq is above the dead pane's last one - otherwise the owner would never re-render again.
+  {
+    const dir = stateDir(ROOT, WINDOW, 108);
+    const reports = [];
+    const { paneBridge } = bridge(108, { onGeometry: (geometry) => reports.push(geometry) });
+    paneBridge.publish(["x"]);
+    writeGeometry(dir, { seq: 7, cols: 44, rows: 30 });
+    await waitFor(() => reports.length === 1, "the first pane's report");
+
+    writeGeometry(dir, { seq: 1, cols: 52, rows: PANE_ROWS });
+    await waitFor(() => reports.length === 2, "the re-claimed pane's report");
+    assert.equal(reports[1].cols, 52);
+
+    await paneBridge.close();
+  }
+
+  console.log("pane-bridge-publish: all assertions passed");
+} finally {
+  rmSync(ROOT, { recursive: true, force: true });
+}

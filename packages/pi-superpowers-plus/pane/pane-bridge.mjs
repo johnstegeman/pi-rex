@@ -30,12 +30,37 @@
 // `{ code, stdout, stderr }`: no pi import, no child_process, no bd, no timers. The frame plumbing
 // (`pid`, `tmpdir`, `onGeometry`) belongs to the publish half of this object and is accepted here
 // so the factory's shape does not have to change twice.
-import { PANE_BOUNDS } from "./pane-layout.mjs";
+//
+// The frame half below is the other direction. The owner renders the widget's rows with the
+// live pi theme and writes the finished ANSI lines into frame.json; the pane paints those bytes
+// and knows nothing about beads or colour. Three facts about that pane drive the frame shape:
+//   seq    the pane suppresses a repaint when the frame JSON is byte-identical, so every publish
+//          has to move it - which is also how a forced repaint is asked for;
+//   cols   the pane clamps to the narrower of the frame's cols and its own width, so cols is the
+//          width the lines were actually rendered to, not a copy of what the pane last said;
+//   pid    the owner's real pid, because a pane that finds it gone closes itself rather than
+//          staying on screen as a widget whose owner no longer exists.
+// The one failure this half absorbs is a state directory it cannot write: one warning, then
+// silence, because a status surface must never cost the workflow it reports on. A pane's height
+// is solved rather than scaled - fractional bounds do not map to rows proportionally - and a
+// resize that never reports is a failed calibration, never an endless wait.
+import { mkdirSync, watch } from "node:fs";
+import { tmpdir as systemTempDir } from "node:os";
+import { PANE_BOUNDS, PANE_ROWS, solveHeightFraction } from "./pane-layout.mjs";
+import { FRAME_VERSION, readGeometry, stateDir, writeFrame } from "./pane-protocol.mjs";
 
 const REX = "rex";
 // At api_revision 11 this is the only flavor a pane can be: a terminal, drawn by a program we
 // start with `options.command`. There is no custom-UI block.
 const FLAVOR = "com.superlogical.terminal.shell";
+
+// The tallest height a layer is asked to take while measuring. Solved heights are clamped by
+// pane-layout's own band; a probe that shouted for the full window would flash a widget over
+// the tab for as long as the measurement takes.
+const MAX_PROBE_HEIGHT = 0.95;
+
+/** How long a calibration resize may take to report its new size before it counts as failed. */
+const GEOMETRY_TIMEOUT = 2000;
 
 /** Not the owner: create nothing, close nothing, draw nothing. */
 const SILENT = Object.freeze({ role: "silent" });
@@ -46,6 +71,23 @@ function isObject(value) {
 
 function text(value) {
   return typeof value === "string" && value !== "" ? value : undefined;
+}
+
+/** One error, as the single line a user should see. */
+function messageOf(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** A positive whole count from a state file, or undefined: values there arrive as text too. */
+function countOf(value) {
+  const n = Number(value);
+  return Number.isInteger(n) && n > 0 ? n : undefined;
+}
+
+/** A geometry report newer than `after`: the pane moves `seq` on every report it makes. */
+/** One geometry report as the bytes that decide whether it says anything new. */
+function reportKey(geometry) {
+  return JSON.stringify(geometry);
 }
 
 /**
@@ -100,6 +142,12 @@ export function createPaneBridge(settings = {}) {
     warn = () => {},
     label = "superpowers-widget",
     bounds = PANE_BOUNDS,
+    // The owner's real pid, which the pane uses to notice it has outlived its owner: a frame
+    // that carries a made-up one would keep a dead widget on the tab.
+    pid = process.pid,
+    tmpdir = systemTempDir(),
+    onGeometry = () => {},
+    geometryTimeout = GEOMETRY_TIMEOUT,
   } = settings;
 
   /** Our pane, once one exists: the ids that verify it and close it. */
@@ -107,6 +155,26 @@ export function createPaneBridge(settings = {}) {
   /** A pane that could not be made. Nothing about that mends by asking again. */
   let abandoned = false;
   let warned = false;
+
+  /** Where this owner's frames live: one directory per (window, pid), so no pane reads another's. */
+  const statePath = stateDir(tmpdir, windowId, pid);
+  /** "new" until the directory has been made, then "ready" or "unusable" for good. */
+  let dirState = "new";
+  /** Frame numbers, monotonic: the pane repaints only a frame whose bytes changed. */
+  let seq = 0;
+  /** The height fraction the pane is at, as far as this bridge knows. */
+  let height = Number(bounds[3]);
+  let watcher = null;
+  let watching = false;
+  let closed = false;
+  /** Callers waiting for the pane to report a size other than the one they measured. */
+  const waiters = new Set();
+  /**
+   * The last report the owner was told about, so one report is one re-render. A re-claimed pane
+   * is a fresh process whose geometry counter starts again, so reports are compared as they are
+   * written rather than by their `seq`.
+   */
+  let reported = null;
 
   /** One warning per process: a status surface must not narrate a render loop. */
   function warnOnce(reason) {
@@ -268,6 +336,9 @@ export function createPaneBridge(settings = {}) {
       abandon("no renderer command was given, so the pane was not created");
       return SILENT;
     }
+    // The renderer is launched into this directory and reports its size there as it starts, so
+    // the directory is made before the pane exists rather than being raced by it.
+    open();
     const created = await create();
     if (created === undefined) return SILENT;
     own = created;
@@ -314,6 +385,212 @@ export function createPaneBridge(settings = {}) {
     return claimByCreate();
   }
 
+  // ---------- the feed: finished ANSI lines out, the pane's reported size in ----------
+
+  /**
+   * Make the state directory and start watching it, once.
+   *
+   * The pane is launched into this directory, so it exists before the renderer starts rather than
+   * being raced by it. A failure here is final for this process: a directory that cannot be
+   * written will not become writable mid-session, and retrying it every render would fill the
+   * log with one line per turn. Returns whether the feed can be written to.
+   */
+  function open() {
+    if (dirState !== "new") return dirState === "ready";
+    try {
+      mkdirSync(statePath, { recursive: true });
+    } catch (error) {
+      dirState = "unusable";
+      warnOnce(`the widget's state directory ${statePath} could not be made: ${messageOf(error)}`);
+      return false;
+    }
+    dirState = "ready";
+    watchGeometry();
+    return true;
+  }
+
+  /**
+   * Watch the state directory for the pane's own reports.
+   *
+   * The pane writes geometry.json on start and on every SIGWINCH, and nothing else in the system
+   * says how big a block really is: this watch is what paces a calibration and what tells the
+   * owner to re-render at a new width.
+   */
+  function watchGeometry() {
+    if (watching) return;
+    watching = true;
+    try {
+      watcher = watch(statePath, (_event, filename) => {
+        // Only the pane's file matters: `frame.json` is ours, and the interim `.tmp` names the
+        // protocol writes on its way to a rename are noise.
+        if (filename && filename !== "geometry.json") return;
+        reportGeometry();
+      });
+      // A status surface must not be the reason a pi process stays alive.
+      watcher.unref?.();
+      // An unhandled 'error' event would end the host process, which a widget may never do.
+      watcher.on("error", (error) => warnOnce(`the widget's size could no longer be watched: ${messageOf(error)}`));
+    } catch (error) {
+      warnOnce(`the widget's size could no longer be watched: ${messageOf(error)}`);
+    }
+  }
+
+  /** One geometry report: release anyone waiting for it, then let the owner re-render at it. */
+  function reportGeometry() {
+    const geometry = readGeometry(statePath);
+    // Nothing readable: a half-written file, or one the pane has not finished moving into place.
+    // There is no size to report yet, so nobody is waiting for this.
+    if (geometry === null) return;
+    const key = reportKey(geometry);
+    for (const waiter of [...waiters]) {
+      if (key !== waiter.before) release(waiter, geometry);
+    }
+    // One re-render per report: the watch sees a write and its rename as separate events, and a
+    // report that says the size the last one said is not a size the widget can draw differently.
+    if (key === reported) return;
+    reported = key;
+    try {
+      onGeometry(geometry);
+    } catch (error) {
+      // A re-render that fails is the owner's business to report; it must not break the watch.
+      warnOnce(`the widget could not be re-rendered at the pane's new size: ${messageOf(error)}`);
+    }
+  }
+
+  /** Hand one waiter its answer: a geometry, or null when the wait ran out. */
+  function release(waiter, geometry) {
+    waiters.delete(waiter);
+    clearTimeout(waiter.timer);
+    waiter.resolve(geometry);
+  }
+
+  /**
+   * The next geometry the pane reports that differs from `before`, or null when none arrives in
+   * time.
+   *
+   * A resize that is never answered is a failed calibration, not an endless wait: the pane's
+   * report arrives on its own schedule, and a pane that died mid-calibration would otherwise
+   * park the render that asked for it.
+   */
+  function nextGeometry(before) {
+    const now = readGeometry(statePath);
+    if (now !== null && reportKey(now) !== before) return Promise.resolve(now);
+    return new Promise((resolve) => {
+      const waiter = { before, resolve, timer: undefined };
+      waiter.timer = setTimeout(() => release(waiter, null), geometryTimeout);
+      waiters.add(waiter);
+    });
+  }
+
+  /** Stop watching the directory, and release every wait that will never be answered. */
+  function stopWatching() {
+    try {
+      watcher?.close();
+    } catch {
+      // Already gone: closing a watcher twice is not a failure worth a word.
+    }
+    watcher = null;
+    for (const waiter of [...waiters]) release(waiter, null);
+  }
+
+  /** How many columns the pane last reported, or null before it reports anything. */
+  function width() {
+    return countOf(readGeometry(statePath)?.cols) ?? null;
+  }
+
+  /**
+   * Write one frame into the state directory.
+   *
+   * This is the feed's only warning budget and the one place a filesystem error is absorbed: a
+   * state directory that cannot be written says so once and is a silent no-op from then on,
+   * because the workflow the widget reports on must not stop for the widget.
+   */
+  function safeWrite(write) {
+    if (closed || !open()) return false;
+    try {
+      write();
+      return true;
+    } catch (error) {
+      dirState = "unusable";
+      warnOnce(`the widget's state directory ${statePath} could not be written: ${messageOf(error)}`);
+      return false;
+    }
+  }
+
+  /**
+   * Publish one frame.
+   *
+   * `seq` moves on every publish because the pane suppresses a repaint whose frame is
+   * byte-identical, so a repeated frame would be a frame the human never sees - and a forced
+   * repaint is asked for by bumping it. `cols` is the width these lines were rendered to, so the
+   * pane can clamp a stale, too-wide frame instead of wrapping it.
+   */
+  function publishFrame(lines, close) {
+    seq += 1;
+    const frame = { version: FRAME_VERSION, seq, cols: width(), pid, close, lines };
+    safeWrite(() => writeFrame(statePath, frame));
+  }
+
+  /** One `session.resize_layer`: this layer to a new height, keeping its x, y and width. */
+  async function resizeLayer(to) {
+    const reply = await call([
+      "api",
+      "call",
+      "-s",
+      sessionId,
+      "session.resize_layer",
+      JSON.stringify({ session_id: sessionId, layer_id: own.layerId, bounds: [bounds[0], bounds[1], bounds[2], to] }),
+    ]);
+    if (!reply.ok) return false;
+    height = to;
+    return true;
+  }
+
+  /**
+   * Twice the current height: far enough from the first measurement to show the slope, and still
+   * a bounds Rex will accept - inside the window and not shading the whole tab while it measures.
+   */
+  function probeHeight() {
+    const room = 1 - Number(bounds[1] ?? 0);
+    return Math.min(MAX_PROBE_HEIGHT, room, height * 2);
+  }
+
+  /**
+   * Solve the pane's height so it shows exactly PANE_ROWS rows.
+   *
+   * Fractional bounds do not map to rows proportionally, so the height is measured twice and the
+   * line through those points is solved for the target: one probe resize, one solved resize, and
+   * never a search. A refused resize or a report that never arrives ends the calibration where it
+   * is - the widget is still on screen at some height, which is not worth a warning, and a Rex
+   * that refuses bounds would otherwise warn on every window resize for the rest of the session.
+   */
+  async function calibrate() {
+    if (own === null || closed) return;
+    const first = readGeometry(statePath);
+    const firstRows = countOf(first?.rows);
+    // Nothing measured yet: the pane reports its size as it starts, so this is the next trigger's
+    // business rather than something to wait for here.
+    if (firstRows === undefined) return;
+
+    // The height the first measurement was taken at, taken before any resize moves it.
+    const from = height;
+    const probe = probeHeight();
+    if (!(await resizeLayer(probe))) return;
+    const second = await nextGeometry(reportKey(first));
+    const secondRows = countOf(second?.rows);
+    if (secondRows === undefined) return;
+
+    const solved = solveHeightFraction(
+      { height: from, rows: firstRows },
+      { height: probe, rows: secondRows },
+      PANE_ROWS,
+    );
+    // Two measurements with the same row count describe no line, so there is nothing to solve and
+    // the height the probe landed on stands - the pane did not change size visibly either way.
+    if (solved === null) return;
+    await resizeLayer(solved);
+  }
+
   return {
     /**
      * `{ role: "owner", blockId, layerId }` when this process owns the tab's widget, `{ role:
@@ -339,5 +616,42 @@ export function createPaneBridge(settings = {}) {
       if (windows === undefined) return own === null ? SILENT : owner();
       return claimFrom(windows);
     },
+
+    /** The per-pid directory this owner's frames live in. Made on first use. */
+    get dir() {
+      open();
+      return statePath;
+    },
+
+    /** The width the pane last reported, or null before it has reported anything. */
+    width,
+
+    /** Show `lines` in the pane: ANSI already rendered and already truncated to `width()`. */
+    publish(lines) {
+      publishFrame(Array.isArray(lines) ? lines : [], false);
+    },
+
+    /** Blank the widget: an empty frame, so the pane stays and shows nothing. */
+    clear() {
+      publishFrame([], false);
+    },
+
+    /**
+     * Say goodbye, then take the layer down.
+     *
+     * The goodbye frame ends the pane by itself even if the close below is lost on the way, and
+     * the pane is not written to again afterwards: a later frame would repaint a pane that is
+     * already on its way out.
+     */
+    async close() {
+      if (closed) return;
+      publishFrame([], true);
+      closed = true;
+      stopWatching();
+      await closeOwn();
+    },
+
+    /** Two resizes, no search: measure, probe, solve for PANE_ROWS rows. */
+    calibrate,
   };
 }
