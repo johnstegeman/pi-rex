@@ -241,7 +241,7 @@ describe("createWorkflowHost — spawn mapping", () => {
   });
 
   it("forwards a compiled schema and prefers the structured payload", async () => {
-    // `result` is prose and picks up the worktree branch note on the way out;
+    // `result` is prose and picks up the workspace bookmark note on the way out;
     // the caller asked for a schema and must get the payload, not the prose.
     const compilation = compileJsonSchema({ type: "object", properties: { a: { type: "string" } } });
     if (!compilation.ok) throw new Error(compilation.message);
@@ -297,9 +297,9 @@ describe("createWorkflowHost — spawn mapping", () => {
     expect(stub.spawnAndWait.mock.calls[0][4].thinkingLevel).toBeUndefined();
   });
 
-  it("surfaces a strict worktree-isolation failure as a failed agent, not a rejection", async () => {
+  it("surfaces a strict workspace-isolation failure as a failed agent, not a rejection", async () => {
     const stub = stubManager(() => {
-      throw new Error('Cannot run with isolation: "worktree" — not a git repo');
+      throw new Error('Cannot run with isolation: "workspace" — not a jj workspace');
     });
     const host = createWorkflowHost({ pi: {} as any, ctx: ctx(), manager: stub.manager });
 
@@ -308,7 +308,7 @@ describe("createWorkflowHost — spawn mapping", () => {
     const result = await host.spawnAgent(request({ isolation: "worktree" }));
 
     expect(result.ok).toBe(false);
-    expect(result.error).toMatch(/isolation: "worktree"/);
+    expect(result.error).toMatch(/isolation: "workspace"/);
   });
 
   it("maps an errored record onto an error, and a stopped one onto skipped", async () => {
@@ -568,7 +568,9 @@ describe("createWorkflowHost — worktree cwd propagation", () => {
 
   it("reports the directory the child ran in, so a gate verifies that tree", async () => {
     const stub = stubManager(() =>
-      record({ worktree: { path: worktree, branch: "b", baseSha: "sha", workPath: worktree } }),
+      record({
+        workspace: { path: worktree, name: "pi-agent-a-0123abcd", bookmark: "pi-agent-a", baseChange: "sha", workPath: worktree },
+      }),
     );
     const host = createWorkflowHost({ pi: {} as any, ctx: ctx(), manager: stub.manager });
 
@@ -584,7 +586,9 @@ describe("createWorkflowHost — worktree cwd propagation", () => {
     const gone = join(worktree, "already-removed");
     expect(existsSync(gone)).toBe(false);
     const stub = stubManager(() =>
-      record({ worktree: { path: gone, branch: "b", baseSha: "sha", workPath: gone } }),
+      record({
+        workspace: { path: gone, name: "pi-agent-b-0123abcd", bookmark: "pi-agent-b", baseChange: "sha", workPath: gone },
+      }),
     );
     const host = createWorkflowHost({ pi: {} as any, ctx: ctx(), manager: stub.manager });
 

@@ -20,15 +20,15 @@ vi.mock("../src/agent-runner.js", () => ({
   resumeAgent: vi.fn(),
 }));
 
-vi.mock("../src/worktree.js", () => ({
-  createWorktree: vi.fn(),
-  cleanupWorktree: vi.fn(() => ({ hasChanges: false })),
-  pruneWorktrees: vi.fn(),
-  isWorktreeIsolationEnabled: vi.fn(() => true),
+vi.mock("../src/workspace.js", () => ({
+  createWorkspace: vi.fn(),
+  cleanupWorkspace: vi.fn(() => ({ hasChanges: false })),
+  pruneWorkspaces: vi.fn(),
+  isWorkspaceIsolationEnabled: vi.fn(() => true),
 }));
 
 import { runAgent } from "../src/agent-runner.js";
-import { createWorktree } from "../src/worktree.js";
+import { createWorkspace } from "../src/workspace.js";
 
 const mockPi = {} as any;
 const mockCtx = { cwd: "/tmp" } as any;
@@ -82,7 +82,7 @@ describe("maxConcurrentForeground", () => {
 
   afterEach(() => {
     manager?.dispose();
-    vi.mocked(createWorktree).mockReset();
+    vi.mocked(createWorkspace).mockReset();
   });
 
   // The governing constraint: a user who never sets this must see exactly the
@@ -375,24 +375,24 @@ describe("maxConcurrentForeground", () => {
     });
   });
 
-  // #179: a strict worktree-isolation failure throws out of spawnAndWait on the
+  // #179: a strict workspace-isolation failure throws out of spawnAndWait on the
   // immediate path. Queue pressure must not silently turn that into a result.
   it("rethrows a drain-time startup failure, and keeps draining", async () => {
     const resolvers = controllableRuns();
     manager = new AgentManager();
     manager.setMaxConcurrentForeground(1);
 
-    vi.mocked(createWorktree).mockReturnValue(undefined as any);
+    vi.mocked(createWorkspace).mockReturnValue(undefined as any);
 
     const first = fg(manager, "holder");
-    const doomed = fg(manager, "doomed", { isolation: "worktree" });
+    const doomed = fg(manager, "doomed", { isolation: "workspace" });
     const after = fg(manager, "after");
     expect(recordFor(manager, "doomed").status).toBe("queued");
 
     resolvers.get("holder")!();
     await first;
 
-    await expect(doomed).rejects.toThrow(/worktree/i);
+    await expect(doomed).rejects.toThrow(/workspace/i);
     expect(recordFor(manager, "doomed").status).toBe("error");
     // The throw above IS the caller's report. Left unconsumed, the record would
     // also nudge the session — the same failure delivered twice, and only for

@@ -88,8 +88,7 @@ import { assertWorkflowArgs, runWorkflow } from "./workflow/runtime.js";
 import { resolveWorkflowScript } from "./workflow/saved.js";
 import { completeWorkflowTask, createWorkflowTask, failWorkflowTask, formatWorkflowNotification, resolveResumeTarget as resolveWorkflowResumeTarget, truncateWorkflowResult, updateWorkflowProgressBatch, type WorkflowTask, workflowResultText, workflowRunId } from "./workflow/task.js";
 import { fullWorkflowToolDescription } from "./workflow/tool-description.js";
-import { setWorkspaceIsolationEnabled } from "./workspace.js";
-import { isWorktreeIsolationEnabled, setWorktreeIsolationEnabled } from "./worktree.js";
+import { isWorkspaceIsolationEnabled, setWorkspaceIsolationEnabled } from "./workspace.js";
 import { escapeXml } from "./xml.js";
 
 // Code-mode grouping for the tools this package moves off `direct` exposure
@@ -1632,13 +1631,7 @@ export default function (pi: ExtensionAPI) {
       setRememberAgents,
       setWidgetMode: setWidgetMode,
       setOutputTranscript: setOutputTranscriptDefault,
-      // Nothing reads the workspace switch yet — the manager still isolates
-      // through worktree.ts until Task 3 wires it in — so both are set from the
-      // one setting to keep them from disagreeing the moment that lands.
-      setWorkspaceIsolation: (b) => {
-        setWorkspaceIsolationEnabled(b);
-        setWorktreeIsolationEnabled(b);
-      },
+      setWorkspaceIsolation: setWorkspaceIsolationEnabled,
       setWorkflowsEnabled: setWorkflowsEnabled,
       setMaxSubagentDepth: setMaxSubagentDepth,
       setFallbackSubagent: setFallbackSubagent,
@@ -1683,11 +1676,11 @@ export default function (pi: ExtensionAPI) {
   // `additionalProperties: false`) and then silently dropped by the resolver.
   // With no per-result note by design, the model would have every reason to go
   // on reporting a `pi-agent-*` branch that was never created.
-  const isolationGuideline = isWorktreeIsolationEnabled()
+  const isolationGuideline = isWorkspaceIsolationEnabled()
     ? `\n- Use isolation: "worktree" to give the agent its own git worktree (safe parallel file modifications); leave it unset, or pass "off", for none. The worktree is removed when the agent finishes; if it made changes, they are committed to a branch and the branch is named in the result.`
     : "";
 
-  const isolationCompactGuideline = isWorktreeIsolationEnabled()
+  const isolationCompactGuideline = isWorkspaceIsolationEnabled()
     ? `\n- isolation: "worktree" gives the agent its own git worktree (removed on completion); changes land on a branch named in the result.`
     : "";
 
@@ -1865,7 +1858,7 @@ Terse command-style prompts produce shallow, generic work.
           description: "If true, fork parent conversation into the agent. Default: false (fresh context).",
         }),
       ),
-      ...isolationParam(isWorktreeIsolationEnabled()),
+      ...isolationParam(isWorkspaceIsolationEnabled()),
       ...scheduleParam,
     }),
 
@@ -2032,7 +2025,7 @@ Terse command-style prompts produce shallow, generic work.
       const customConfig = getAgentConfig(subagentType);
 
       const resolvedConfig = resolveAgentInvocationConfig(customConfig, params, {
-        worktreeAllowed: isWorktreeIsolationEnabled(),
+        worktreeAllowed: isWorkspaceIsolationEnabled(),
         defaultRunInBackground: getBackgroundByDefault(),
       });
 
@@ -3886,7 +3879,7 @@ memory: <"user" (global), "project" (per-project), or "local" (gitignored per-pr
       // request that is refused at spawn time into a file that outlives the
       // session — the #231 pathology (models fill the fields they are shown)
       // one layer up. Built per invocation, so this read is live.
-      isWorktreeIsolationEnabled()
+      isWorkspaceIsolationEnabled()
         ? `\nisolation: <"worktree" to run in isolated git worktree; "off" to refuse one even when the caller asks. Omit for normal>`
         : ""
     }
@@ -4052,7 +4045,7 @@ Write the file using the write tool. Only write the file, nothing else.`;
       widgetMode: getWidgetMode(),
       outputTranscript: getOutputTranscriptDefault(),
       // Written under the current key; `sanitize` still reads the pre-0.5 one.
-      workspaceIsolation: isWorktreeIsolationEnabled(),
+      workspaceIsolation: isWorkspaceIsolationEnabled(),
       // The user's answer, not the effective one. A stand-down for another
       // extension's workflow tool is scoped to the session it was detected in;
       // writing it here would let an unrelated settings change three menus away
@@ -4227,7 +4220,7 @@ Write the file using the write tool. Only write the file, nothing else.`;
           label: "Worktree isolation",
           description:
             "Allow isolation: worktree to copy the repo. Off refuses worktrees on every path immediately — for repos where a copy costs too much time or disk — and drops the `isolation` param from the Agent tool spec on next pi session.",
-          currentValue: isWorktreeIsolationEnabled() ? "on" : "off",
+          currentValue: isWorkspaceIsolationEnabled() ? "on" : "off",
           values: ["on", "off"],
         },
         {
@@ -4437,10 +4430,7 @@ Write the file using the write tool. Only write the file, nothing else.`;
         notifyApplied(ctx, `Output transcript ${enabled ? "enabled" : "disabled"} by default`);
       } else if (id === "worktreeIsolation") {
         const enabled = value === "on";
-        // Both switches, for the same reason the applier sets both: whichever
-        // one the spawn path reads, the menu leaves them in agreement.
         setWorkspaceIsolationEnabled(enabled);
-        setWorktreeIsolationEnabled(enabled);
         // The refusal is live, but the tool schema is built at registration, so
         // the isolation parameter only appears/disappears next session.
         notifyApplied(

@@ -287,11 +287,11 @@ describe("child-safe nested Agent tools", () => {
   });
 
   it("reports a background child that fails to start as a tool error", async () => {
-    // Under isolation: "worktree" the child is not running when spawn() returns
+    // Under isolation: "workspace" the child is not running when spawn() returns
     // — the repo copy is awaited. The failure must reach the parent as an error
     // result, not as "Nested agent started in background".
     vi.mocked(manager.awaitStartup).mockRejectedValueOnce(
-      new Error('Cannot run with isolation: "worktree"'),
+      new Error('Cannot run with isolation: "workspace"'),
     );
     const [agent] = tools(["scout"]);
 
@@ -300,11 +300,11 @@ describe("child-safe nested Agent tools", () => {
       description: "find files",
       prompt: "Find them",
       run_in_background: true,
-      isolation: "worktree",
+      isolation: "workspace",
     });
 
     expect(result.isError).toBe(true);
-    expect(result.content[0].text).toContain('isolation: "worktree"');
+    expect(result.content[0].text).toContain('isolation: "workspace"');
   });
 
   it("waits for a queued owned child to start and settle", async () => {

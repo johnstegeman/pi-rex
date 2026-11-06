@@ -57,16 +57,16 @@ interface ExecResult {
 }
 
 /**
- * A `pi` whose `exec` runs git for real and answers anything else — i.e. a gate
+ * A `pi` whose `exec` runs jj for real and answers anything else — i.e. a gate
  * command — from `gate`, recording what the directory looked like at that
- * instant. Sampling inside the call is the point: afterwards the worktree is
+ * instant. Sampling inside the call is the point: afterwards the workspace is
  * gone, so a post-hoc `existsSync` would prove nothing either way.
  */
 function makePi(gate: (command: string) => ExecResult | Promise<ExecResult> = () => execOk("3 passing")) {
   const gateRuns: GateRun[] = [];
   const exec = vi.fn(
     async (command: string, args: string[], options?: { cwd?: string; timeout?: number }) => {
-      if (command === "git") {
+      if (command === "jj") {
         try {
           const stdout = execFileSync(command, args, {
             cwd: options?.cwd,
@@ -94,15 +94,12 @@ function makePi(gate: (command: string) => ExecResult | Promise<ExecResult> = ()
 const execOk = (stdout = ""): ExecResult => ({ stdout, stderr: "", code: 0, killed: false });
 const execFail = (stderr: string): ExecResult => ({ stdout: "", stderr, code: 1, killed: false });
 
-/** A git repo with one commit, so `git worktree add` has a HEAD to copy. */
+/** A colocated jj repo with one commit, so `jj workspace add -r @-` has a parent to copy. */
 function initRepo(): string {
   const dir = mkdtempSync(join(tmpdir(), "pi-gate-repo-"));
-  execFileSync("git", ["init"], { cwd: dir, stdio: "pipe" });
-  execFileSync("git", ["config", "user.email", "test@test.com"], { cwd: dir, stdio: "pipe" });
-  execFileSync("git", ["config", "user.name", "Test"], { cwd: dir, stdio: "pipe" });
+  execFileSync("jj", ["git", "init", "--colocate"], { cwd: dir, stdio: "pipe" });
   writeFileSync(join(dir, "README.md"), "# gate");
-  execFileSync("git", ["add", "README.md"], { cwd: dir, stdio: "pipe" });
-  execFileSync("git", ["commit", "-m", "initial"], { cwd: dir, stdio: "pipe" });
+  execFileSync("jj", ["commit", "-m", "initial"], { cwd: dir, stdio: "pipe" });
   return dir;
 }
 
@@ -156,10 +153,10 @@ describe("gate on an isolated child", () => {
     const host = createWorkflowHost({ pi, ctx: ctx({ cwd: repo }), manager });
 
     const result = await host.spawnAgent(
-      spawnRequest({ isolation: "worktree", gate: "npm test" }),
+      spawnRequest({ isolation: "workspace", gate: "npm test" }),
     );
 
-    const worktreePath = manager.listAgents()[0].worktree?.path;
+    const worktreePath = manager.listAgents()[0].workspace?.path;
     expect(worktreePath).toBeDefined();
     expect(gateRuns).toHaveLength(1);
     // The exact path, not merely "something was set": the whole failure mode is
@@ -195,7 +192,7 @@ describe("gate on an isolated child", () => {
     // Exactly one execution: the host ran it in the worktree, so the runtime
     // must not run it again against the session's tree.
     expect(gateRuns).toHaveLength(1);
-    expect(gateRuns[0].cwd).toBe(manager.listAgents()[0].worktree?.path);
+    expect(gateRuns[0].cwd).toBe(manager.listAgents()[0].workspace?.path);
     expect(gateRuns[0].sawChildWork).toBe(true);
     expect(existsSync(gateRuns[0].cwd)).toBe(false);
   });
@@ -216,7 +213,7 @@ describe("gate on an isolated child", () => {
     const { pi } = makePi(() => ({ stdout: "", stderr: "", code: 0, killed: true }));
     const host = createWorkflowHost({ pi, ctx: ctx({ cwd: repo }), manager });
 
-    const result = await host.spawnAgent(spawnRequest({ isolation: "worktree", gate: "sleep 999" }));
+    const result = await host.spawnAgent(spawnRequest({ isolation: "workspace", gate: "sleep 999" }));
 
     expect(result.gate?.ok).toBe(false);
     expect(result.gate?.output).toMatch(/timed out/);
@@ -239,7 +236,7 @@ describe("gate on an isolated child", () => {
     expect(result.value).toBeNull();
     expect(agentEntries(result.progress).at(-1)?.error).toBe("spawn sh ENOENT");
     expect(gateRuns).toHaveLength(1);
-    expect(existsSync(manager.listAgents()[0].worktree!.path)).toBe(false);
+    expect(existsSync(manager.listAgents()[0].workspace!.path)).toBe(false);
   });
 
   it("gates a steered child too — a steer is a finished child, not a failed one", async () => {
@@ -250,12 +247,12 @@ describe("gate on an isolated child", () => {
     const { pi, gateRuns } = makePi();
     const host = createWorkflowHost({ pi, ctx: ctx({ cwd: repo }), manager });
 
-    const result = await host.spawnAgent(spawnRequest({ isolation: "worktree", gate: "npm test" }));
+    const result = await host.spawnAgent(spawnRequest({ isolation: "workspace", gate: "npm test" }));
 
     expect(manager.listAgents()[0].status).toBe("steered");
     expect(result.ok).toBe(true);
     expect(gateRuns).toHaveLength(1);
-    expect(gateRuns[0].cwd).toBe(manager.listAgents()[0].worktree?.path);
+    expect(gateRuns[0].cwd).toBe(manager.listAgents()[0].workspace?.path);
     expect(gateRuns[0].sawChildWork).toBe(true);
   });
 
@@ -270,12 +267,12 @@ describe("gate on an isolated child", () => {
     const { pi, gateRuns } = makePi();
     const host = createWorkflowHost({ pi, ctx: ctx({ cwd: repo }), manager });
 
-    const result = await host.spawnAgent(spawnRequest({ isolation: "worktree", gate: "npm test" }));
+    const result = await host.spawnAgent(spawnRequest({ isolation: "workspace", gate: "npm test" }));
 
     expect(result).toMatchObject({ ok: false, error: "provider exploded" });
     expect(result.gate).toBeUndefined();
     expect(gateRuns).toEqual([]);
-    expect(existsSync(manager.listAgents()[0].worktree!.path)).toBe(false);
+    expect(existsSync(manager.listAgents()[0].workspace!.path)).toBe(false);
   });
 });
 
@@ -309,7 +306,7 @@ describe("gate on a child with no worktree of its own", () => {
     expect(gateRuns).toHaveLength(1);
     // No worktree to verify, so the session's tree is the tree the child edited.
     expect(gateRuns[0].cwd).toBe(repo);
-    expect(manager.listAgents()[0].worktree).toBeUndefined();
+    expect(manager.listAgents()[0].workspace).toBeUndefined();
   });
 });
 
@@ -334,19 +331,19 @@ describe("an isolated child with no gate", () => {
     const { pi, gateRuns } = makePi();
     const host = createWorkflowHost({ pi, ctx: ctx({ cwd: repo }), manager });
 
-    const result = await host.spawnAgent(spawnRequest({ isolation: "worktree" }));
+    const result = await host.spawnAgent(spawnRequest({ isolation: "workspace" }));
 
     expect(gateRuns).toEqual([]);
     expect(result.ok).toBe(true);
     const record = manager.listAgents()[0];
-    expect(record.worktreeResult?.hasChanges).toBe(true);
-    // The child's file survives the copy's removal, on the branch.
-    const branch = record.worktreeResult!.branch!;
-    const files = execFileSync("git", ["show", "--name-only", "--format=", branch], {
+    expect(record.workspaceResult?.hasChanges).toBe(true);
+    // The child's file survives the copy's removal, on the bookmark.
+    const bookmark = record.workspaceResult!.bookmark!;
+    const files = execFileSync("jj", ["diff", "-r", bookmark, "--summary"], {
       cwd: repo,
       encoding: "utf-8",
     });
     expect(files).toContain(CHILD_FILE);
-    expect(existsSync(record.worktree!.path)).toBe(false);
+    expect(existsSync(record.workspace!.path)).toBe(false);
   });
 });

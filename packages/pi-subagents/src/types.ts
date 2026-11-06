@@ -6,6 +6,7 @@ import type { ThinkingLevel } from "@earendil-works/pi-ai";
 import type { AgentSession, AgentSessionEvent, ExtensionRunner } from "@earendil-works/pi-coding-agent";
 import type { IsolationMode } from "./isolation.js";
 import type { LifetimeUsage, SessionStatsLike } from "./usage.js";
+import type { WorkspaceInfo } from "./workspace.js";
 
 export type { ThinkingLevel };
 
@@ -221,10 +222,15 @@ export interface AgentRecord {
   resultConsumed?: boolean;
   /** Steering messages queued before the session was ready. */
   pendingSteers?: string[];
-  /** Worktree info if the agent is running in an isolated worktree. */
-  worktree?: { path: string; branch: string; baseSha: string; workPath: string };
-  /** Worktree cleanup result after agent completion. */
-  worktreeResult?: { hasChanges: boolean; branch?: string };
+  /** The jj workspace this agent is running in, when it is isolated. */
+  workspace?: WorkspaceInfo;
+  /**
+   * What teardown made of that workspace.
+   *
+   * A bookmark-less `hasChanges: true` is a "go look" signal, not an empty one:
+   * the workspace was kept because the work could not be collected.
+   */
+  workspaceResult?: { hasChanges: boolean; bookmark?: string; changeIds?: string[] };
   /** The tool_use_id from the original Agent tool call. */
   toolCallId?: string;
   /** Path to the streaming output transcript file. */
@@ -264,10 +270,9 @@ export interface AgentRecord {
   /**
    * The validated `StructuredOutput` payload, as canonical JSON.
    *
-   * Set only when the spawn asked for a schema. Separate from `result` because
    * `result` is prose for a reader — previewed in the widget, written to the
-   * transcript, and appended to with the worktree branch note — and JSON that
-   * has been appended to no longer parses.
+   * transcript, and appended to with the workspace bookmark note — and JSON
+   * that has been appended to no longer parses.
    */
   structuredJson?: string;
   /** Whether the child needed the extra structured-output prompt. */

@@ -19,15 +19,15 @@ vi.mock("../src/agent-runner.js", () => ({
   resumeAgent: vi.fn(),
 }));
 
-vi.mock("../src/worktree.js", () => ({
-  createWorktree: vi.fn(),
-  cleanupWorktree: vi.fn(() => ({ hasChanges: false })),
-  pruneWorktrees: vi.fn(async () => {}),
-  isWorktreeIsolationEnabled: vi.fn(() => true),
+vi.mock("../src/workspace.js", () => ({
+  createWorkspace: vi.fn(),
+  cleanupWorkspace: vi.fn(() => ({ hasChanges: false })),
+  pruneWorkspaces: vi.fn(async () => {}),
+  isWorkspaceIsolationEnabled: vi.fn(() => true),
 }));
 
 import { runAgent } from "../src/agent-runner.js";
-import { pruneWorktrees } from "../src/worktree.js";
+import { pruneWorkspaces } from "../src/workspace.js";
 
 const mockPi = {} as any;
 const mockCtx = { cwd: "/tmp" } as any;
@@ -114,7 +114,7 @@ describe("child session shutdown (#242)", () => {
     await spawnCompleted(manager, session);
 
     vi.useFakeTimers();
-    // `pi` is what reaches `pruneWorktrees` now that it shells out through
+    // `pi` is what reaches `pruneWorkspaces` now that it shells out through
     // `pi.exec`; without it dispose skips the prune and proves nothing here.
     const disposed = manager.dispose(mockPi);
     // Past the internal ceiling. Without it the TUI is already torn down and the
@@ -124,7 +124,7 @@ describe("child session shutdown (#242)", () => {
 
     expect(session.dispose).toHaveBeenCalledOnce();
     // Teardown continues past the timeout rather than unwinding.
-    expect(pruneWorktrees).toHaveBeenCalled();
+    expect(pruneWorkspaces).toHaveBeenCalled();
   });
 
   it("skips the emit when no extension handles session_shutdown", async () => {

@@ -12,9 +12,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../src/worktree.js", async () => {
-  const actual = await vi.importActual<typeof import("../src/worktree.js")>("../src/worktree.js");
-  return { ...actual, createWorktree: vi.fn(() => undefined) };
+vi.mock("../src/workspace.js", async () => {
+  const actual = await vi.importActual<typeof import("../src/workspace.js")>("../src/workspace.js");
+  return { ...actual, createWorkspace: vi.fn(async () => undefined) };
 });
 
 import subagentsExtension from "../src/index.js";
@@ -84,14 +84,14 @@ describe("Agent startup failures fail the tool call (#179)", () => {
           "tc-1",
           {
             prompt: "do it",
-            description: "worktree probe",
+            description: "workspace probe",
             subagent_type: "general-purpose",
             isolation: "worktree",
             run_in_background: background,
           },
           undefined, undefined, ctx(),
         ),
-      ).rejects.toThrow('Cannot run with isolation: "worktree"');
+      ).rejects.toThrow('Cannot run with isolation: "workspace"');
     });
   }
 });

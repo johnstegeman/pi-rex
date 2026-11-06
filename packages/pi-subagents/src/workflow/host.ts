@@ -85,7 +85,7 @@ export interface WorkflowHostOptions {
 function childCwd(record: AgentRecord): string | undefined {
   // `path`, not `workPath`: a workflow spawn never passes a cwd, so the manager
   // runs the child at the copied repo's root.
-  const path = record.worktree?.path;
+  const path = record.workspace?.path;
   return path !== undefined && existsSync(path) ? path : undefined;
 }
 

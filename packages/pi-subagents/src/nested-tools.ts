@@ -35,7 +35,7 @@ import type {
   ThinkingLevel,
 } from "./types.js";
 import { addUsage } from "./usage.js";
-import { isWorktreeIsolationEnabled } from "./worktree.js";
+import { isWorkspaceIsolationEnabled } from "./workspace.js";
 
 /**
  * Hard ceiling on nesting for every branch: main session = 0, its subagents = 1,
@@ -189,7 +189,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
       resume: Type.Optional(Type.String({ description: "Resume a nested agent owned by this parent." })),
       isolated: Type.Optional(Type.Boolean()),
       inherit_context: Type.Optional(Type.Boolean()),
-      ...isolationParam(isWorktreeIsolationEnabled()),
+      ...isolationParam(isWorkspaceIsolationEnabled()),
     }),
     execute: async (_toolCallId, params, signal, _onUpdate, ctx) => {
       if (params.resume) {
@@ -236,7 +236,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
       // Foreground regardless of `backgroundByDefault` — see the reasoning on
       // ResolveOptions. An explicit `true` here still opts in.
       const invocation = resolveAgentInvocationConfig(config, params, {
-        worktreeAllowed: isWorktreeIsolationEnabled(),
+        worktreeAllowed: isWorkspaceIsolationEnabled(),
         defaultRunInBackground: false,
       });
       let model = ctx.model;

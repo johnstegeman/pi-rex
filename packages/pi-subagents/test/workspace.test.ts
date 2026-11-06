@@ -121,7 +121,7 @@ describe("workspace", () => {
 
   it("returns undefined when a jj call is killed by its timeout", async () => {
     // `killed` with exit code 0 is the shape that reads as success if only
-    // `code` is checked (see worktree.ts's wrapper).
+    // `code` is checked (see this module's own jj wrapper).
 
     await expect(createWorkspace(timedOutPi(repoDir), repoDir, "timed-out")).resolves.toBeUndefined();
   });
