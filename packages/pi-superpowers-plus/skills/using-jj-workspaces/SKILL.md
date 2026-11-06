@@ -94,7 +94,7 @@ cd "$WRAPPER/<dir>" && jj bookmark create <name> -r @
 A fresh workspace materialises **tracked files only** — no `node_modules`, no build cache. If the repo declares ignored payload it wants copied (pi-rex has `.worktreeinclude`), run the repo's copy-ignored step:
 
 ```bash
-wt step copy-ignored --require-include
+djo copy-ignored --from main
 ```
 
 Otherwise auto-detect and run the project's own setup:

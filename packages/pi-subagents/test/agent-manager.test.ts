@@ -912,7 +912,7 @@ describe("AgentManager — isolation: workspace", () => {
   it("names the bookmark and the jj rebase command in the completion note", async () => {
     // The workspace directory does not survive, so the bookmark is the only
     // artifact — and the caller has to be told the jj command that brings it
-    // in, not a branch and `git merge`.
+    // in, not a branch to merge.
     const { createWorkspace, cleanupWorkspace } = await import("../src/workspace.js");
     vi.mocked(createWorkspace).mockResolvedValueOnce(workspaceInfo() as never);
     vi.mocked(cleanupWorkspace).mockReturnValueOnce(
@@ -930,7 +930,7 @@ describe("AgentManager — isolation: workspace", () => {
     const text = manager.getRecord(id)!.result!;
     expect(text).toContain("Changes are on bookmark `pi-agent-go`");
     expect(text).toContain("jj rebase -r pi-agent-go -d @");
-    expect(text).not.toContain("git merge");
+    expect(text).not.toMatch(/\bgit\b/);
   });
 
   it("names the repo the bookmark lives in when the cwd was caller-supplied", async () => {

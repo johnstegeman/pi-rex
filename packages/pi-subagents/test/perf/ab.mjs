@@ -1,9 +1,9 @@
 /**
- * ab.mjs — run the benchmarks against the working tree AND against another git
- * ref, then print the difference.
+ * ab.mjs — run the benchmarks against the working tree AND against another jj
+ * revision, then print the difference.
  *
- *   npm run bench:ab -- master
- *   npm run bench:ab -- HEAD~1 --rounds 5 --filter viewer
+ *   npm run bench:ab -- main@origin
+ *   npm run bench:ab -- @-- --rounds 5 --filter viewer
  *
  * This is the question `vitest bench --compare` cannot answer. `--compare` only
  * annotates a run with a stored baseline and never fails; more importantly the
@@ -33,7 +33,7 @@
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 const REPO = process.cwd();
 const PERF_DIR = join("test", "perf");
@@ -44,7 +44,7 @@ function usage(message) {
   console.error(`
   Usage: npm run bench:ab -- <ref> [--rounds N] [--filter substring]
 
-    <ref>       git ref to compare the working tree against (e.g. master, HEAD~1)
+    <ref>       jj revset to compare the working tree against (e.g. main@origin, @--)
     --rounds    how many alternating A/B rounds to run (default 3)
     --filter    only benchmark files whose path contains this substring
 `);
@@ -66,7 +66,7 @@ function parseArgs(argv) {
   return opts;
 }
 
-const git = (...args) => execFileSync("git", args, { cwd: REPO, encoding: "utf-8" }).trim();
+const jj = (...args) => execFileSync("jj", args, { cwd: REPO, encoding: "utf-8" }).trim();
 
 /** Run the benchmarks in `cwd`, returning task name → median ms per sample. */
 function runBench(cwd, filter, jsonPath) {
@@ -149,15 +149,22 @@ const opts = parseArgs(process.argv.slice(2));
 
 if (!existsSync(join(REPO, PERF_DIR))) usage(`No ${PERF_DIR} directory here — run from the repo root.`);
 
-const sha = git("rev-parse", "--short", opts.ref);
 const worktree = mkdtempSync(join(tmpdir(), "pi-subagents-ab-"));
+const workspaceName = basename(worktree);
 const jsonDir = mkdtempSync(join(tmpdir(), "pi-subagents-ab-json-"));
 
-console.log(`\n  Comparing working tree against ${opts.ref} (${sha}), ${opts.rounds} round(s).`);
+console.log(`\n  Comparing working tree against ${opts.ref}, ${opts.rounds} round(s).`);
 
 try {
-  git("worktree", "add", "--detach", worktree, sha);
+  jj("workspace", "add", worktree, "--name", workspaceName, "-r", opts.ref);
+} catch (error) {
+  // A revset jj cannot resolve is the likeliest failure here, and it must say which one.
+  rmSync(worktree, { recursive: true, force: true });
+  rmSync(jsonDir, { recursive: true, force: true });
+  usage(`Cannot materialise ${opts.ref} as a workspace: ${String(error.stderr ?? error.message).trim()}`);
+}
 
+try {
   // Dependencies are identical for both sides by construction; installing them
   // twice would take minutes and prove nothing.
   symlinkSync(join(REPO, "node_modules"), join(worktree, "node_modules"), "dir");
@@ -179,18 +186,18 @@ try {
   for (let round = 1; round <= opts.rounds; round++) {
     process.stdout.write(`  round ${round}/${opts.rounds}: working tree… `);
     mergeMin(head, runBench(REPO, opts.filter, join(jsonDir, `head-${round}.json`)));
-    process.stdout.write(`${sha}… `);
+    process.stdout.write(`${opts.ref}… `);
     mergeMin(base, runBench(worktree, opts.filter, join(jsonDir, `base-${round}.json`)));
     console.log("done");
   }
 
-  report(head, base, sha);
+  report(head, base, opts.ref);
 } finally {
   try {
-    execFileSync("git", ["worktree", "remove", "--force", worktree], { cwd: REPO, stdio: "ignore" });
+    jj("workspace", "forget", workspaceName);
   } catch {
-    rmSync(worktree, { recursive: true, force: true });
-    try { execFileSync("git", ["worktree", "prune"], { cwd: REPO, stdio: "ignore" }); } catch { /* best effort */ }
+    /* the workspace was never created, or is already forgotten */
   }
+  rmSync(worktree, { recursive: true, force: true });
   rmSync(jsonDir, { recursive: true, force: true });
 }

@@ -17,15 +17,3 @@ Run `jj workspace root` first; `jj workspace list` only tells you which workspac
 | No bookmark on `@` | `jj bookmark create <name> -r @` |
 | Tests fail during baseline | Report failures + ask |
 | No package.json/Cargo.toml | Skip dependency install |
-
-## The `wt` bridge — for humans only
-
-`wt` tolerates a detached worktree. To give it back its branch view, the human runs these two
-commands in the workspace:
-
-```bash
-jj bookmark set <name> -r @-
-git checkout <name>
-```
-
-An agent never runs this. An agent's workspace is finished with `jj` alone.
