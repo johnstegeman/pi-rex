@@ -14,7 +14,7 @@
 // "pane" side is played by writing geometry.json, because a fresh geometry report on every
 // SIGWINCH is exactly what paces a calibration.
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPaneBridge } from "../pane/pane-bridge.mjs";
@@ -279,8 +279,9 @@ try {
     const notADirectory = join(ROOT, "not-a-directory");
     writeFileSync(notADirectory, "");
     const warnings = [];
+    const fake = fakeRex();
     const paneBridge = createPaneBridge({
-      exec: fakeRex().exec,
+      exec: fake.exec,
       sessionId: SESSION,
       windowId: WINDOW,
       pid: 106,
@@ -290,8 +291,12 @@ try {
     });
 
     assert.equal(paneBridge.width(), null);
-    // Three writes, one line: a status surface must not narrate a render loop, and the second
-    // and third are silent no-ops rather than a retry per trigger.
+    // A pane whose renderer would die on its first write is not worth making: the directory is
+    // checked before the create, so the tab never gets a stack trace where a widget should be.
+    assert.deepEqual(await paneBridge.claim(), { role: "silent" });
+    assert.equal(fake.count("session.new_layer"), 0, "no pane is created over an unusable directory");
+    // Four writes, one line: a status surface must not narrate a render loop, and the later
+    // ones are silent no-ops rather than a retry per trigger.
     paneBridge.publish(["x"]);
     paneBridge.publish(["y"]);
     paneBridge.clear();
@@ -301,6 +306,30 @@ try {
     assert.match(warnings[0], /state directory/);
     assert.match(warnings[0], /not-a-directory/);
     assert.equal(readFrame(stateDir(notADirectory, WINDOW, 106)), null, "nothing was written anywhere");
+  }
+
+  // ---------- a bridge that never owned a pane says no goodbye, and makes no directory ----------
+  // Every non-owner split shuts down too, and a goodbye frame would make a dead per-pid state
+  // directory on the way out: nothing is there to read it, and nothing is there to close.
+  {
+    const warnings = [];
+    const fake = fakeRex();
+    const paneBridge = createPaneBridge({
+      exec: fake.exec,
+      sessionId: SESSION,
+      windowId: WINDOW,
+      pid: 110,
+      tmpdir: ROOT,
+      warn: (message) => warnings.push(message),
+      command: COMMAND,
+    });
+
+    await paneBridge.close();
+
+    assert.equal(existsSync(stateDir(ROOT, WINDOW, 110)), false, "no state directory is made on the way out");
+    assert.equal(fake.count("session.close_layer"), 0, "there is no layer of ours to close");
+    assert.equal(fake.count("session.view"), 0, "and no view is read for it");
+    assert.deepEqual(warnings, []);
   }
 
   // ---------- the pane reports a new size: the owner is told to re-render at that width ----------

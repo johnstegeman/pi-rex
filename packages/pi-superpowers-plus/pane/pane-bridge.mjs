@@ -84,8 +84,6 @@ function countOf(value) {
   return Number.isInteger(n) && n > 0 ? n : undefined;
 }
 
-/** A geometry report newer than `after`: the pane moves `seq` on every report it makes. */
-/** One geometry report as the bytes that decide whether it says anything new. */
 function reportKey(geometry) {
   return JSON.stringify(geometry);
 }
@@ -338,7 +336,12 @@ export function createPaneBridge(settings = {}) {
     }
     // The renderer is launched into this directory and reports its size there as it starts, so
     // the directory is made before the pane exists rather than being raced by it.
-    open();
+    // An unusable state directory is final: a pane whose renderer dies on its first write would
+    // paint a stack trace in the user's tab, which is worse than no widget at all.
+    if (!open()) {
+      abandon(`the widget's state directory ${statePath} could not be made, so no pane was created`);
+      return SILENT;
+    }
     const created = await create();
     if (created === undefined) return SILENT;
     own = created;
@@ -630,6 +633,21 @@ export function createPaneBridge(settings = {}) {
       return claimFrom(windows);
     },
 
+    /**
+     * Whether this process may take the tab's widget: a read-only `session.view` check.
+     *
+     * A widget already in this window belongs to somebody else, and a process that may not own
+     * one has no business spending `bd` queries on it. Nothing is created, closed or drawn here:
+     * the pane is born on the first frame there is something to show, not at pi startup.
+     */
+    async mayOwn() {
+      if (abandoned) return false;
+      if (own !== null) return true;
+      const windows = await readView();
+      if (windows === undefined) return false;
+      return labelledBlocks(windows).length === 0;
+    },
+
     /** The per-pid directory this owner's frames live in. Made on first use. */
     get dir() {
       open();
@@ -658,6 +676,13 @@ export function createPaneBridge(settings = {}) {
      */
     async close() {
       if (closed) return;
+      // A pane this process never owned is not one to say goodbye to: the frame would land in a
+      // dead per-pid directory and make one on the way out.
+      if (own === null) {
+        closed = true;
+        stopWatching();
+        return;
+      }
       publishFrame([], true);
       closed = true;
       stopWatching();

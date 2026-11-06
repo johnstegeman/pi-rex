@@ -175,6 +175,32 @@ function bridge(fake, overrides = {}) {
   assert.equal(fake.count("session.close_layer"), 0);
 }
 
+// ---------- mayOwn(): the read-only question, asked before anything is created ----------
+{
+  // A widget already in this window belongs to another process: this one may not own the tab,
+  // and must not spend a `bd` query on it. The answer costs one view read and nothing else.
+  const taken = fakeRex({ "session.view": ok(oneWindow([block("block:b1")])) });
+  const takenBridge = bridge(taken, { pid: 102 });
+  assert.equal(await takenBridge.paneBridge.mayOwn(), false, "a labelled block here is somebody else's widget");
+  assert.equal(taken.count("session.new_layer"), 0, "asking may never create a pane");
+  assert.equal(taken.count("session.close_layer"), 0);
+  assert.deepEqual(takenBridge.warnings, []);
+
+  // No widget anywhere: this process may own the tab - and still nothing is created, because
+  // the pane is born on the first frame there is something to show, not before it.
+  const free = fakeRex({ "session.view": ok(oneWindow([block("block:b1", "shell")])) });
+  const freeBridge = bridge(free, { pid: 103 });
+  assert.equal(await freeBridge.paneBridge.mayOwn(), true, "an empty tab is this process to take");
+  assert.equal(free.count("session.new_layer"), 0, "mayOwn is a question, not a claim");
+  assert.equal(free.count("session.view"), 1);
+
+  // A view that cannot be read is no evidence either way: claim nothing, create nothing.
+  const broken = fakeRex({ "session.view": failed("the server is not answering") });
+  const brokenBridge = bridge(broken, { pid: 104 });
+  assert.equal(await brokenBridge.paneBridge.mayOwn(), false, "an unreadable view is not an empty one");
+  assert.equal(broken.count("session.new_layer"), 0);
+}
+
 // ---------- assert(): own pane vanished -> claim again ----------
 {
   // The pane was closed (or its renderer exited) while this process kept running. The next render
