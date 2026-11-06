@@ -1,0 +1,300 @@
+/**
+ * workspace.ts — jj workspace isolation for agents.
+ *
+ * Creates a temporary jj workspace so the agent works on an isolated copy of the
+ * repo, rooted at the caller's `@-`. On completion: if the agent changed
+ * nothing, the workspace is forgotten and deleted; if it did, a bookmark is
+ * placed on the root of its change stack and returned in the result.
+ *
+ * Every jj call goes through `pi.exec` (async) rather than `execFileSync`: a
+ * workspace copy can take seconds, and a session that spawns several isolated
+ * agents at once would otherwise serialize them all on the TUI's event loop.
+ *
+ * jj replaces git worktrees here for two reasons that are not cosmetic:
+ * `jj workspace forget` discards edits the agent never snapshotted (hence the
+ * mandatory `status` first), and the work predicate has to span the whole change
+ * chain, because a child that runs `jj commit` leaves `@` empty and its work in
+ * `@-` — an `@`-only check would report "nothing to keep" and destroy it.
+ */
+import { randomUUID } from "node:crypto";
+import { existsSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, relative } from "node:path";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+
+export interface WorkspaceInfo {
+  /** Absolute path of the temporary workspace's directory. */
+  path: string;
+  /** jj workspace name: `pi-agent-<agentId>-<8 hex chars>`. */
+  name: string;
+  /** Bookmark to place on the agent's work: `pi-agent-<agentId>`. */
+  bookmark: string;
+  /** Change id of the caller's `@-` — what the copy was created from. */
+  baseChange: string;
+  /**
+   * Where the agent should work inside the copy: the equivalent of the cwd the
+   * workspace was created from. Equals `path` when that cwd was the repo root;
+   * points at the copied subdirectory when it was deeper (e.g. a monorepo
+   * package), so the requested scoping survives isolation.
+   */
+  workPath: string;
+}
+
+/**
+ * Project-wide switch for workspace isolation (`workspaceIsolation` in
+ * subagents.json). Default `true` — unchanged behaviour.
+ *
+ * The `"off"` isolation value gives a model a legal way to decline a workspace,
+ * but it still depends on the model choosing it. This is the deterministic half
+ * of the same fix: on a large repo where every workspace copy costs real time
+ * and disk (#184), turning it off means no caller can create one, whatever it
+ * passes.
+ */
+let workspaceIsolationEnabled = true;
+
+export function setWorkspaceIsolationEnabled(enabled: boolean): void {
+  workspaceIsolationEnabled = enabled;
+}
+
+export function isWorkspaceIsolationEnabled(): boolean {
+  return workspaceIsolationEnabled;
+}
+
+export interface WorkspaceCleanupResult {
+  /** Whether the agent left work behind. */
+  hasChanges: boolean;
+  /** Bookmark carrying that work, if any. */
+  bookmark?: string;
+  /** The agent's changes, oldest first. */
+  changeIds?: string[];
+  /** Workspace path, if there were changes. */
+  path?: string;
+}
+
+/**
+ * Run jj and return its trimmed stdout, throwing on failure so callers keep the
+ * try/catch control flow `execFileSync` gave them.
+ *
+ * `pi.exec` never rejects — it reports failure in the result — and a command
+ * killed by its timeout comes back as `killed` with an exit code of 0, so both
+ * have to be checked to reproduce `execFileSync`'s "throws on anything but a
+ * clean exit".
+ */
+async function jj(pi: ExtensionAPI, cwd: string, args: string[], timeout: number): Promise<string> {
+  const result = await pi.exec("jj", args, { cwd, timeout });
+  if (result.killed || result.code !== 0) {
+    throw new Error(result.stderr.trim() || `jj ${args.join(" ")} failed (exit ${result.code})`);
+  }
+  return result.stdout.trim();
+}
+
+/**
+ * Create a temporary jj workspace for an agent.
+ * Returns the workspace, or undefined if not in a repo (or if it cannot be made).
+ */
+export async function createWorkspace(
+  pi: ExtensionAPI,
+  cwd: string,
+  agentId: string,
+): Promise<WorkspaceInfo | undefined> {
+  let baseChange: string;
+  let subdir: string;
+  try {
+    // Any of these failing means "no repo here" for the caller's purposes: the
+    // root probe, and a `@-` to root the copy at (a repo with a single change
+    // has no parent, which is the same answer).
+    const root = await jj(pi, cwd, ["workspace", "root", "--ignore-working-copy"], 5000);
+    baseChange = await jj(pi, cwd, ["log", "-r", "@-", "--no-graph", "-T", "change_id"], 5000);
+    // Where cwd sits inside the repo ("" at the root): the agent must work at
+    // the same subdirectory inside the copy, or a monorepo-package cwd would
+    // silently widen to the whole repo. realpath both sides — jj emits resolved
+    // paths while cwd may arrive through a symlink (macOS /tmp).
+    subdir = relative(realpathSync(root), realpathSync(cwd));
+  } catch {
+    return undefined;
+  }
+
+  const bookmark = `pi-agent-${agentId}`;
+  const name = `${bookmark}-${randomUUID().slice(0, 8)}`;
+  const path = join(tmpdir(), name);
+
+  try {
+    // Rooted at @-, never at the working copy: the caller's uncommitted edit
+    // must not leak into an isolated agent's copy.
+    await jj(pi, cwd, ["workspace", "add", path, "--name", name, "-r", "@-"], 30000);
+    return { path, name, bookmark, baseChange, workPath: subdir ? join(path, subdir) : path };
+  } catch {
+    // If workspace creation fails, return undefined (agent runs in normal cwd)
+    return undefined;
+  }
+}
+
+/**
+ * Point `bookmark` at `changeId` and return the name it landed on.
+ *
+ * `jj bookmark set` moves a bookmark of the same name without complaint, so an
+ * id that already has one — an earlier run of the same agent — is set aside
+ * first; a set refused anyway is retried once under a unique name.
+ */
+async function placeBookmark(
+  pi: ExtensionAPI,
+  cwd: string,
+  workspacePath: string,
+  bookmark: string,
+  changeId: string,
+): Promise<string> {
+  const taken = await jj(
+    pi,
+    cwd,
+    ["-R", workspacePath, "bookmark", "list", bookmark, "-T", 'name ++ "\n"'],
+    5000,
+  );
+  let name = taken ? `${bookmark}-${Date.now()}` : bookmark;
+  try {
+    await jj(pi, cwd, ["-R", workspacePath, "bookmark", "set", name, "-r", changeId, "--allow-backwards"], 10000);
+  } catch {
+    name = `${bookmark}-${Date.now()}`;
+    await jj(pi, cwd, ["-R", workspacePath, "bookmark", "set", name, "-r", changeId, "--allow-backwards"], 10000);
+  }
+  return name;
+}
+
+/**
+ * Clean up a workspace after agent completion.
+ * - If no changes: forget the workspace and delete its directory.
+ * - If changes exist: describe the tip, bookmark the root of the chain, then
+ *   forget and delete.
+ *
+ * Every command addresses the workspace explicitly with `jj -R <path>`: the
+ * child process and its cwd are gone by the time this runs.
+ */
+export async function cleanupWorkspace(
+  pi: ExtensionAPI,
+  cwd: string,
+  workspace: WorkspaceInfo,
+  agentDescription: string,
+): Promise<WorkspaceCleanupResult> {
+  if (!existsSync(workspace.path)) {
+    return { hasChanges: false };
+  }
+
+  try {
+    // Snapshot first. The agent's last edits may never have been seen by jj,
+    // and `jj workspace forget` discards anything unsnapshotted.
+    await jj(pi, cwd, ["-R", workspace.path, "status"], 10000);
+
+    // The work predicate spans the whole chain, not `@`: a child that committed
+    // leaves `@` empty and its work in `@-`.
+    const diff = await jj(
+      pi,
+      cwd,
+      ["-R", workspace.path, "diff", "-r", `${workspace.baseChange}..@`, "--summary"],
+      10000,
+    );
+
+    if (diff) {
+      const description = await jj(
+        pi,
+        cwd,
+        ["-R", workspace.path, "log", "-r", "@", "--no-graph", "-T", "description"],
+        5000,
+      );
+      if (!description) {
+        // Truncated for the description (no shell sanitization needed — pi.exec
+        // uses argv).
+        const safeDesc = agentDescription.slice(0, 200);
+        await jj(
+          pi,
+          cwd,
+          ["-R", workspace.path, "describe", "-r", "@", "-m", `pi-agent: ${safeDesc}`],
+          10000,
+        );
+      }
+
+      // jj logs newest first; the caller wants the stack oldest first, and the
+      // bookmark belongs on the root: `jj rebase -r <root>` carries every
+      // descendant, while the tip's diff alone would drop the earlier work.
+      const changeIds = (
+        await jj(
+          pi,
+          cwd,
+          ["-R", workspace.path, "log", "-r", `${workspace.baseChange}..@`, "--no-graph", "-T", 'change_id ++ "\n"'],
+          5000,
+        )
+      )
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .reverse();
+
+      const bookmark = await placeBookmark(pi, cwd, workspace.path, workspace.bookmark, changeIds[0]);
+      await forgetWorkspace(pi, cwd, workspace);
+      return { hasChanges: true, bookmark, changeIds, path: workspace.path };
+    }
+
+    await forgetWorkspace(pi, cwd, workspace);
+    return { hasChanges: false };
+  } catch {
+    // Best effort cleanup on error
+    try {
+      await forgetWorkspace(pi, cwd, workspace);
+    } catch {
+      /* ignore */
+    }
+    return { hasChanges: false };
+  }
+}
+
+/**
+ * Forget a workspace and delete its directory.
+ *
+ * Forgetting removes jj's registration (and the git worktree entry jj made for
+ * it, in a colocated repo). The forget is best effort: a registration that is
+ * already gone is not a failure, and the directory must go either way.
+ */
+export async function forgetWorkspace(
+  pi: ExtensionAPI,
+  cwd: string,
+  workspace: Pick<WorkspaceInfo, "name" | "path">,
+): Promise<void> {
+  try {
+    await jj(pi, cwd, ["workspace", "forget", workspace.name], 10000);
+  } catch {
+    /* ignore — already forgotten, or the workspace was never registered */
+  }
+  rmSync(workspace.path, { recursive: true, force: true });
+}
+
+/** The workspace names this module generates — matched only to find leftovers. */
+const AGENT_WORKSPACE = /^pi-agent-[A-Za-z0-9-]+-[0-9a-f]{8}$/;
+
+/**
+ * Forget workspaces this manager created, plus agent-named ones whose directory
+ * is already gone (crash recovery).
+ *
+ * Never by name pattern alone: a live agent-named workspace may belong to a
+ * concurrent pi session in the same repo, and forgetting it would discard that
+ * agent's work.
+ */
+export async function pruneWorkspaces(
+  pi: ExtensionAPI,
+  cwd: string,
+  createdNames: Iterable<string>,
+): Promise<void> {
+  const tracked = new Set(createdNames);
+  let listing: string;
+  try {
+    listing = await jj(pi, cwd, ["workspace", "list", "-T", 'name ++ "\t" ++ root ++ "\n"'], 5000);
+  } catch {
+    return; // not a repo, or no jj: nothing to prune
+  }
+
+  for (const line of listing.split("\n")) {
+    const [name, root] = line.split("\t");
+    if (!name || !root) continue;
+    const ours = tracked.has(name);
+    const orphaned = AGENT_WORKSPACE.test(name) && !existsSync(root);
+    if (!ours && !orphaned) continue;
+    await forgetWorkspace(pi, cwd, { name, path: root });
+  }
+}
