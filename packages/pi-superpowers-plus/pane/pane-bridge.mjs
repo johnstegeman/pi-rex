@@ -565,16 +565,20 @@ export function createPaneBridge(settings = {}) {
   }
 
   /**
-   * Solve the pane's height so it shows exactly PANE_ROWS rows.
+   * Solve the pane's height so it shows exactly PANE_ROWS rows, and answer the row count the
+   * pass left the pane at (null when it could not solve one).
    *
    * Fractional bounds do not map to rows proportionally, so the height is measured twice and the
    * line through those points is solved for the target: one probe resize, one solved resize, and
-   * never a search. A refused resize or a report that never arrives ends the calibration where it
-   * is - the widget is still on screen at some height, which is not worth a warning, and a Rex
-   * that refuses bounds would otherwise warn on every window resize for the rest of the session.
+   * never a search. The third measurement - the rows the solved height really gives - is what
+   * lets the caller tell its own resizes apart from a window that moved: a pane already at the
+   * rows a pass settled at is not solved again. A refused resize or a report that never arrives
+   * ends the calibration where it is - the widget is still on screen at some height, which is not
+   * worth a warning, and a Rex that refuses bounds would otherwise warn on every window resize
+   * for the rest of the session.
    */
   async function calibrate() {
-    if (own === null || closed) return;
+    if (own === null || closed) return null;
     // The layer this calibration is about, captured before the first await: the pane can stand
     // down while we are parked for a report (a re-render whose assert() finds a foreign block),
     // and no layer but this one may be resized on this pass.
@@ -583,18 +587,18 @@ export function createPaneBridge(settings = {}) {
     const firstRows = countOf(first?.rows);
     // Nothing measured yet: the pane reports its size as it starts, so this is the next trigger's
     // business rather than something to wait for here.
-    if (firstRows === undefined) return;
+    if (firstRows === undefined) return null;
 
     // The height the first measurement was taken at, taken before any resize moves it.
     const from = height;
     const probe = probeHeight();
-    if (!(await resizeLayer(layerId, probe))) return;
+    if (!(await resizeLayer(layerId, probe))) return null;
     const second = await nextGeometry(reportKey(first));
     // Either the pane was taken down while we waited, or the pane we are calibrating was replaced:
     // both are an ordinary end to this pass, and neither is a reason to throw into a workflow.
-    if (closed || own?.layerId !== layerId) return;
+    if (closed || own?.layerId !== layerId) return null;
     const secondRows = countOf(second?.rows);
-    if (secondRows === undefined) return;
+    if (secondRows === undefined) return null;
 
     const solved = solveHeightFraction(
       { height: from, rows: firstRows },
@@ -603,8 +607,12 @@ export function createPaneBridge(settings = {}) {
     );
     // Two measurements with the same row count describe no line, so there is nothing to solve and
     // the height the probe landed on stands - the pane did not change size visibly either way.
-    if (solved === null) return;
-    await resizeLayer(layerId, solved);
+    if (solved === null) return secondRows;
+    if (!(await resizeLayer(layerId, solved))) return null;
+    // What the solved height actually gave. A report that never comes back leaves the caller with
+    // the measurement it already had, which is the closest honest answer to "where is it now".
+    const third = await nextGeometry(reportKey(second));
+    return countOf(third?.rows) ?? secondRows;
   }
 
   return {

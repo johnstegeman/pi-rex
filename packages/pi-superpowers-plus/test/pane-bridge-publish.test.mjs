@@ -196,7 +196,9 @@ try {
     writeGeometry(dir, { seq: 1, cols: 44, rows: AFFINE(PANE_BOUNDS[3]) });
     assert.equal(AFFINE(PANE_BOUNDS[3]), 16);
 
-    await paneBridge.calibrate();
+    // The pass answers the row count it settled at: that is what lets the owner tell its own
+    // resizes apart from a window that moved under the widget.
+    assert.equal(await paneBridge.calibrate(), PANE_ROWS, "the solve lands on the ten rows it solved for");
 
     assert.equal(fake.count("session.resize_layer"), 2, "two measurements and a solve, never a search");
     // The second measurement is taken at twice the current height, keeping x, y and width so the
@@ -224,7 +226,7 @@ try {
     await paneBridge.claim();
     writeGeometry(dir, { seq: 1, cols: 44, rows: 12 });
 
-    await paneBridge.calibrate();
+    assert.equal(await paneBridge.calibrate(), 12, "an unsolvable map answers the rows it measured");
 
     assert.equal(fake.count("session.resize_layer"), 1, "an unsolvable map stops after the first resize");
     await paneBridge.close();
