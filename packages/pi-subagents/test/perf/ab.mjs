@@ -23,7 +23,7 @@
  *    observation sits closest to the truth; the median makes each round robust
  *    to a single outlier rather than letting one GC pause set the number.
  *  - The working tree's benchmark files and fixtures are COPIED into the base
- *    worktree before it runs. The base commit does not contain them; without
+ *    workspace before it runs. The base revision does not contain them; without
  *    this the older side silently benchmarks nothing.
  *  - Surplus arguments are ignored by JavaScript, which is what lets one
  *    benchmark file drive an older constructor. A benchmark that names a symbol
@@ -149,36 +149,62 @@ const opts = parseArgs(process.argv.slice(2));
 
 if (!existsSync(join(REPO, PERF_DIR))) usage(`No ${PERF_DIR} directory here — run from the repo root.`);
 
-const worktree = mkdtempSync(join(tmpdir(), "pi-subagents-ab-"));
-const workspaceName = basename(worktree);
+const baseDir = mkdtempSync(join(tmpdir(), "pi-subagents-ab-"));
+const workspaceName = basename(baseDir);
 const jsonDir = mkdtempSync(join(tmpdir(), "pi-subagents-ab-json-"));
 
 console.log(`\n  Comparing working tree against ${opts.ref}, ${opts.rounds} round(s).`);
 
+// Teardown is a function, not just a `finally` block: `usage()` exits the process, and a
+// `process.exit()` skips every `finally` below it — which would leave the workspace registered
+// and both temp directories behind on exactly the path that most needs cleaning up.
+let tornDown = false;
+function teardown() {
+  if (tornDown) return;
+  tornDown = true;
+  try {
+    jj("workspace", "forget", workspaceName);
+  } catch {
+    /* the workspace was never created, or is already forgotten */
+  }
+  rmSync(baseDir, { recursive: true, force: true });
+  rmSync(jsonDir, { recursive: true, force: true });
+}
+
 try {
-  jj("workspace", "add", worktree, "--name", workspaceName, "-r", opts.ref);
+  jj("workspace", "add", baseDir, "--name", workspaceName, "-r", opts.ref);
 } catch (error) {
   // A revset jj cannot resolve is the likeliest failure here, and it must say which one.
-  rmSync(worktree, { recursive: true, force: true });
-  rmSync(jsonDir, { recursive: true, force: true });
+  teardown();
   usage(`Cannot materialise ${opts.ref} as a workspace: ${String(error.stderr ?? error.message).trim()}`);
 }
 
 try {
+  // A revset can resolve to a tree identical to the working copy's — `@-` while `@` is an
+  // empty change, or `@~99`, where `~` is jj's set-difference operator and `99` matched an
+  // unrelated commit prefix. That measures one tree against itself and prints a column of
+  // ±0% deltas, which reads as a result. Refuse it, naming the revset, as for a revset jj
+  // cannot resolve at all.
+  const baseCommit = jj("-R", baseDir, "log", "-r", "@-", "--no-graph", "-T", "commit_id");
+  if (jj("diff", "--from", baseCommit, "--to", "@") === "") {
+    teardown();
+    usage(`${opts.ref} is the working copy's own tree — there is nothing to compare.`);
+  }
+
   // Dependencies are identical for both sides by construction; installing them
   // twice would take minutes and prove nothing.
-  symlinkSync(join(REPO, "node_modules"), join(worktree, "node_modules"), "dir");
+  symlinkSync(join(REPO, "node_modules"), join(baseDir, "node_modules"), "dir");
 
-  // The base commit predates these files. Carrying them over is what makes the
+  // The base revision predates these files. Carrying them over is what makes the
   // two runs the same benchmark.
-  mkdirSync(join(worktree, PERF_DIR), { recursive: true });
+  mkdirSync(join(baseDir, PERF_DIR), { recursive: true });
   for (const file of readdirSync(join(REPO, PERF_DIR))) {
     if (file.endsWith(".bench.ts")) {
-      cpSync(join(REPO, PERF_DIR, file), join(worktree, PERF_DIR, file));
+      cpSync(join(REPO, PERF_DIR, file), join(baseDir, PERF_DIR, file));
     }
   }
-  mkdirSync(join(worktree, "test", "helpers"), { recursive: true });
-  cpSync(join(REPO, FIXTURES), join(worktree, FIXTURES));
+  mkdirSync(join(baseDir, "test", "helpers"), { recursive: true });
+  cpSync(join(REPO, FIXTURES), join(baseDir, FIXTURES));
 
   const head = new Map();
   const base = new Map();
@@ -187,17 +213,11 @@ try {
     process.stdout.write(`  round ${round}/${opts.rounds}: working tree… `);
     mergeMin(head, runBench(REPO, opts.filter, join(jsonDir, `head-${round}.json`)));
     process.stdout.write(`${opts.ref}… `);
-    mergeMin(base, runBench(worktree, opts.filter, join(jsonDir, `base-${round}.json`)));
+    mergeMin(base, runBench(baseDir, opts.filter, join(jsonDir, `base-${round}.json`)));
     console.log("done");
   }
 
   report(head, base, opts.ref);
 } finally {
-  try {
-    jj("workspace", "forget", workspaceName);
-  } catch {
-    /* the workspace was never created, or is already forgotten */
-  }
-  rmSync(worktree, { recursive: true, force: true });
-  rmSync(jsonDir, { recursive: true, force: true });
+  teardown();
 }
