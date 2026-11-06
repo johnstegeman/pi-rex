@@ -42,9 +42,9 @@ const FIXTURES = join("test", "helpers", "perf-fixtures.ts");
 function usage(message) {
   if (message) console.error(`\n  ${message}`);
   console.error(`
-  Usage: npm run bench:ab -- <ref> [--rounds N] [--filter substring]
+  Usage: npm run bench:ab -- <revset> [--rounds N] [--filter substring]
 
-    <ref>       jj revset to compare the working tree against (e.g. main@origin, @--)
+    <revset>    jj revset to compare the working tree against (e.g. main@origin, @--)
     --rounds    how many alternating A/B rounds to run (default 3)
     --filter    only benchmark files whose path contains this substring
 `);
@@ -61,7 +61,7 @@ function parseArgs(argv) {
     else if (!opts.ref) opts.ref = arg;
     else usage(`Unexpected argument: ${arg}`);
   }
-  if (!opts.ref) usage("Missing <ref>.");
+  if (!opts.ref) usage("Missing <revset>.");
   if (!Number.isInteger(opts.rounds) || opts.rounds < 1) usage("--rounds must be a positive integer.");
   return opts;
 }
@@ -149,46 +149,69 @@ const opts = parseArgs(process.argv.slice(2));
 
 if (!existsSync(join(REPO, PERF_DIR))) usage(`No ${PERF_DIR} directory here — run from the repo root.`);
 
-const baseDir = mkdtempSync(join(tmpdir(), "pi-subagents-ab-"));
-const workspaceName = basename(baseDir);
-const jsonDir = mkdtempSync(join(tmpdir(), "pi-subagents-ab-json-"));
-
-console.log(`\n  Comparing working tree against ${opts.ref}, ${opts.rounds} round(s).`);
+let baseDir;
+let workspaceName;
+let jsonDir;
 
 // Teardown is a function, not just a `finally` block: `usage()` exits the process, and a
 // `process.exit()` skips every `finally` below it — which would leave the workspace registered
-// and both temp directories behind on exactly the path that most needs cleaning up.
+// and both temp directories behind on exactly the path that most needs cleaning up. `tornDown` is
+// set last, so a `rmSync` that fails (EPERM, EBUSY) leaves the cleanup retryable by the `finally`.
 let tornDown = false;
 function teardown() {
   if (tornDown) return;
-  tornDown = true;
-  try {
-    jj("workspace", "forget", workspaceName);
-  } catch {
-    /* the workspace was never created, or is already forgotten */
+  if (workspaceName) {
+    try {
+      jj("workspace", "forget", workspaceName);
+    } catch {
+      /* the workspace was never created, or is already forgotten */
+    }
   }
-  rmSync(baseDir, { recursive: true, force: true });
-  rmSync(jsonDir, { recursive: true, force: true });
+  if (baseDir) rmSync(baseDir, { recursive: true, force: true });
+  if (jsonDir) rmSync(jsonDir, { recursive: true, force: true });
+  tornDown = true;
 }
 
 try {
-  jj("workspace", "add", baseDir, "--name", workspaceName, "-r", opts.ref);
-} catch (error) {
-  // A revset jj cannot resolve is the likeliest failure here, and it must say which one.
-  teardown();
-  usage(`Cannot materialise ${opts.ref} as a workspace: ${String(error.stderr ?? error.message).trim()}`);
-}
+  // Both directories are created inside the `try` so the `finally` reclaims the first one when
+  // the second `mkdtempSync` throws.
+  baseDir = mkdtempSync(join(tmpdir(), "pi-subagents-ab-"));
+  workspaceName = basename(baseDir);
+  jsonDir = mkdtempSync(join(tmpdir(), "pi-subagents-ab-json-"));
 
-try {
+  try {
+    jj("workspace", "add", baseDir, "--name", workspaceName, "-r", opts.ref);
+  } catch (error) {
+    // A revset jj cannot resolve is the likeliest failure here, and it must say which one — so a
+    // failing cleanup may not replace that message with a raw filesystem error.
+    const detail = String(error.stderr ?? error.message).trim();
+    try {
+      teardown();
+    } catch {
+      /* the message below is what the caller needs */
+    }
+    usage(`Cannot materialise ${opts.ref} as a workspace: ${detail}`);
+  }
+
   // A revset can resolve to a tree identical to the working copy's — `@-` while `@` is an
   // empty change, or `@~99`, where `~` is jj's set-difference operator and `99` matched an
   // unrelated commit prefix. That measures one tree against itself and prints a column of
   // ±0% deltas, which reads as a result. Refuse it, naming the revset, as for a revset jj
   // cannot resolve at all.
-  const baseCommit = jj("-R", baseDir, "log", "-r", "@-", "--no-graph", "-T", "commit_id");
-  if (jj("diff", "--from", baseCommit, "--to", "@") === "") {
+  //
+  // `jj diff` needs one commit on each side, so a revset that materialised a set would reach it
+  // as a multi-line template result and fail with jj's parse error instead of this script's
+  // message. Reject that shape first.
+  // `--no-graph` concatenates revisions with no separator, so the template carries its own
+  // newline: one revision then reads back as a single line, several as several.
+  const baseCommit = jj("-R", baseDir, "log", "-r", "@-", "--no-graph", "-T", 'commit_id ++ "\\n"');
+  if (baseCommit.includes("\n")) {
     teardown();
-    usage(`${opts.ref} is the working copy's own tree — there is nothing to compare.`);
+    usage(`${opts.ref} resolves to more than one revision — the A/B comparison needs a single-revision revset.`);
+  }
+  if (jj("diff", "--summary", "--from", baseCommit, "--to", "@") === "") {
+    teardown();
+    usage(`${opts.ref} is the working copy's own tree, so there is nothing to compare — try a further ancestor such as \`@---\`.`);
   }
 
   // Dependencies are identical for both sides by construction; installing them
