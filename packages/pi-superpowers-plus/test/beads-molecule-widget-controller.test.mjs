@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { displayWidth } from "../extensions/beads-molecule-widget.mjs";
+import { displayWidth, moleculeWidgetLines, parseMoleculeCurrent } from "../extensions/beads-molecule-widget.mjs";
 import { createMoleculeWidgetController, resolveBdTimeout } from "../extensions/beads-molecule-widget-controller.mjs";
 import { PANE_ROWS } from "../pane/pane-layout.mjs";
 
@@ -209,10 +209,12 @@ function makeClock(start = 1_000_000) {
 
   resolvers[0].resolve({ code: 0, stdout: RAW_A, stderr: "" }); // stale resolve after teardown
   await tick();
+  assert.equal(surface.published.length, 0, "the stale in-flight frame is never published after unbind");
+  assert.equal(surface.cleared, 1, "the discarded refresh's render clears rather than painting");
 
   controller.bindSession({ cwd: "/repo" }); // refresh #3 stays pending
   controller.render();
-  assert.equal(surface.published.length, 0, "the stale in-flight frame is never published after unbind");
+  assert.equal(surface.cleared, 2, "a post-unbind render clears rather than painting");
   assert.equal(surface.lastLines(), null, "stale in-flight frame is discarded after unbind");
 }
 
@@ -1476,11 +1478,18 @@ const immediateTimers = {
 
 // ---------- surface: the pane's geometry, not the TUI's, sets the render width ----------
 {
+  // A long topic so the header itself overflows either candidate width: truncated to `width`
+  // it measures exactly that many columns. Without an overflowing row this case cannot tell
+  // `width` from `width - 1` (RAW_A's widest line is 55, so 59 and 60 columns render the same).
+  const wideA = RAW_A.replace("superpowers-workflow", "superpowers-workflow-with-a-deliberately-long-molecule-name");
+  const atSixty = moleculeWidgetLines(parseMoleculeCurrent(wideA), 60, null, { maxLines: PANE_ROWS });
+  assert.equal(Math.max(...atSixty.map(displayWidth)), 60, "the fixture really overflows 59 columns");
+
   const surface = makeSurface({ width: 60 });
   const controller = createMoleculeWidgetController({
     surface,
     theme: null,
-    exec: async () => ({ code: 0, stdout: RAW_A, stderr: "" }),
+    exec: async () => ({ code: 0, stdout: wideA, stderr: "" }),
     subscribeChanges: () => () => {},
   });
   controller.bindSession({ cwd: "/repo", workspaceKey: "k" });
@@ -1490,9 +1499,10 @@ const immediateTimers = {
     lines?.some((l) => l.includes("Play back understanding")),
     `published frame: ${lines}`,
   );
-  assert.ok(
-    lines.every((l) => displayWidth(l) <= 59),
-    `every line fits the pane's width - 1: ${JSON.stringify(lines)}`,
+  assert.equal(
+    Math.max(...lines.map(displayWidth)),
+    59,
+    `the widest published line is width - 1, not width: ${JSON.stringify(lines)}`,
   );
   assert.ok(lines.length <= PANE_ROWS, `published lines are capped at PANE_ROWS: ${lines.length}`);
 }
@@ -1604,6 +1614,26 @@ const immediateTimers = {
     lines.some((l) => l.includes("Implement the thing")),
     "the current step survives the cap",
   );
+}
+
+// ---------- surface: with no surface injected the controller draws nothing and never throws ----------
+{
+  // The adapter builds the controller before a pane exists; a null surface is the "nowhere to
+  // paint" case, and the guard around it must be a no-op rather than a TypeError.
+  const warns = [];
+  const controller = createMoleculeWidgetController({
+    theme: null,
+    exec: async () => ({ code: 0, stdout: RAW_A, stderr: "" }),
+    subscribeChanges: () => () => {},
+    warn: (...a) => warns.push(a),
+  });
+  controller.bindSession({ cwd: "/repo" });
+  await tick();
+  assert.doesNotThrow(() => controller.render(), "a missing surface is never a crash");
+  assert.doesNotThrow(() => controller.render(), "and it stays a no-op when called again");
+  // Silent, not merely caught: the guard returns before anything is touched, so render's
+  // own try/catch never has to report a TypeError.
+  assert.equal(warns.length, 0, `a missing surface is a silent no-op: ${warns}`);
 }
 
 console.log("beads-molecule-widget-controller: all assertions passed");
