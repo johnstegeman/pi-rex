@@ -495,7 +495,6 @@ test("the scan covers every surface and every exclusion", () => {
   for (const file of [
     "docs/superpowers/specs/2026-11-06-pi-rex-retire-git-design.md",
     "packages/pi-subagents/CHANGELOG.md",
-    "packages/pi-subagents/README.md",
     "packages/pi-superpowers-plus/skills/systematic-debugging/defense-in-depth.md",
   ]) {
     assert.ok(excluded(file), `${file} is excluded by path`);
@@ -505,6 +504,18 @@ test("the scan covers every surface and every exclusion", () => {
       `${file} names a git invocation and is excluded by path, not by luck`,
     );
   }
+
+  // The subagents README is excluded as a published package's readme, and it no longer needs the
+  // exclusion: its isolation docs name `jj workspace add` and `jj rebase`, so the scan would pass
+  // on it either way. Asserted clean rather than left to the exclusion, so a git invocation cannot
+  // creep back in behind a path the walk never visits.
+  assert.ok(excluded("packages/pi-subagents/README.md"), "the subagents README is excluded by path");
+  assert.ok(!all.includes("packages/pi-subagents/README.md"), "the subagents README must not be scanned");
+  assert.deepEqual(
+    scanText("packages/pi-subagents/README.md", readFileSync(join(root, "packages/pi-subagents/README.md"), "utf8")),
+    [],
+    "the subagents README names no git invocation",
+  );
 
   // `.config/wt.toml` keeps its filename but not its worktrunk commands (§6), and
   // `.worktreeinclude` is what `djo copy-ignored` reads: both are scanned, and both are clean — the

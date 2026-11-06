@@ -56,12 +56,12 @@ Read the file that covers a surface before changing its behavior; update it in t
 - `npm run bench` runs the benchmarks in `test/perf/*.bench.ts` (absolute timings, ~1 min). Opt-in: it is not part of the check suite, and `npm run test` never picks bench files up. `npm run bench:ab -- <ref>` benchmarks the working tree against another commit and prints the delta — use it for a PR's `## Performance` section. The `*.perf.test.ts` guards beside them assert operation counts, not time, and DO run in the normal suite.
 - For ad-hoc scripts, write them to a temp file (e.g. `/tmp`), run, edit if needed, remove when done. Don't embed multi-line scripts in `bash` commands.
 
-## Git
+## Version control (jj)
 
 - **Never commit.** The user commits manually. At most, suggest a concise commit message as text.
-- **Never push**, tag, or create branches unless the user explicitly asks.
-- Never run history- or worktree-destroying commands: `git reset --hard`, `git checkout .`, `git clean -fd`, `git stash`, `git add -A`, `git add .`, `git commit --no-verify`, or any force push.
-- Leave the working tree as the user left it — don't stage, stash, or revert files you didn't change.
+- **Never push**, tag, or create or move bookmarks unless the user explicitly asks.
+- Never run change-destroying commands: `jj abandon`, `jj restore`, or any force push.
+- Leave the working copy as the user left it — don't describe over, restore, or revert files you didn't change.
 
 ## Issues and PRs
 
@@ -102,9 +102,9 @@ Testing section: paste real results (`npm run lint`, `npm run typecheck`, `npm r
 
 ### Reviewing PRs
 
-- Do not run `gh pr checkout`, `git switch`, or otherwise move the worktree to the PR branch unless the user explicitly asks.
-- Use `gh pr view`, `gh pr diff`, `gh api`, and local `git show`/`git diff` against fetched refs to inspect PR metadata, commits, and patches without changing branches.
-- If you need PR file contents, fetch/read them into temporary files or use `git show <ref>:<path>` without switching branches.
+- Do not run `gh pr checkout` or move `@` onto the PR's revision to inspect it, unless the user explicitly asks.
+- Use `gh pr view`, `gh pr diff`, `gh api`, and `jj diff --from <base> --to <rev>` against fetched revisions to inspect PR metadata, commits, and patches without moving `@`.
+- If you need PR file contents, fetch/read them into temporary files or use `jj file show <rev>:<path>` without moving `@`.
 
 ### Posting issue and PR comments
 

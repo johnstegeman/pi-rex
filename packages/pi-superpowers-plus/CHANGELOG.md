@@ -46,6 +46,20 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `test/no-git.test.mjs` fails on any git invocation reintroduced into the skills, the agent
   templates, the extensions or the SDD scripts, allowlisting those two lines by exact text.
 
+- **Worktrunk is retired; `djo` replaces it, and the no-git guard now covers the whole repo.** The two
+  human-only git lines the entry above kept are gone: `.config/wt.toml` keeps its filename (dojjo reads
+  it) and now carries `[hooks.post-start] copy = "djo copy-ignored --from main"` with no `[post-remove]`,
+  because dojjo forgets the workspace itself. The workspace skills name `djo switch`, `djo remove` and
+  `djo copy-ignored --from main` where they used to name `wt`, `.worktreeinclude` is named as the file
+  that decides what a copy brings in, and `jws` is described as the human's shim — not something an
+  agent runs. `scripts/ci/no-git.test.mjs` scans every package's `src`, `test`, `extensions`, `pane`,
+  `skills`, `agent-templates` and `scripts`, plus the root `package.json`, `mise.toml`, `.gitignore`,
+  `.worktreeinclude` and `.config`, for a `git` or `wt` invocation; nothing is allowlisted by file. The
+  occurrences that still name a real `git` binary are allowlisted one by one, each with the reason: a
+  fixture that needs git's object plumbing to manufacture a divergent state, and three `git` shims whose
+  whole point is to prove nothing shells out. Docs, READMEs and changelogs stay out of the scan, each
+  with its reason recorded — they describe the past rather than instruct an agent.
+
 - **Review prompts bound how much diff they read at once.** The prompts said "read the diff file
   once … the full diff with surrounding context", and reads of `.superpowers/sdd/**` reached
   710 KB in a single result (~177k tokens), with 87 results over 60k chars carrying 45% of that
