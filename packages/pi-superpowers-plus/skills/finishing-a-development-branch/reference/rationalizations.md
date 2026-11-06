@@ -8,6 +8,7 @@
 | "'Yeah, get rid of it' counts as confirmation" | Only the typed word `discard` authorizes deletion. |
 | "The PR is up, so the workspace is clutter now" | PR feedback gets fixed in that workspace, and rex-config created the directory, so rex-config deletes it. What this skill makes clean is the store — no bookmark of ours, no change of ours left behind — and then it hands the directory off. |
 | "This other workspace looks stale — I'll forget it too" | Report it and remove nothing: this skill deletes no workspace, and the directory belongs to whoever created it. |
+| "The store looks cluttered, so sweep everything not on main" | Leftovers are history; a sweep is neither proof nor this branch's business — and the operand also matches an unmerged PR's changes. |
 | "The diff printed nothing, so the leftover holds no work" | Empty output is not the test — the exit status is. A diff that failed prints nothing too, so only `verdict: safe-to-delete` with exit 0 passes, and non-zero never does. |
 | "The merged-result failure is probably flaky" | A failing collapsed result stops everything: nothing has been pushed, one `jj undo` takes the collapse back, and the branch's changes and its bookmark stay where they are. |
 | "The base bookmark is obviously main" | Confirm the branch point or ask. Moving the wrong base bookmark forward is expensive to undo. |
