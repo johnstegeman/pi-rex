@@ -20,9 +20,9 @@ import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { displayWidth } from "../extensions/beads-molecule-widget.mjs";
-import widget from "../extensions/beads-molecule-widget.ts";
+import widget, { createTaskChain } from "../extensions/beads-molecule-widget.ts";
 import { PANE_BOUNDS, PANE_ROWS } from "../pane/pane-layout.mjs";
-import { readFrame, stateDir, windowSlug, writeGeometry } from "../pane/pane-protocol.mjs";
+import { readFrame, readGeometry, stateDir, windowSlug, writeGeometry } from "../pane/pane-protocol.mjs";
 
 const LABEL = "superpowers-widget";
 
@@ -364,13 +364,80 @@ for (const [caseName, whoami] of [
 
   const secondLayer = h.state.created.layerId;
   assert.notEqual(secondLayer, firstLayer, "the re-created pane is a new layer");
-  h.report(60, rowsAt(PANE_BOUNDS[3]));
+  // The fresh pane's first report is byte-identical to the last one the bridge recorded, so the
+  // owner's own dedupe drops it and `onGeometry` never fires: the solve has to come from the file
+  // the layer's geometry is actually written to, not from the event.
+  writeGeometry(h.dir, readGeometry(h.dir));
   await waitFor(() => h.methods("session.resize_layer").length === 4, "the new layer to be solved too");
   assert.equal(
     JSON.parse(h.methods("session.resize_layer")[2].at(-1)).layer_id,
     secondLayer,
     "the second pass resizes the pane that exists now",
   );
+  assert.deepEqual(h.warnings, []);
+  await h.shutdown();
+  h.cleanup();
+}
+
+// ---------- a report that landed before ownership is still solved ----------
+// The renderer is spawned by the create, so nothing orders its first geometry report against the
+// verification read that tells this process the layer is its own: the report is on disk before
+// there is an owner to hear it, and no event will ever fire for it. The solve is kicked from the
+// file on the first publish, which is what the plan's "two resize_layer calls" requires.
+{
+  const h = makeHarness({
+    window: "window:adapter-preplaced",
+    whoami: { session_id: "session:s", window_id: "window:adapter-preplaced" },
+  });
+  warnSink = h.warnings;
+  widget(h.pi);
+  await h.start({ cwd: "/repo", ui: h.ui() });
+  // Written while no pane, and no watch, exists yet.
+  h.report(60, rowsAt(PANE_BOUNDS[3]));
+
+  h.subs["beads:changed"][0]();
+  await waitFor(() => h.methods("session.new_layer").length === 1, "the first pane");
+  await waitFor(() => h.methods("session.resize_layer").length === 2, "the pre-existing report to be solved");
+  assert.equal(JSON.parse(h.methods("session.resize_layer")[0].at(-1)).bounds[3], 0.7, "the probe height");
+  assert.equal(JSON.parse(h.methods("session.resize_layer")[1].at(-1)).bounds[3], 0.2, "the solved height");
+  // And the frame was rendered to the width that report named, not to the fallback.
+  assert.equal(h.frame()?.cols, 60, "the frame is rendered to the reported width");
+  assert.ok(
+    h.frame().lines.every((line) => displayWidth(plain(line)) <= 59),
+    "the pane keeps its last column free",
+  );
+  assert.deepEqual(h.warnings, []);
+  await h.shutdown();
+  h.cleanup();
+}
+
+// ---------- a drag-resize costs one ownership check, not one per repaint ----------
+// Every SIGWINCH repaints the widget, and some of those repaints are the calibration's own resizes.
+// A `session.view` subprocess per repaint would make the widget cost the tab more than the status it
+// shows, so an `owner` verdict from the last few hundred milliseconds is reused. A stood-down
+// process's verdict is not `owner`, so it still asks every time (the case below).
+{
+  const h = makeHarness({
+    window: "window:adapter-drag",
+    whoami: { session_id: "session:s", window_id: "window:adapter-drag" },
+  });
+  warnSink = h.warnings;
+  widget(h.pi);
+  await h.start({ cwd: "/repo", ui: h.ui() });
+  h.subs["beads:changed"][0]();
+  await waitFor(() => h.methods("session.new_layer").length === 1, "the first pane");
+  h.report(60, rowsAt(PANE_BOUNDS[3]));
+  await waitFor(() => h.methods("session.resize_layer").length === 2, "the first calibration");
+
+  const views = h.methods("session.view").length;
+  // Four repaints, each awaited so the watcher cannot fold them into one event, all at the rows the
+  // pass settled on so no calibration starts.
+  for (const cols of [50, 48, 46, 43]) {
+    h.report(cols, PANE_ROWS);
+    await waitFor(() => h.frame()?.cols === cols, `a repaint at ${cols} columns`);
+  }
+  const asked = h.methods("session.view").length - views;
+  assert.ok(asked < 4, `a burst of 4 repaints asks Rex ${asked} times, not once per repaint`);
   assert.deepEqual(h.warnings, []);
   await h.shutdown();
   h.cleanup();
@@ -400,6 +467,15 @@ for (const [caseName, whoami] of [
   assert.deepEqual(h.frame(), before, "a stood-down process publishes no frame at all");
   assert.equal(h.methods("session.new_layer").length, 1, "and makes no second pane");
   assert.deepEqual(h.warnings, [], "standing down is silent");
+
+  // The grace window that saves a drag-resize its `rex` subprocess never applies here: only an
+  // `owner` verdict is reused, so a stood-down process asks Rex again before every frame it decides
+  // not to draw - the tab may be free, and it is the one that has to notice.
+  const views = h.methods("session.view").length;
+  await h.agentStart({ cwd: "/repo", ui: h.ui() });
+  await settles(() => h.calls("bd").length);
+  assert.ok(h.methods("session.view").length > views, "a stood-down process re-checks before every frame");
+  assert.deepEqual(h.frame(), before, "and still writes nothing");
 
   // The foreign pane exits with its program: the next frame takes the tab back. That frame comes
   // from the controller's own render, so it is `publish` re-asserting that does the adopting.
@@ -546,6 +622,32 @@ for (const [caseName, whoami] of [
   assert.equal(h.methods("session.new_layer").length, 1, "and never claims a second pane");
   await h.shutdown();
   h.cleanup();
+}
+
+// ---------- the surface queue absorbs a throwing task ----------
+// Nothing in the surface throws today, and the posture is that nothing may: a task that did throw
+// must neither wedge the frames behind it nor reject the promise `session_shutdown` drains.
+{
+  const queue = createTaskChain();
+  const ran = [];
+  const first = queue.enqueue(async () => {
+    ran.push("first");
+    throw new Error("a surface task blew up");
+  });
+  queue.enqueue(async () => {
+    ran.push("second");
+  });
+
+  await first; // resolves: the chain swallows the failure rather than passing it on
+  await queue.idle;
+  assert.deepEqual(ran, ["first", "second"], "a throwing task does not stop the ones queued behind it");
+
+  // And a queue that has already swallowed one still works.
+  queue.enqueue(async () => {
+    ran.push("third");
+  });
+  await queue.idle;
+  assert.deepEqual(ran, ["first", "second", "third"], "the queue is reusable after a failure");
 }
 
 assert.ok(!existsSync(GIT_MARKER), "the adapter must never spawn git (the PATH shim ran)");

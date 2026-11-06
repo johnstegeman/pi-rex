@@ -26,7 +26,7 @@ import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createPaneBridge } from "../pane/pane-bridge.mjs";
 import { PANE_FALLBACK_COLS } from "../pane/pane-layout.mjs";
-import { stateDir } from "../pane/pane-protocol.mjs";
+import { readGeometry, stateDir } from "../pane/pane-protocol.mjs";
 import { resolveRenderArgv } from "../pane/pane-runtime.mjs";
 import { workspaceKey } from "./beads-molecule-widget.mjs";
 import { createMoleculeWidgetController } from "./beads-molecule-widget-controller.mjs";
@@ -35,6 +35,12 @@ import { createMoleculeWidgetController } from "./beads-molecule-widget-controll
 // bun-compiled pi the command is `/usr/bin/env BUN_BE_BUN=1 <pi> <script>`, and a relative path is
 // not a module specifier that runtime will resolve.
 const RENDERER = fileURLToPath(new URL("../pane/widget-pane.mjs", import.meta.url));
+
+// How long an `owner` verdict stands before the next frame asks Rex again. A window drag re-renders
+// on every SIGWINCH, and a `session.view` subprocess per repaint would make the widget cost the tab
+// more than the status it shows; a quarter second is far shorter than a human's sense of a stale
+// widget and far longer than a drag.
+const OWNER_GRACE_MS = 250;
 
 type WidgetTheme = { fg?: (color: string, text: string) => string };
 type SessionContext = { ui?: { theme?: WidgetTheme }; cwd?: string };
@@ -51,6 +57,8 @@ type Surface = {
 };
 /** The pane bridge: the surface, plus the ownership, calibration and teardown facts around it. */
 type PaneBridge = Surface & {
+  /** The per-pid directory this owner's frames live in. */
+  readonly dir: string;
   assert(): Promise<Ownership>;
   mayOwn(): Promise<boolean>;
   calibrate(): Promise<number | null>;
@@ -63,6 +71,29 @@ type Controller = {
   setCwd(cwd: string, options?: { workspaceKey?: string }): void;
   render(): void;
 };
+
+/**
+ * One in-flight chain of surface tasks: each waits for the one before it, and nothing escapes.
+ *
+ * `publish` re-asserts ownership before it writes, so two renders interleaving there could both find
+ * no pane and both create one - the bridge has no single-flight guard of its own. And a task that
+ * throws must neither wedge the chain nor reject it: the next frame is still worth drawing, and
+ * nothing here may throw into the workflow this widget reports on.
+ */
+export function createTaskChain() {
+  let chain: Promise<void> = Promise.resolve();
+  return {
+    /** Queue `task` behind everything already queued, and answer when the queue is empty again. */
+    enqueue(task: () => Promise<void>): Promise<void> {
+      chain = chain.then(task, task).catch(() => {});
+      return chain;
+    },
+    /** Everything queued so far, as a promise that never rejects. */
+    get idle(): Promise<void> {
+      return chain;
+    },
+  };
+}
 
 /** The rows a geometry report names, or null: the values in that file arrive as text as well. */
 function rowsOf(geometry: unknown): number | null {
@@ -83,6 +114,8 @@ export default function (pi: ExtensionAPI) {
   let ownsPane = false;
   /** The layer that check named: a re-created pane is a new layer, and a new height to solve. */
   let ownedLayer: string | null = null;
+  /** When that check last ran: an `owner` verdict younger than OWNER_GRACE_MS is reused as it is. */
+  let ownerCheckedAt = 0;
   /** The session's controller: made when this process first has a tab, with that session's theme. */
   let controller: Controller | null = null;
   let bound = false;
@@ -90,12 +123,8 @@ export default function (pi: ExtensionAPI) {
   let calibratedLayer: string | null = null;
   let calibratedRows: number | null = null;
   let calibrating = false;
-  /**
-   * The surface's one in-flight chain. `publish` re-asserts ownership before it writes, and two
-   * renders interleaving there could both find no pane and both create one: the bridge has no
-   * single-flight guard of its own.
-   */
-  let chain: Promise<void> = Promise.resolve();
+  /** The surface's one in-flight chain: every frame waits for the one before it (see createTaskChain). */
+  const queue = createTaskChain();
 
   // The widget is event-driven: it queries `bd` only when superpowers or beads actually does
   // something, never on pi startup. `superpowers:phase` fires from set_phase when a superpowers
@@ -173,13 +202,6 @@ export default function (pi: ExtensionAPI) {
     return cachedKey;
   }
 
-  /** Serialize one surface task: the ownership check and the frame behind it are one step. */
-  function enqueue(task: () => Promise<void>): Promise<void> {
-    // A task that fails must not wedge the chain: the next frame is still worth drawing.
-    chain = chain.then(task, task);
-    return chain;
-  }
-
   /**
    * Re-derive ownership from the pane, right now.
    *
@@ -188,9 +210,17 @@ export default function (pi: ExtensionAPI) {
    * tab up when a labelled block that is not ours is in it. Every frame this process draws is
    * behind it.
    */
-  async function reassert(): Promise<boolean> {
+  async function reassert({ fresh = false }: { fresh?: boolean } = {}): Promise<boolean> {
     if (pane === null) return false;
+    // A verdict this young is reused, because a drag-resize repaints on every SIGWINCH and one
+    // `rex` subprocess per repaint is more than a status surface should cost. Only an `owner`
+    // verdict is ever reused: standing down is the decision that must never be second-guessed, so a
+    // process that owns nothing asks again for every frame, and writes nothing until Rex says so.
+    // The per-turn backstop passes `fresh` - it is the recovery check, and once a turn is cheap
+    // enough to pay for.
+    if (!fresh && ownsPane && Date.now() - ownerCheckedAt < OWNER_GRACE_MS) return true;
     const answer = await pane.assert();
+    ownerCheckedAt = Date.now();
     ownsPane = answer.role === "owner";
     ownedLayer = ownsPane ? (answer.layerId ?? null) : null;
     return ownsPane;
@@ -206,16 +236,22 @@ export default function (pi: ExtensionAPI) {
   const surface: Surface = {
     width: () => pane?.width() ?? PANE_FALLBACK_COLS,
     publish(lines) {
-      void enqueue(async () => {
-        if (!(await reassert())) return; // another process owns this tab: draw nothing at all
-        pane?.publish(lines);
+      void queue.enqueue(async () => {
+        const tab = pane;
+        if (tab === null || !(await reassert())) return; // another process owns this tab: draw nothing
+        tab.publish(lines);
+        // The height is solved from the geometry on disk, not only from the report event: the
+        // pane's first report can land while the create is still being verified - before this
+        // process knows the layer is its own - and a re-created pane's byte-identical first report
+        // is deduped away, so an event that arrives is not the same thing as an event that is seen.
+        if (ownedLayer !== calibratedLayer) calibratePane(rowsOf(readGeometry(tab.dir)));
       });
     },
     clear() {
       // A blank widget is no reason to make a pane: a process that owns none has nothing to
       // blank, and the tab stays free for whoever draws in it next.
       if (!ownsPane) return;
-      void enqueue(async () => {
+      void queue.enqueue(async () => {
         if (!(await reassert())) return;
         pane?.clear();
       });
@@ -356,8 +392,10 @@ export default function (pi: ExtensionAPI) {
     // A process that owns nothing is left to the publish path, which re-asserts before every
     // frame - and that path makes no pane until there is a frame to show.
     if (ownsPane) {
-      await enqueue(async () => {
-        await reassert();
+      await queue.enqueue(async () => {
+        // `fresh`: a pane this process owns is re-checked for real at the turn boundary, so one
+        // lost to a crash comes back here rather than waiting out the grace window.
+        await reassert({ fresh: true });
       });
     }
     controller?.setCwd(cwd, { workspaceKey: key });
@@ -366,7 +404,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_shutdown", async () => {
     // Drain whatever frame is in flight first: a publish that landed after the goodbye would
     // repaint a pane that is already on its way out.
-    await chain;
+    await queue.idle;
     // Say goodbye, so the pane leaves the tab with a clean exit rather than lingering until its
     // five-second owner-poll notices this process is gone.
     const closing = pane;
@@ -384,6 +422,7 @@ export default function (pi: ExtensionAPI) {
     calibratedLayer = null;
     calibratedRows = null;
     calibrating = false;
+    ownerCheckedAt = 0;
     warnedNoWindow = false;
   });
 }
