@@ -78,6 +78,9 @@ describe("workspace", () => {
   let created: string[];
 
   beforeEach(() => {
+    // A fresh repo per test: a test that forgot one must not inherit the previous
+    // test's already-deleted path.
+    repoDir = mkRepo();
     pi = realPi();
     created = [];
   });
@@ -97,8 +100,6 @@ describe("workspace", () => {
   }
 
   it("creates a workspace whose parent is the caller's @-", async () => {
-    repoDir = mkRepo();
-
     const ws = await newWorkspace("t1");
 
     // The caller's uncommitted edit is invisible: the copy is rooted at @-, not
@@ -121,13 +122,11 @@ describe("workspace", () => {
   it("returns undefined when a jj call is killed by its timeout", async () => {
     // `killed` with exit code 0 is the shape that reads as success if only
     // `code` is checked (see worktree.ts's wrapper).
-    repoDir = mkRepo();
 
     await expect(createWorkspace(timedOutPi(repoDir), repoDir, "timed-out")).resolves.toBeUndefined();
   });
 
   it("snapshots an edit the agent never committed", async () => {
-    repoDir = mkRepo();
     const ws = await newWorkspace("snap");
 
     // No jj command runs inside the workspace after this: the new file has never
@@ -148,7 +147,6 @@ describe("workspace", () => {
   });
 
   it("collects a committed child stack whole", async () => {
-    repoDir = mkRepo();
     const ws = await newWorkspace("stack");
 
     writeFileSync(join(ws.path, "one.txt"), "one\n");
@@ -168,7 +166,6 @@ describe("workspace", () => {
   });
 
   it("forgets and deletes an empty workspace", async () => {
-    repoDir = mkRepo();
     const ws = await newWorkspace("empty");
 
     const result = await cleanupWorkspace(pi, repoDir, ws, "did nothing");
@@ -180,7 +177,6 @@ describe("workspace", () => {
   });
 
   it("suffixes a taken bookmark", async () => {
-    repoDir = mkRepo();
     jj(repoDir, "bookmark", "set", "pi-agent-taken", "-r", "@");
 
     const ws = await newWorkspace("taken");
@@ -194,7 +190,6 @@ describe("workspace", () => {
   });
 
   it("pruneWorkspaces never forgets a foreign live workspace", async () => {
-    repoDir = mkRepo();
     const humanRoot = mkdtempSync(join(tmpdir(), "pi-ws-human-"));
     created.push(humanRoot);
     const other = join(humanRoot, "human-feat");
@@ -207,13 +202,27 @@ describe("workspace", () => {
   });
 
   it("pruneWorkspaces forgets a tracked workspace whose directory is gone", async () => {
-    repoDir = mkRepo();
     const ws = await newWorkspace("orphan");
 
     rmSync(ws.path, { recursive: true, force: true });
     await pruneWorkspaces(pi, repoDir, [ws.name]);
 
     expect(jj(repoDir, "workspace", "list")).not.toContain(ws.name);
+  });
+
+  it("pruneWorkspaces forgets an orphaned agent workspace it never tracked", async () => {
+    // The name segment is deliberately not a plain id: `pi-agent-a.b-0123abcd`
+    // pins the widened `.+` in AGENT_WORKSPACE against a re-narrowing to
+    // `[A-Za-z0-9-]+`, which would leave this registration leaked forever.
+    const humanRoot = mkdtempSync(join(tmpdir(), "pi-ws-orphan-"));
+    created.push(humanRoot);
+    const other = join(humanRoot, "pi-agent-a.b-0123abcd");
+    jj(repoDir, "workspace", "add", other, "--name", "pi-agent-a.b-0123abcd");
+    rmSync(other, { recursive: true, force: true });
+
+    await pruneWorkspaces(pi, repoDir, []);
+
+    expect(jj(repoDir, "workspace", "list")).not.toContain("pi-agent-a.b-0123abcd");
   });
 
   it("toggles the project-wide isolation switch", () => {
@@ -290,5 +299,22 @@ describe("cleanupWorkspace — failure path", () => {
     expect(result.bookmark).toBeUndefined();
     expect(result.changeIds).toBeUndefined();
     expect(existsSync(join(ws.path, "keep.txt"))).toBe(true);
+  });
+
+  it("keeps the workspace when the snapshot cannot be read", async () => {
+    // `hasChanges: true` here means "state unreadable", not "no work": a status
+    // that timed out says nothing about what the agent left, and the old branch
+    // forgot the workspace — discarding exactly the unsnapshotted edits the
+    // snapshot existed to preserve — before reporting that nothing happened.
+    const ws = await workspaceWithWork("unreadable");
+    const unreadable = failingPi((args) => args.includes("-R") && args.includes("status"));
+
+    const result = await cleanupWorkspace(unreadable, repoDir, ws, "did work");
+
+    expect(result.hasChanges).toBe(true);
+    expect(result.bookmark).toBeUndefined();
+    expect(result.changeIds).toBeUndefined();
+    expect(existsSync(join(ws.path, "keep.txt"))).toBe(true);
+    expect(jj(repoDir, "workspace", "list")).toContain(ws.name);
   });
 });

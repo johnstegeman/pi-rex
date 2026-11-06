@@ -167,11 +167,18 @@ async function placeBookmark(
 
 /**
  * Clean up a workspace after agent completion.
- * - If no changes: forget the workspace and delete its directory.
+ * - If the diff proves it empty: forget the workspace and delete its directory.
  * - If changes exist: describe the tip, bookmark the root of the chain, then
  *   forget and delete.
- * - If that fails before the bookmark is placed: keep the directory and report
- *   `hasChanges: true` without a bookmark — the work is still only in that copy.
+ * - If that fails, or the workspace's state cannot be read at all: keep the
+ *   directory and report `hasChanges: true` without a bookmark — the work is
+ *   still only in that copy. Only a proven-empty workspace is ever removed.
+ *
+ * A bookmark-less `hasChanges: true` result retains the workspace, and its name
+ * must not be handed to `pruneWorkspaces` until that work is collected: prune
+ * forgets tracked names unconditionally. The reason teardown failed is not
+ * reported to the caller — the catch swallows it — so the caller only learns
+ * "look there", never why.
  *
  * Every command addresses the workspace explicitly with `jj -R <path>`: the
  * child process and its cwd are gone by the time this runs.
@@ -187,10 +194,12 @@ export async function cleanupWorkspace(
   }
 
   // Teardown must never delete an agent's work and then report "nothing to keep".
-  // So the outcome is tracked as it is earned: `hasWork` once the diff says there
-  // is something, `bookmark` only after jj holds a durable name for it. A failure
-  // before the bookmark leaves the directory alone — it is the only copy left.
-  let hasWork = false;
+  // So emptiness is only ever *proven*: `verifiedEmpty` is set by a diff that came
+  // back empty, never by anything earlier — a status or diff that threw leaves the
+  // state unread, which is not the same answer. `bookmark` is set only once jj
+  // holds a durable name for the work. Anything unproven keeps the directory: it is
+  // the only copy left.
+  let verifiedEmpty = false;
   let changeIds: string[] = [];
   let bookmark: string | undefined;
 
@@ -207,9 +216,11 @@ export async function cleanupWorkspace(
       ["-R", workspace.path, "diff", "-r", `${workspace.baseChange}..@`, "--summary"],
       10000,
     );
-    hasWork = diff !== "";
+    // Only this answer proves emptiness: everything before it can throw with the
+    // state still unread.
+    verifiedEmpty = diff === "";
 
-    if (hasWork) {
+    if (diff !== "") {
       const description = await jj(
         pi,
         cwd,
@@ -257,12 +268,14 @@ export async function cleanupWorkspace(
     }
 
     await forgetWorkspace(pi, cwd, workspace);
-    return hasWork ? { hasChanges: true, bookmark, changeIds, path: workspace.path } : { hasChanges: false };
+    return verifiedEmpty ? { hasChanges: false } : { hasChanges: true, bookmark, changeIds, path: workspace.path };
   } catch {
-    if (hasWork && !bookmark) {
-      // The work is not in the repo store under a name: keep the directory and say
-      // so. `jj workspace forget` would discard anything still unsnapshotted, and
-      // the directory is the only copy left.
+    if (!bookmark && !verifiedEmpty) {
+      // State unreadable, not "no work": a status or diff that failed tells us
+      // nothing about what the agent left, so the directory is the only copy and
+      // must not be forgotten (`jj workspace forget` discards unsnapshotted edits)
+      // or deleted. The caller is told to look, without a reason — the throw is
+      // swallowed here.
       return {
         hasChanges: true,
         changeIds: changeIds.length > 0 ? changeIds : undefined,
@@ -270,14 +283,14 @@ export async function cleanupWorkspace(
       };
     }
 
-    // No work seen (the snapshot itself failed), or the bookmark is already in the
-    // repo store: cleanup is safe, so it stays best effort.
+    // The work is already in the repo store under a bookmark, or the workspace was
+    // proven empty: cleanup is safe, so it stays best effort.
     try {
       await forgetWorkspace(pi, cwd, workspace);
     } catch {
       /* ignore */
     }
-    return hasWork ? { hasChanges: true, bookmark, changeIds, path: workspace.path } : { hasChanges: false };
+    return verifiedEmpty ? { hasChanges: false } : { hasChanges: true, bookmark, changeIds, path: workspace.path };
   }
 }
 
@@ -311,6 +324,11 @@ const AGENT_WORKSPACE = /^pi-agent-.+-[0-9a-f]{8}$/;
  * Never by name pattern alone: a live agent-named workspace may belong to a
  * concurrent pi session in the same repo, and forgetting it would discard that
  * agent's work.
+ *
+ * A workspace retained by a failed `cleanupWorkspace` (a bookmark-less
+ * `hasChanges: true` result) keeps its registration, and its name must not be
+ * passed in `createdNames` until that work is collected: tracked names are
+ * forgotten unconditionally, work or not.
  */
 export async function pruneWorkspaces(
   pi: ExtensionAPI,
