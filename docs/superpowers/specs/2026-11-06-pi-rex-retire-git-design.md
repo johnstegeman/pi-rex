@@ -121,7 +121,7 @@ All four ran in throwaway repos under `$HOME` on 2026-11-06 with jj 0.47.1.
 | `isolation: "worktree"` | `isolation: "workspace"` (`"worktree"` still parsed, undocumented) |
 | `IsolationMode = "worktree" \| "off"` | `= "workspace" \| "off"` |
 | `src/worktree.ts` | `src/workspace.ts` |
-| `WorktreeInfo` / `createWorktree` / `cleanupWorktree` / `pruneWorktrees` | `WorkspaceInfo` / `createWorkspace` / `cleanupWorkspace` / `forgetWorkspaces` |
+| `WorktreeInfo` / `createWorktree` / `cleanupWorktree` / `pruneWorktrees` | `WorkspaceInfo` / `createWorkspace` / `cleanupWorkspace` / `pruneWorkspaces` |
 | `WorktreeCleanupResult` | `WorkspaceCleanupResult` |
 | `worktreeIsolation` (settings) | `workspaceIsolation`; the old key is still read |
 | `record.worktree`, `record.worktreeResult` | `record.workspace`, `record.workspaceResult` |
@@ -168,8 +168,11 @@ cwd are gone, so every command addresses the workspace explicitly with `jj -R <p
    whole stack in order.
 4. `jj workspace forget <name>` (removes the git worktree registration too), then delete the
    directory.
-5. Any failure inside cleanup falls through to a best-effort forget + delete, exactly as today's
-   `catch` does.
+5. Any failure inside cleanup **after the work is durable** — the bookmark is placed, or an empty
+   diff proved there is nothing to keep — falls through to a best-effort forget + delete. A failure
+   *before* that point is not the same answer: the state was unread, so the workspace is kept with
+   its directory and reported as `hasChanges: true` without a bookmark, because the directory is
+   then the only copy of the work (the anti-goal in §Anti-goals, and what the builder landed).
 
 The completion message that told a caller to `git merge <branch>` now says: work is on bookmark
 `pi-agent-<id>`, a stack of `<n>` change(s) `<first>`..`<tip>`; bring it in with `jj rebase -r
@@ -177,21 +180,37 @@ pi-agent-<id> -d @` — the bookmark sits on the stack's root, so the rebase car
 
 ### 3.4 Session end
 
-`dispose()`/session teardown calls `forgetWorkspaces` for every repo that received one. It forgets
-**only registrations this manager created**, plus any whose directory is already gone — real
-`prune` semantics, never "names that look like an agent's". A name-pattern rule would also match a
-live workspace belonging to a concurrent pi session in the same wrapper, and forgetting that one
-leaves the other session unable to snapshot its own work (its `jj -R <path>` errors once the
-workspace is forgotten). Directory deletion is best effort (the OS temp dir is not the repo's
-business).
+`dispose()`/session teardown calls `pruneWorkspaces` for every repo that received one. It forgets:
+
+1. **Only registrations this manager created**, plus any agent-named one whose directory is already
+   gone — real `prune` semantics, never "names that look like an agent's". A name-pattern rule would
+   also match a live workspace belonging to a concurrent pi session in the same wrapper, and
+   forgetting that one leaves the other session unable to snapshot its own work (its `jj -R <path>`
+   errors once the workspace is forgotten).
+2. **Only registrations whose record has settled.** A record still `running` or `queued` at dispose
+   time is aborted a few lines later, so its teardown has not run: the workspace directory is the
+   only copy of everything that agent wrote, and `pruneWorkspaces` forgets *and deletes* whatever it
+   is handed. Quitting pi mid-run must not destroy live work, so those names are withheld from the
+   prune entirely.
+
+And it **snapshots before it forgets**: a best-effort `jj -R <path> status` ahead of each
+`jj workspace forget`, ignored on failure, because `forget` discards anything jj never snapshotted
+(§2, probe 3) — the same hazard `cleanupWorkspace` guards, on a path that cannot know whether jj
+ever saw the workspace's last write. Directory deletion is best effort (the OS temp dir is not the
+repo's business).
 
 ### 3.5 Failure modes, stated
 
 - Not a jj workspace → strict call fails with the message above; non-strict runs unisolated.
 - No ignored files in the copy → a gated agent fails on `node_modules`; that is the accepted
   behaviour (`pi-rex-gfu`).
-- Crash mid-run → a stale workspace registration remains, with a directory under the temp dir.
-  Session end forgets it; a stale registration does not block anything.
+- Crash mid-run → a stale workspace registration remains, with a directory under the temp dir, and
+  **it is left in place deliberately**. Nothing automatic may touch an agent-named workspace whose
+  directory still exists: another pi session's live agent workspace sits under `tmpdir()` too, and
+  the two are indistinguishable from outside, so a sweep would delete live work to tidy up after a
+  crash. A human drops it: `jj workspace forget <name>` in that repo, then delete the directory. A
+  stale registration does not block anything in the meantime. (`packages/pi-subagents/README.md`
+  says the same thing to users.)
 
 ## 4. The env block and the beads root
 
@@ -230,13 +249,15 @@ command mapping and already tells jj from git. What changes is the scope and the
 **Surfaces** (each must yield files, each asserted):
 
 - `packages/*/src`, `packages/*/test`, `packages/*/extensions`, `packages/*/pane`,
-  `packages/*/skills`, `packages/*/agent-templates`, `packages/*/scripts`
+  `packages/*/skills`, `packages/*/agent-templates`, `packages/*/scripts`, `packages/*/AGENTS.md`
+  (agent-facing prose, held to the same standard as a skill)
 - `scripts/` at the repo root, `package.json`, `.config/` (which survives — §6), `mise.toml`,
   `.gitignore`
 
 **Excluded, by path, with a test row naming the exclusion:**
 
-- `docs/` — specs and design records are history.
+- `docs/` **at the repo root only** — specs and design records are history; a future
+  `packages/*/src/docs/` must not inherit the exclusion and hide an invocation.
 - `**/CHANGELOG.md` — entries already written describe the past; a new entry may say "removed git"
   without being a finding, because it names no subcommand.
 - `packages/pi-superpowers-plus/skills/systematic-debugging/**` — quote `git init` inside bug
@@ -292,7 +313,11 @@ in the same pass, so the guard does not need to grow exemptions for them. Fixtur
   `djo remove <name> -y` forgets + deletes + drops the bookmark, `djo copy-ignored --from main`
   copies the payload. The human's shim is **`jws`** now, not `gws` — and it is not on an agent's
   `PATH`, exactly as `gws` was not, so the skills teach `djo` directly and say an agent uses raw
-  `jj workspace add` when `djo` is absent.
+  `jj workspace add` when `djo` is absent. What `using-jj-workspaces` actually teaches, as landed:
+  raw `jj workspace add <path> --name <name> -r <rev>` **without `--colocate`** (jj decides, §2
+  probe 1), plus the measured caveat that `djo switch`'s exit status is not a reliable "did it
+  switch" signal — the skill says to confirm with `djo list` / `jj workspace list` instead of
+  trusting the code.
 - **`reference/quick-reference.md`**: the "`wt` bridge — for humans only" section goes; the
   re-attach line was only there to give worktrunk a branch view, and there is no worktrunk.
   `.worktreeinclude` stays as the file name if rex-config keeps it — that is rex-config's call and
@@ -369,8 +394,10 @@ spelling and stores/compares the new one:
   child that commits or stacks changes still comes back whole. (Builder check; rejected as `@`-only
   because that reports "nothing to keep" for a committed child, and rejected as tip-bookmark because
   `jj rebase -r <tip>` drops the earlier changes.)
-- **`forgetWorkspaces` forgets only what it created**, plus registrations whose directory is gone —
-  never by name pattern, which would reach into a concurrent session's live workspace.
+- **`pruneWorkspaces` forgets only what it created**, and only once that agent's record has settled,
+  plus registrations whose directory is gone — never by name pattern, which would reach into a
+  concurrent session's live workspace, and never a live agent's workspace, whose teardown has not
+  run yet. It snapshots before each forget.
 - **The three `git`-shim tests are allowlisted, not deleted** — they are the runtime proof that
   nothing in a dependency reintroduces git.
 - **The guard excludes itself by path**, since it contains the patterns it hunts.
@@ -383,7 +410,7 @@ spelling and stores/compares the new one:
 
 - Naming of the temp workspace (`pi-agent-<id>-<suffix>`) and the bookmark collision suffix, which
   follows today's `-<timestamp>` precedent.
-- Whether `forgetWorkspaces` also deletes directories at session end, or only forgets registrations
+- Whether `pruneWorkspaces` also deletes directories at session end, or only forgets registrations
   (the ownership rule itself is fixed by §3.4).
 - How much of §3's teardown becomes a helper with its own tests versus staying inline in
   `cleanupWorkspace`.

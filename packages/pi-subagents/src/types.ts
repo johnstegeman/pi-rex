@@ -6,7 +6,7 @@ import type { ThinkingLevel } from "@earendil-works/pi-ai";
 import type { AgentSession, AgentSessionEvent, ExtensionRunner } from "@earendil-works/pi-coding-agent";
 import type { IsolationMode } from "./isolation.js";
 import type { LifetimeUsage, SessionStatsLike } from "./usage.js";
-import type { WorkspaceInfo } from "./workspace.js";
+import type { WorkspaceCleanupResult, WorkspaceInfo } from "./workspace.js";
 
 export type { ThinkingLevel };
 
@@ -230,7 +230,7 @@ export interface AgentRecord {
    * A bookmark-less `hasChanges: true` is a "go look" signal, not an empty one:
    * the workspace was kept because the work could not be collected.
    */
-  workspaceResult?: { hasChanges: boolean; bookmark?: string; changeIds?: string[] };
+  workspaceResult?: Omit<WorkspaceCleanupResult, "path">;
   /** The tool_use_id from the original Agent tool call. */
   toolCallId?: string;
   /** Path to the streaming output transcript file. */

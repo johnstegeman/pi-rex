@@ -28,6 +28,9 @@ const PACKAGE_DIRS = ["src", "test", "extensions", "pane", "skills", "agent-temp
 
 const SURFACES = [
   { name: "packages/*/{src,test,extensions,pane,skills,agent-templates,scripts}", dir: "packages", globs: PACKAGE_DIRS },
+  // An AGENTS.md is agent-facing prose — the same standard as a skill, and the
+  // file an agent working in that package reads first.
+  { name: "packages/*/AGENTS.md", dir: "packages", fileNames: ["AGENTS.md"] },
   { name: "scripts", dir: "scripts" },
   {
     name: "package.json, mise.toml, .gitignore, .worktreeinclude",
@@ -45,7 +48,9 @@ const SURFACES = [
 const EXCLUSIONS = [
   {
     what: "docs/",
-    pattern: /(?:^|\/)docs\//,
+    // Root-level only: a package that grew `src/docs/` must not inherit the
+    // exclusion, or an invocation could hide in the one place the walk skips.
+    pattern: /^docs\//,
     why: "specs and design records are history (§5)",
     samples: ["docs/superpowers/specs/2026-11-06-pi-rex-retire-git-design.md"],
   },
@@ -107,7 +112,7 @@ const EXCLUSIONS = [
 // non-option value after it — before the subcommand. Nothing else is skipped: a line that merely
 // mentions git ("the git repository …") still has to name a subcommand to be a finding.
 const GIT_SUBCOMMANDS =
-  "add|commit|diff|rev-parse|rev-list|worktree|merge-base|push|pull|fetch|clone|remote|show|rebase|cherry-pick|branch|status|log|checkout|reset|stash|init|merge";
+  "add|commit|diff|rev-parse|rev-list|worktree|merge-base|push|pull|fetch|clone|remote|show|rebase|cherry-pick|branch|status|log|checkout|switch|restore|reset|stash|init|merge|rm|mv|tag|config|submodule|reflog|clean|blame|gc|apply|am|format-patch";
 const GIT_GLOBAL_OPTIONS = "(?:\\s+-{1,2}[\\w-]+(?:=\\S+)?(?:\\s+[^\\s-]\\S*)?)*";
 const GIT_INVOCATION = new RegExp(`\\bgit${GIT_GLOBAL_OPTIONS}\\s+(${GIT_SUBCOMMANDS})\\b`, "gi");
 
@@ -121,7 +126,7 @@ const JJ_GIT_SUBCOMMAND = new RegExp(`\\bjj${GIT_GLOBAL_OPTIONS}\\s+git\\b`, "gi
 // Worktrunk is gone (§6), and `wt remove` / `wt step` / `wt hook` are invocations the git regex
 // cannot see. `wt` as a filename is not an invocation: `.config/wt.toml` has no space after the
 // name, so it cannot match here.
-const WT_SUBCOMMANDS = "remove|step|hook|list|switch|prune";
+const WT_SUBCOMMANDS = "remove|step|hook|list|switch|prune|merge";
 const WT_INVOCATION = new RegExp(`\\bwt\\s+(${WT_SUBCOMMANDS})\\b`, "g");
 
 // A `"git"` literal in a code file: `spawn("git", …)` shells out, and so does the same literal
@@ -138,14 +143,18 @@ const NAMES_JJ = /\bjj\b/;
 // carries one is passing `wt` as an argument rather than building a command out of it.
 const WT_LITERAL = /["'`]wt["'`]/g;
 const NAMES_JJ_OR_DJO = /\b(?:jj|djo)\b/;
-const CODE_FILE = /\.(?:c|m)?(?:j|t)s$/;
+const CODE_FILE = /\.(?:(?:c|m)?(?:j|t)s|sh|bash|zsh|py|jsx|tsx)$/;
 
 // §2's command mapping, as the remedy each finding carries, plus §6's worktrunk row. Narrow rows
 // first: the first row whose pattern matches the offending line wins, so the fallback can stay
 // generic.
 const REMEDIES = [
   [
-    /(?:\bwt\s+(?:remove|step|hook|list|switch|prune)\b|["'`]wt["'`])/,
+    /\bwt\s+merge\b/,
+    "worktrunk is gone: bring the work in with `jj rebase -r <rev> -d main`, or move the base bookmark forward",
+  ],
+  [
+    /(?:\bwt\s+(?:remove|step|hook|list|switch|prune|merge)\b|["'`]wt["'`])/,
     "`djo remove <name> -y`, `djo copy-ignored --from main`, `djo switch <name>` — worktrunk is gone (design §6)",
   ],
   [/["'`]git["'`]/, "no shelling out to git: call `jj` instead — `jj workspace root`, `jj diff`, `jj log -r @-`"],
@@ -170,6 +179,17 @@ const REMEDIES = [
   [/clone/, "`jj git clone <url>`"],
   [/pull/, "`jj git fetch`, then `jj rebase -b @ -o main@origin` (`-b` rebases the branch; `-o` is `--onto`)"],
   [/checkout/, "`jj new <rev>` to start work on top of it, or `jj edit <rev>` to amend it"],
+  [/\bswitch\b/, "`jj new <rev>` to start work on top of it, or `jj edit <rev>` to amend it — there is no branch to switch to"],
+  [/\brestore\b/, "`jj restore --from <rev> [-- <paths>]`, or `jj abandon` to drop a change"],
+  [/(?:^|\s)rm\s/, "nothing to stage: delete the file and jj records it — `jj file untrack <path>` stops tracking one"],
+  [/(?:^|\s)mv\s/, "just move the file: jj follows the rename, there is no move command"],
+  [/(?:^|\s)tag\s/, "`jj bookmark create <name> -r <rev>` — jj's movable name for a revision, and it can move"],
+  [/(?:^|\s)config\s/, "`jj config set --repo <name> <value>` (or `--user`) for configuration"],
+  [/(?:^|\s)clean\s/, "nothing to clean: the working copy is already a change — `jj abandon` drops it, `jj restore --from <rev>` puts files back"],
+  [/(?:^|\s)blame\s/, "`jj log -p -r <rev> -- <path>` shows who changed which line"],
+  [/\breflog\b/, "`jj op log` is the reflog, and `jj undo` / `jj op restore <op>` undoes anything it lists"],
+  [/\bsubmodule\b/, "nothing: jj has no submodule concept — vendor the files or track the other repo separately"],
+  [/(?:^|\s)(?:apply|am|format-patch)\s/, "`jj log -p --git -r <rev>` prints a patch, and `jj git fetch` brings changes in — there is no patch-apply step"],
   [/reset/, "`jj restore --from <rev> [-- <paths>]`, or `jj abandon` to drop a change"],
   [/stash/, "nothing to stash: the working copy is already a change — `jj new` shelves it"],
   [/add/, 'nothing to stage: `jj commit -m "msg"` describes the whole working copy'],
@@ -238,6 +258,25 @@ function isDirectory(rel) {
 
 function surfaceFiles(surface) {
   if (surface.files) return surface.files.filter((rel) => !excluded(rel));
+  if (surface.fileNames) {
+    // One file per package directory, when that package has it: the set is
+    // optional by nature (no package has to ship an AGENTS.md), so this adds no
+    // vacuity — the surface count is still asserted, and at least one package
+    // does ship one.
+    return readdirSync(join(root, surface.dir), { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && !excluded(join(surface.dir, entry.name)))
+      .flatMap((entry) =>
+        surface.fileNames
+          .map((name) => join(surface.dir, entry.name, name))
+          .filter((rel) => {
+            try {
+              return statSync(join(root, rel)).isFile() && !excluded(rel);
+            } catch {
+              return false;
+            }
+          }),
+      );
+  }
   if (surface.globs) {
     return readdirSync(join(root, surface.dir), { withFileTypes: true })
       .filter((entry) => entry.isDirectory() && !excluded(join(surface.dir, entry.name)))
@@ -339,6 +378,8 @@ test("the matcher bites on a plausible reintroduction and not on jj's own subcom
     "Then `git push -u origin <branch>`.",
     "BASE=$(git rev-parse HEAD)",
     "git status --porcelain",
+    "git switch main",
+    "git restore .",
     'R=$(git -C "$dir" rev-parse --show-toplevel)',
     "git -c user.email=a@b commit -m y",
     "git --no-pager log --oneline",
@@ -347,6 +388,7 @@ test("the matcher bites on a plausible reintroduction and not on jj's own subcom
     "wt remove feat-x",
     "wt step copy-ignored --require-include",
     "wt hook post-start",
+    "wt merge feat-x",
   ]) {
     assert.ok(flags(prose, line), `the scan must flag a reintroduced git or wt call: ${line}`);
   }
@@ -386,6 +428,12 @@ test("the matcher bites on a plausible reintroduction and not on jj's own subcom
   ]) {
     assert.ok(!flags(prose, line), `a non-invocation must not be flagged: ${line}`);
   }
+  // A file that is neither JavaScript nor TypeScript is still a surface that can
+  // shell out: `subprocess.run(["git", …])` in a `.py` helper is the same
+  // finding, and the literal rule must not stop at the packages' own languages.
+  for (const file of ["scripts/ci/thing.sh", "scripts/x.bash", "scripts/y.zsh", "tools/x.py", "ui/app.jsx", "ui/app.tsx"]) {
+    assert.ok(flags(file, 'run(["git", "status"])'), `the literal rule must cover ${file}`);
+  }
   for (const line of ['jj("git", "init", "--colocate");', "assert.doesNotMatch(src, /\\bgit\\b/);"]) {
     assert.ok(!flags(code, line), `jj's own subcommand in code must not be flagged: ${line}`);
   }
@@ -408,6 +456,14 @@ test("the matcher bites on a plausible reintroduction and not on jj's own subcom
   assert.match(remedy("git fetch origin"), /jj git fetch/);
   assert.match(remedy("git clone https://example.com/x.git"), /jj git clone/);
   assert.match(remedy('execFileSync("wt", ["remove", name])'), /djo remove <name> -y/);
+  assert.match(remedy("git switch main"), /jj new <rev>/);
+  assert.match(remedy("git restore ."), /jj restore --from/);
+  assert.match(remedy("git rm a.txt"), /nothing to stage/);
+  assert.match(remedy("git tag -d v1"), /jj bookmark create/);
+  assert.match(remedy("git config user.name x"), /jj config set --repo/);
+  assert.match(remedy("git clean -fd"), /nothing to clean/);
+  assert.match(remedy("git blame a.txt"), /jj log -p -r/);
+  assert.match(remedy("wt merge feat-x"), /jj rebase -r <rev> -d main/);
 });
 
 test("the allowlist is exactly four required occurrences, each present once, each in its own file", () => {
@@ -435,6 +491,7 @@ test("the scan covers every surface and every exclusion", () => {
     surfaces.map((surface) => surface.name),
     [
       "packages/*/{src,test,extensions,pane,skills,agent-templates,scripts}",
+      "packages/*/AGENTS.md",
       "scripts",
       "package.json, mise.toml, .gitignore, .worktreeinclude",
       ".config",
@@ -462,6 +519,7 @@ test("the scan covers every surface and every exclusion", () => {
     "packages/pi-beads/test/pi-beads.test.mjs",
     "packages/pi-beads/skills/beads/SKILL.md",
     "packages/pi-subagents/src/workspace.ts",
+    "packages/pi-subagents/AGENTS.md",
     "packages/pi-subagents/test/agent-manager.test.ts",
     "packages/codemode-bootstrap/test/activator.test.mjs",
     "packages/pi-superpowers-plus/extensions/set-phase.mjs",

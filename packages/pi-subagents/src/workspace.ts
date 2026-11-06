@@ -131,7 +131,17 @@ export async function createWorkspace(
     await jj(pi, cwd, ["workspace", "add", path, "--name", name, "-r", "@-"], 30000);
     return { path, name, bookmark, baseChange, workPath: subdir ? join(path, subdir) : path };
   } catch {
-    // If workspace creation fails, return undefined (agent runs in normal cwd)
+    // A failed `add` can still have registered the workspace and created its
+    // directory — a timeout kills jj, not what it already wrote — and nothing
+    // else ever names this workspace, so the registration would outlive the
+    // session that could not use it. Best effort, then return undefined (the
+    // agent runs in its normal cwd).
+    try {
+      await jj(pi, cwd, ["workspace", "forget", name], 10000);
+    } catch {
+      /* ignore — nothing was registered, or the repo is already gone */
+    }
+    rmSync(path, { recursive: true, force: true });
     return undefined;
   }
 }
@@ -240,9 +250,7 @@ export async function cleanupWorkspace(
         );
       }
 
-      // jj logs newest first; the caller wants the stack oldest first, and the
-      // bookmark belongs on the root: `jj rebase -r <root>` carries every
-      // descendant, while the tip's diff alone would drop the earlier work.
+      // jj logs newest first; the caller wants the stack oldest first.
       changeIds = (
         await jj(
           pi,
@@ -265,7 +273,29 @@ export async function cleanupWorkspace(
         );
       }
 
-      bookmark = await placeBookmark(pi, cwd, workspace.path, workspace.bookmark, changeIds[0]);
+      // The bookmark names the chain's ROOT, which is what `roots()` answers:
+      // `jj rebase -r <root>` carries every descendant, while the tip's diff
+      // alone would drop the earlier work. Two roots mean two independent
+      // stacks over the base, which one bookmark cannot carry home — stop and
+      // keep the workspace rather than silently picking one and losing the rest.
+      const roots = (
+        await jj(
+          pi,
+          cwd,
+          ["-R", workspace.path, "log", "-r", `roots(${workspace.baseChange}..@)`, "--no-graph", "-T", 'change_id ++ "\n"'],
+          5000,
+        )
+      )
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean);
+      if (roots.length !== 1) {
+        throw new Error(
+          `${roots.length} independent stacks over ${workspace.baseChange} in ${workspace.path}; one bookmark cannot carry them`,
+        );
+      }
+
+      bookmark = await placeBookmark(pi, cwd, workspace.path, workspace.bookmark, roots[0]);
     }
 
     await forgetWorkspace(pi, cwd, workspace);
@@ -320,11 +350,19 @@ const AGENT_WORKSPACE = /^pi-agent-.+-[0-9a-f]{8}$/;
 
 /**
  * Forget workspaces this manager created, plus agent-named ones whose directory
- * is already gone (crash recovery).
+ * is already gone.
  *
- * Never by name pattern alone: a live agent-named workspace may belong to a
- * concurrent pi session in the same repo, and forgetting it would discard that
- * agent's work.
+ * Never by name pattern alone, and never while the directory still exists: a
+ * live agent-named workspace may belong to another pi session's running agent,
+ * and forgetting it would discard that agent's work (its `jj -R <path>` errors
+ * the moment the registration is gone, and its unsnapshotted edits go with it).
+ * A leftover from a crash mid-run — registration *and* directory both present —
+ * is therefore left in place deliberately, for a human to drop: `jj workspace
+ * forget <name>`, then delete the directory. Nothing automatic may touch it.
+ *
+ * Snapshot before every forget (§2 probe 3): `jj workspace forget` discards
+ * edits jj never snapshotted, and the caller of this function is a shutdown path
+ * that cannot know whether jj saw the workspace's last write.
  *
  * A workspace retained by a failed `cleanupWorkspace` (a bookmark-less
  * `hasChanges: true` result) keeps its registration, and its name must not be
@@ -350,6 +388,13 @@ export async function pruneWorkspaces(
     const ours = tracked.has(name);
     const orphaned = AGENT_WORKSPACE.test(name) && !existsSync(root);
     if (!ours && !orphaned) continue;
+    // Snapshot first: the same hazard `cleanupWorkspace` guards, on the one
+    // path that cannot know whether the agent ever ran a jj command here.
+    try {
+      await jj(pi, cwd, ["-R", root, "status"], 10000);
+    } catch {
+      /* ignore — a directory that is already gone has nothing to save */
+    }
     await forgetWorkspace(pi, cwd, { name, path: root });
   }
 }

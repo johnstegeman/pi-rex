@@ -978,6 +978,53 @@ describe("AgentManager — isolation: workspace", () => {
     expect(text).not.toContain("Changes are on bookmark");
   });
 
+  it("reports the bookmark of a failed run that edited files", async () => {
+    // A failed run is the one a caller cannot inspect afterwards, and its tree is
+    // gone either way: without the note the caller is told "error" and never
+    // learns the work is on a bookmark, so it is left behind (or worse, rebased
+    // over). The success path's two notes are therefore the error path's too.
+    const { createWorkspace, cleanupWorkspace } = await import("../src/workspace.js");
+    vi.mocked(createWorkspace).mockResolvedValueOnce(workspaceInfo() as never);
+    vi.mocked(cleanupWorkspace).mockReturnValueOnce(
+      { hasChanges: true, bookmark: "pi-agent-go", changeIds: ["abc"], path: "/ws/copy" } as never,
+    );
+    vi.mocked(runAgent).mockRejectedValueOnce(new Error("provider exploded"));
+
+    manager = new AgentManager();
+    const id = manager.spawn(mockPi, mockCtx, "X", "go", {
+      description: "go", isBackground: true, isolation: "workspace",
+    });
+    await manager.awaitStartup(id);
+    await vi.waitFor(() => expect(manager.getRecord(id)!.status).toBe("error"));
+
+    const record = manager.getRecord(id)!;
+    expect(record.error).toContain("provider exploded");
+    expect(record.workspaceResult).toMatchObject({ hasChanges: true, bookmark: "pi-agent-go" });
+    expect(record.result).toContain("Changes are on bookmark `pi-agent-go`");
+    expect(record.result).toContain("jj rebase -r pi-agent-go -d @");
+  });
+
+  it("tells the caller where the only copy is when a failed run's teardown could not collect it", async () => {
+    const { createWorkspace, cleanupWorkspace } = await import("../src/workspace.js");
+    vi.mocked(createWorkspace).mockResolvedValueOnce(workspaceInfo() as never);
+    vi.mocked(cleanupWorkspace).mockReturnValueOnce(
+      { hasChanges: true, changeIds: ["abc"], path: "/ws/copy" } as never,
+    );
+    vi.mocked(runAgent).mockRejectedValueOnce(new Error("provider exploded"));
+
+    manager = new AgentManager();
+    const id = manager.spawn(mockPi, mockCtx, "X", "go", {
+      description: "go", isBackground: true, isolation: "workspace",
+    });
+    await manager.awaitStartup(id);
+    await vi.waitFor(() => expect(manager.getRecord(id)!.status).toBe("error"));
+
+    const text = manager.getRecord(id)!.result!;
+    expect(text).toContain("still only in `/ws/copy`");
+    expect(text).toContain("jj workspace forget pi-agent-a-0123abcd");
+    expect(text).not.toContain("Changes are on bookmark");
+  });
+
   it("keeps the concurrency slot accounting straight while the workspace is being created", async () => {
     // The slot is claimed before the awaited copy, so drainQueue can't read a
     // stale runningBackground and start every queued agent at once — and it is
@@ -2271,6 +2318,39 @@ describe("AgentManager — dispose prunes workspaces", () => {
     manager.dispose(mockPi);
     const pruned = vi.mocked(pruneWorkspaces).mock.calls.find(c => c[1] === "/tmp")?.[2] ?? [];
     expect([...pruned].sort()).toEqual(["pi-agent-a-11111111", "pi-agent-b-22222222"]);
+  });
+
+  it("never hands a still-running agent's workspace to the prune", async () => {
+    // dispose aborts the run a few lines after it prunes, so at prune time the
+    // workspace is the only copy of everything that agent has written and its
+    // teardown has not run yet. `pruneWorkspaces` forgets AND deletes whatever
+    // it is handed — quitting pi mid-run would otherwise destroy live work.
+    const { createWorkspace, pruneWorkspaces } = await import("../src/workspace.js");
+    vi.mocked(createWorkspace)
+      .mockResolvedValueOnce(workspaceInfo({ name: "pi-agent-settled-11111111" }) as never)
+      .mockResolvedValueOnce(workspaceInfo({ name: "pi-agent-live-22222222" }) as never);
+    vi.mocked(pruneWorkspaces).mockClear().mockResolvedValue(undefined);
+    resolvedRun();
+
+    const manager = new AgentManager();
+    const settledId = manager.spawn(mockPi, mockCtx, "X", "settled", {
+      description: "settled", isBackground: true, isolation: "workspace",
+    });
+    await manager.awaitStartup(settledId);
+    await vi.waitFor(() => expect(manager.getRecord(settledId)!.status).toBe("completed"));
+
+    // The second run never settles: it is still going when the session ends.
+    vi.mocked(runAgent).mockImplementationOnce(() => new Promise(() => {}));
+    const liveId = manager.spawn(mockPi, mockCtx, "X", "live", {
+      description: "live", isBackground: true, isolation: "workspace",
+    });
+    await manager.awaitStartup(liveId);
+    expect(manager.getRecord(liveId)!.status).toBe("running");
+
+    await manager.dispose(mockPi);
+
+    const pruned = vi.mocked(pruneWorkspaces).mock.calls.find(c => c[1] === "/tmp")?.[2] ?? [];
+    expect([...pruned]).toEqual(["pi-agent-settled-11111111"]);
   });
 
   it("does not prune a workspace whose teardown could not collect the work", async () => {

@@ -1196,26 +1196,10 @@ export class AgentManager {
           const wsResult = await cleanupWorkspace(pi, baseCwd, record.workspace, options.description);
           record.workspaceResult = wsResult;
           this.untrackFailedTeardown(baseCwd, record.workspace, wsResult);
-          // With a caller-supplied cwd the bookmark lives in THAT repo, not the
-          // parent session's — say so, or the orchestrator rebases in the wrong one.
-          const repoNote = customCwd !== undefined ? ` in \`${baseCwd}\`` : "";
           // Appended to the prose only. A structured child's caller parses
           // `structuredJson`, which stays untouched — but `result` is also
           // what a human reads, so the note still belongs on it.
-          if (wsResult.hasChanges && wsResult.bookmark) {
-            record.result = (record.result ?? "") +
-              `\n\n---\nChanges are on bookmark \`${wsResult.bookmark}\`${repoNote}. ` +
-              `Bring them in with: \`jj rebase -r ${wsResult.bookmark} -d @\`` +
-              `${customCwd !== undefined ? ` (run in \`${baseCwd}\`)` : ""}`;
-          } else if (wsResult.hasChanges) {
-            // A bookmark-less result is a "go look" signal, not an empty one:
-            // teardown failed before it could name the work, so the workspace
-            // is still registered and its directory is the only copy. The
-            // caller must be told to look rather than assume nothing happened.
-            record.result = (record.result ?? "") +
-              `\n\n---\nThe agent's work could not be collected: it is still only in \`${record.workspace.path}\`${repoNote}. ` +
-              `Look there before removing the workspace with \`jj workspace forget ${record.workspace.name}\`.`;
-          }
+          this.appendWorkspaceNote(record, wsResult, baseCwd, customCwd !== undefined);
         }
 
         this.abortOwnedChildren(id);
@@ -1259,12 +1243,16 @@ export class AgentManager {
           record.outputCleanup = undefined;
         }
 
-        // Best-effort workspace collection on error
+        // Best-effort workspace collection on error. The notes below are the same
+        // two the success path appends: a failed run that edited files still has
+        // its work on a bookmark (or still only in the workspace), and a caller
+        // that is never told leaves it behind or loses it.
         if (record.workspace) {
           try {
             const wsResult = await cleanupWorkspace(pi, baseCwd, record.workspace, options.description);
             record.workspaceResult = wsResult;
             this.untrackFailedTeardown(baseCwd, record.workspace, wsResult);
+            this.appendWorkspaceNote(record, wsResult, baseCwd, customCwd !== undefined);
           } catch { /* ignore cleanup errors */ }
         }
 
@@ -1360,6 +1348,46 @@ export class AgentManager {
   ): void {
     if (result.hasChanges && result.bookmark === undefined) {
       this.workspacesByRepo.get(repo)?.delete(workspace.name);
+    }
+  }
+
+  /**
+   * Append what teardown made of the workspace to the run's prose.
+   *
+   * The same two notes on every path that collects a workspace — success and
+   * error alike. A failed run is exactly the one a caller cannot inspect
+   * afterwards, so the bookmark (or "still only in <path>") has to reach the
+   * result rather than stop at `record.workspaceResult`, which nothing reads.
+   *
+   * `record.result` is prose for a reader; `structuredJson` is deliberately
+   * left alone, since a schema'd payload lives there.
+   *
+   * @param callerSuppliedCwd the spawn named its own cwd, so the bookmark lives
+   *   in THAT repo — the note has to say which one, or an orchestrator rebases
+   *   in the wrong repo.
+   */
+  private appendWorkspaceNote(
+    record: AgentRecord,
+    result: WorkspaceCleanupResult,
+    baseCwd: string,
+    callerSuppliedCwd: boolean,
+  ): void {
+    const workspace = record.workspace;
+    if (!workspace) return;
+    const repoNote = callerSuppliedCwd ? ` in \`${baseCwd}\`` : "";
+    if (result.hasChanges && result.bookmark) {
+      record.result = (record.result ?? "") +
+        `\n\n---\nChanges are on bookmark \`${result.bookmark}\`${repoNote}. ` +
+        `Bring them in with: \`jj rebase -r ${result.bookmark} -d @\`` +
+        `${callerSuppliedCwd ? ` (run in \`${baseCwd}\`)` : ""}`;
+    } else if (result.hasChanges) {
+      // A bookmark-less result is a "go look" signal, not an empty one: teardown
+      // failed before it could name the work, so the workspace is still
+      // registered and its directory is the only copy. The caller must be told
+      // to look rather than assume nothing happened.
+      record.result = (record.result ?? "") +
+        `\n\n---\nThe agent's work could not be collected: it is still only in \`${workspace.path}\`${repoNote}. ` +
+        `Look there before removing the workspace with \`jj workspace forget ${workspace.name}\`.`;
     }
   }
 
@@ -2012,15 +2040,27 @@ export class AgentManager {
     this.agents.clear();
     this.startups.clear();
     if (pi) {
-      // Prune leftover workspaces (crash recovery), each repo with ONLY the
-      // names this manager created. Never a pattern match: a live agent-named
+      // Prune leftover workspaces, each repo with ONLY the names this manager
+      // created for records that have already SETTLED. Two independent reasons
+      // the set is that narrow. Never a pattern match: a live agent-named
       // workspace may belong to a concurrent pi session, and forgetting it
-      // would discard that agent's work. Detached: dispose runs on the shutdown
-      // path, which cannot wait for jj. Started before the awaited shutdown
-      // below rather than after it, so the jj calls have that window to finish
-      // in instead of racing the process exit that follows.
+      // would discard that agent's work. Never a still-running record either:
+      // dispose aborts the run a few lines below and its teardown has not run
+      // yet, so the workspace is the only copy of everything the agent wrote —
+      // `pruneWorkspaces` forgets (and deletes) whatever it is handed.
+      // Detached: dispose runs on the shutdown path, which cannot wait for jj.
+      // Started before the awaited shutdown below rather than after it, so the
+      // jj calls have that window to finish in instead of racing the process
+      // exit that follows.
+      const live = new Set(
+        records
+          .filter((record) => record.status === "running" || record.status === "queued")
+          .map((record) => record.workspace?.name)
+          .filter((name): name is string => name !== undefined),
+      );
       const prune = (repo: string) => {
-        pruneWorkspaces(pi, repo, this.workspacesByRepo.get(repo) ?? []).catch(() => {});
+        const names = [...(this.workspacesByRepo.get(repo) ?? [])].filter((name) => !live.has(name));
+        pruneWorkspaces(pi, repo, names).catch(() => {});
       };
       // The parent session's repo, plus every repo a caller-supplied cwd
       // created a workspace in — a clean exit with in-flight agents would

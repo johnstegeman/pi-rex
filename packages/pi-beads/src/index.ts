@@ -278,7 +278,9 @@ export default function piBeadsLean(pi: any) {
   async function resolveWorkspaceKey(cwd: string): Promise<string> {
     let top = canonicalWorkspacePath(cwd);
     try {
-      const r = await pexec("jj", ["workspace", "root"], { cwd, timeout: 5000 });
+      // `--ignore-working-copy`: the key must not wait on (or trip over) whatever
+      // the user's working copy is doing — same reason `env.ts` passes it.
+      const r = await pexec("jj", ["workspace", "root", "--ignore-working-copy"], { cwd, timeout: 5000 });
       const out = (r.stdout ?? "").trim();
       if (out) top = canonicalWorkspacePath(out);
     } catch {

@@ -6,7 +6,7 @@
 // destroyed committed stack, a clobbered bookmark) are all jj behaviour, and a
 // stub would prove nothing about them.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -210,6 +210,21 @@ describe("workspace", () => {
     expect(jj(repoDir, "workspace", "list")).not.toContain(ws.name);
   });
 
+  it("pruneWorkspaces snapshots a workspace's unsnapshotted edit before forgetting it", async () => {
+    // The shutdown prune can run over a workspace no jj command ever ran in — a
+    // crash, or a quit mid-run — and `jj workspace forget` discards exactly those
+    // edits. Snapshotting first is what keeps the prune from being a delete.
+    const ws = await newWorkspace("prune-snapshot");
+    const change = jj(ws.path, "log", "-r", "@", "--no-graph", "-T", "change_id");
+    writeFileSync(join(ws.path, "never-seen.txt"), "written and never snapshotted\n");
+
+    await pruneWorkspaces(pi, repoDir, [ws.name]);
+
+    expect(jj(repoDir, "workspace", "list")).not.toContain(ws.name);
+    expect(existsSync(ws.path)).toBe(false);
+    expect(jj(repoDir, "diff", "-r", change, "--summary")).toContain("never-seen.txt");
+  });
+
   it("pruneWorkspaces forgets an orphaned agent workspace it never tracked", async () => {
     // The name segment is deliberately not a plain id: `pi-agent-a.b-0123abcd`
     // pins the widened `.+` in AGENT_WORKSPACE against a re-narrowing to
@@ -318,3 +333,82 @@ describe("cleanupWorkspace — failure path", () => {
     expect(jj(repoDir, "workspace", "list")).toContain(ws.name);
   });
 });
+
+// The two shapes the plan's hostile cases ask for: a teardown that cannot name
+// one stack, and a `workspace add` that failed after it registered something.
+describe("workspace — chain shapes and failed creation", () => {
+  let repoDir: string;
+  let created: string[];
+  let pi: ExtensionAPI;
+
+  beforeEach(() => {
+    repoDir = mkRepo();
+    pi = realPi();
+    created = [];
+  });
+
+  afterEach(() => {
+    for (const path of created) rmSync(path, { recursive: true, force: true });
+    rmSync(repoDir, { recursive: true, force: true });
+    for (const name of leftoverAgentWorkspaces("diamond")) {
+      rmSync(join(tmpdir(), name), { recursive: true, force: true });
+    }
+  });
+
+  async function workspaceFor(agentId: string) {
+    const ws = (await createWorkspace(pi, repoDir, agentId))!;
+    expect(ws).toBeDefined();
+    created.push(ws.path);
+    return ws;
+  }
+
+  it("keeps the workspace and names no bookmark when roots() finds two stacks", async () => {
+    // The agent left its own change at @, and a second child of the base sits
+    // beside it — a diamond, not a chain. One bookmark cannot carry both, and
+    // picking either silently would drop the other on a rebase, so teardown
+    // stops and leaves the only copy of all of it on disk.
+    const ws = await workspaceFor("diamond");
+    writeFileSync(join(ws.path, "agent.txt"), "agent work\n");
+    const agentChange = jj(ws.path, "log", "-r", "@", "--no-graph", "-T", "change_id");
+    jj(ws.path, "describe", "-m", "agent work");
+    jj(ws.path, "new", "-m", "sibling", "-r", ws.baseChange);
+    jj(ws.path, "new", "-m", "merge", agentChange, "@");
+
+    const result = await cleanupWorkspace(pi, repoDir, ws, "left a diamond");
+
+    expect(result.hasChanges).toBe(true);
+    expect(result.bookmark).toBeUndefined();
+    expect(result.changeIds?.length).toBe(3);
+    expect(existsSync(join(ws.path, "agent.txt"))).toBe(true);
+    expect(jj(repoDir, "workspace", "list")).toContain(ws.name);
+    // Nothing half-done: no bookmark was placed on either stack.
+    const bookmarks = jj(repoDir, "bookmark", "list", "glob:pi-agent-*", "-T", 'name ++ "\n"');
+    expect(bookmarks).toBe("");
+  });
+
+  it("forgets a workspace whose add reported failure after registering it", async () => {
+    // `jj workspace add` can die after it has written the registration and the
+    // directory — a timeout kills jj, not what it already did. Nothing else
+    // ever names that workspace, so creation has to clean it up itself.
+    const real = realPi();
+    const addThenFail = {
+      exec: vi.fn(async (command: string, args: string[], options?: { cwd?: string; timeout?: number }) => {
+        const result = await real.exec(command, args, options);
+        if (args.includes("workspace") && args.includes("add")) {
+          return { stdout: result.stdout, stderr: "timed out", code: 1, killed: false };
+        }
+        return result;
+      }),
+    } as unknown as ExtensionAPI;
+
+    await expect(createWorkspace(addThenFail, repoDir, "diamond-add-fails")).resolves.toBeUndefined();
+
+    expect(jj(repoDir, "workspace", "list")).not.toContain("pi-agent-diamond-add-fails");
+    expect(leftoverAgentWorkspaces("diamond-add-fails")).toEqual([]);
+  });
+});
+
+/** Agent-named directories still under the temp dir for one id — leaks from a failed create. */
+function leftoverAgentWorkspaces(agentId: string): string[] {
+  return readdirSync(tmpdir()).filter((name) => name.startsWith(`pi-agent-${agentId}-`));
+}
