@@ -80,6 +80,11 @@ function fakeRex(hooks = {}) {
     count: (method) => calls.filter((call) => call.includes(method)).length,
     /** The parsed JSON body of the nth (0-based) call to `method`. */
     body: (method, n = 0) => JSON.parse(calls.filter((call) => call.includes(method))[n].at(-1)),
+    /**
+     * From now on `method` answers with exactly these replies, the last one repeating - how a
+     * scenario says "the view now holds a foreign widget" without racing its own queue.
+     */
+    answers: (method, ...replies) => routes.set(method, replies),
   };
 }
 
@@ -240,6 +245,30 @@ try {
     assert.equal(fake.count("session.resize_layer"), 1, "no second resize on a height it never measured");
     assert.ok(elapsed < 1000, `calibrate returned in ${elapsed}ms instead of waiting for a report`);
     await paneBridge.close();
+  }
+
+  // ---------- a stand-down mid-calibration: no throw, and no resize of a layer we no longer own ----------
+  // calibrate() is parked in `nextGeometry` for as long as the pane takes to report, and the plan's
+  // own flow - a geometry report drives a re-render, whose assert() finds a foreign labelled block -
+  // stands this pane down inside that window. The resize that follows must not name a layer that is
+  // gone: reading `own` there would throw a TypeError into the workflow the widget reports on.
+  {
+    const dir = stateDir(ROOT, WINDOW, 109);
+    const { paneBridge, fake } = bridge(109);
+    await paneBridge.claim();
+    writeGeometry(dir, { seq: 1, cols: 44, rows: AFFINE(PANE_BOUNDS[3]) });
+
+    const calibrating = paneBridge.calibrate();
+    await waitFor(() => fake.count("session.resize_layer") === 1, "the probe resize");
+    // A foreign widget takes this window: our own layer is closed while calibrate is still parked.
+    fake.answers("session.view", ok(oneWindow([block(BLOCK), block("block:b2")])));
+    assert.deepEqual(await paneBridge.assert(), { role: "silent" });
+    assert.equal(fake.count("session.close_layer"), 1, "the stand-down closed our layer");
+
+    // The report the calibration was waiting for still lands, on a pane that is no longer ours.
+    writeGeometry(dir, { seq: 2, cols: 44, rows: AFFINE(0.7) });
+    await calibrating; // must resolve, not reject on a layer id that no longer exists
+    assert.equal(fake.count("session.resize_layer"), 1, "a pane we no longer own is not resized again");
   }
 
   // ---------- an unwritable state directory: one warning, then silence, and never a throw ----------

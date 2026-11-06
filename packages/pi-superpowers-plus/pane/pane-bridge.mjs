@@ -531,15 +531,21 @@ export function createPaneBridge(settings = {}) {
     safeWrite(() => writeFrame(statePath, frame));
   }
 
-  /** One `session.resize_layer`: this layer to a new height, keeping its x, y and width. */
-  async function resizeLayer(to) {
+  /**
+   * One `session.resize_layer`: the layer the caller captured to a new height, keeping its x, y
+   * and width.
+   *
+   * The layer id is an argument, not read from `own` here: a stand-down can happen while this
+   * request is in flight, and a request that names the id it meant to move is honest even then.
+   */
+  async function resizeLayer(layerId, to) {
     const reply = await call([
       "api",
       "call",
       "-s",
       sessionId,
       "session.resize_layer",
-      JSON.stringify({ session_id: sessionId, layer_id: own.layerId, bounds: [bounds[0], bounds[1], bounds[2], to] }),
+      JSON.stringify({ session_id: sessionId, layer_id: layerId, bounds: [bounds[0], bounds[1], bounds[2], to] }),
     ]);
     if (!reply.ok) return false;
     height = to;
@@ -566,6 +572,10 @@ export function createPaneBridge(settings = {}) {
    */
   async function calibrate() {
     if (own === null || closed) return;
+    // The layer this calibration is about, captured before the first await: the pane can stand
+    // down while we are parked for a report (a re-render whose assert() finds a foreign block),
+    // and no layer but this one may be resized on this pass.
+    const layerId = own.layerId;
     const first = readGeometry(statePath);
     const firstRows = countOf(first?.rows);
     // Nothing measured yet: the pane reports its size as it starts, so this is the next trigger's
@@ -575,8 +585,11 @@ export function createPaneBridge(settings = {}) {
     // The height the first measurement was taken at, taken before any resize moves it.
     const from = height;
     const probe = probeHeight();
-    if (!(await resizeLayer(probe))) return;
+    if (!(await resizeLayer(layerId, probe))) return;
     const second = await nextGeometry(reportKey(first));
+    // Either the pane was taken down while we waited, or the pane we are calibrating was replaced:
+    // both are an ordinary end to this pass, and neither is a reason to throw into a workflow.
+    if (closed || own?.layerId !== layerId) return;
     const secondRows = countOf(second?.rows);
     if (secondRows === undefined) return;
 
@@ -588,7 +601,7 @@ export function createPaneBridge(settings = {}) {
     // Two measurements with the same row count describe no line, so there is nothing to solve and
     // the height the probe landed on stands - the pane did not change size visibly either way.
     if (solved === null) return;
-    await resizeLayer(solved);
+    await resizeLayer(layerId, solved);
   }
 
   return {
