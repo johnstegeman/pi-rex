@@ -11,9 +11,17 @@ import { join } from "node:path";
 
 export const FRAME_VERSION = 1;
 
-/** `"window:abc"` -> `"window-abc"`: a directory name no `:` can upset. */
+/**
+ * `"window:abc"` -> `"window-abc"`: one state-directory name, and one harmless path segment.
+ *
+ * The id comes from `rex whoami --json`, so it is not this module's to trust: anything outside
+ * `[A-Za-z0-9._-]` becomes a `-`, so no separator can end the segment the id was meant to name.
+ * `.` and `..` are made only of allowed bytes and are still a traversal, so they become the word
+ * `window`: no id may name a directory above `$TMPDIR/pi-rex/widgets/`.
+ */
 export function windowSlug(windowId) {
-  return String(windowId).replaceAll(":", "-");
+  const slug = String(windowId).replace(/[^A-Za-z0-9._-]+/g, "-");
+  return slug === "" || slug === "." || slug === ".." ? "window" : slug;
 }
 
 /** One state directory per (window, pid), so a stale owner never feeds a live pane. */

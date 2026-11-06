@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative, sep } from "node:path";
 import {
   FRAME_VERSION,
   readFrame,
@@ -56,3 +56,31 @@ writeFileSync(join(bad, "frame.json"), "{oops");
 writeFileSync(join(bad, "geometry.json"), "not json at all");
 assert.equal(readFrame(bad), null);
 assert.equal(readGeometry(bad), null);
+
+// ---------- the window id is not trusted to be a path segment ----------
+// `window_id` comes from `rex whoami --json`, and the state directory is made from it. One
+// remedy, not two: everything outside [A-Za-z0-9._-] is folded into a `-`, and the two names
+// that are legal bytes but a traversal on their own become the word `window`.
+for (const [given, want] of [
+  ["window:abc", "window-abc"],
+  ["window:abc:def", "window-abc-def"],
+  ["../../etc", "..-..-etc"],
+  ["a/b", "a-b"],
+  ["a\\b", "a-b"],
+  ["..", "window"],
+  [".", "window"],
+  ["", "window"],
+  ["../../../tmp/x", "..-..-..-tmp-x"],
+]) {
+  assert.equal(windowSlug(given), want, `windowSlug(${JSON.stringify(given)})`);
+}
+
+// The property, not the spellings: whatever the id was, the directory stays inside the root.
+for (const hostile of ["..", ".", "../../x", "/etc/passwd", "..\\..\\x", ".."]) {
+  const resolved = stateDir(tmp, hostile, 41);
+  assert.ok(
+    resolved.startsWith(join(tmp, "pi-rex", "widgets")),
+    `a hostile window id cannot escape the widget root: ${JSON.stringify(hostile)} -> ${resolved}`,
+  );
+  assert.equal(relative(join(tmp, "pi-rex", "widgets"), resolved).split(sep).length, 2, "one slug, one pid");
+}

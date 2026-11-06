@@ -16,7 +16,15 @@
 export const PANE_BOUNDS = [0.63, 0.02, 0.36, 0.35];
 
 /** The widget is deliberately small: ten rows, header included. */
+/** The widget is deliberately small: ten rows, header included. */
 export const PANE_ROWS = 10;
+
+/**
+ * The width a frame is rendered to before the pane has reported its own - and the width the
+ * pane paints at when it cannot count its terminal. One number in both places, because the two
+ * sides have to agree about what a pane that has not measured itself yet looks like.
+ */
+export const PANE_FALLBACK_COLS = 40;
 
 const MIN_HEIGHT = 0.05;
 const MAX_HEIGHT = 0.95;
