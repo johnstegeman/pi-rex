@@ -17,7 +17,23 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, exis
 import { dirname, join, delimiter } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
+import { execFileSync } from "node:child_process";
 import { CONC_GUARD_SH, LOCK_GUARD_SH, concEnv } from "./helpers/fake-bd.mjs";
+
+// jj builds the real workspace fixtures; a missing jj is a failure, never a skip
+// (the suite must not pass by testing nothing), stated in words rather than as an
+// opaque ENOENT. The identity flags keep the fixtures off the machine's jj config.
+function resolveJj() {
+  try {
+    const found = execFileSync("bash", ["-c", "command -v jj"], { encoding: "utf8" }).trim();
+    if (found !== "") return found;
+  } catch {
+    // fall through to the explicit error
+  }
+  throw new Error("jj is required for this suite: the workspace label keys on `jj workspace root`");
+}
+const jjBin = resolveJj();
+const JJ_IDENTITY = ["--config", "user.name=Test", "--config", "user.email=test@example.com"];
 
 // ---------------------------------------------------------------------------
 // fixture topology: a temp tree with a single "repo" and an "umbrella" that
@@ -2718,6 +2734,33 @@ test("single-repo: beads_mol_pour stamps ws:<key> on the root only", async () =>
     1,
   );
   assert.equal(invocations().filter((inv) => inv[0] === "update").length, 16);
+});
+
+test("single-repo: the ws label keys on the jj workspace root, not a subdirectory or the repo dir", async () => {
+  // A real, NON-colocated jj layout under the owning repo dir: `wrapper` is the
+  // repo root, `jjWs` a linked workspace of it, `jjSub` a directory inside that
+  // workspace. No `.git` exists anywhere, so nothing but jj can name the
+  // workspace — and a subdirectory cwd must still key on the workspace root, or
+  // two sessions in different subdirs of one workspace look like two separate
+  // workspaces to the pour guard.
+  const wrapper = join(repoDir, "jj-repo");
+  const jjWs = join(wrapper, "feat-x");
+  const jjSub = join(jjWs, "pkg");
+  mkdirSync(wrapper, { recursive: true });
+  const jj = (...args) => execFileSync(jjBin, [...JJ_IDENTITY, ...args], { cwd: wrapper, stdio: "ignore" });
+  jj("git", "init", "--no-colocate");
+  writeFileSync(join(wrapper, "a.txt"), "a\n");
+  jj("commit", "-m", "base");
+  jj("workspace", "add", jjWs, "--name", "feat-x", "-r", "@-");
+  mkdirSync(jjSub, { recursive: true });
+
+  const s = await openSession("single-dashed", jjSub);
+  resetLog();
+  const r = await s.byName.get("beads_mol_pour").execute("c", { proto: "superpowers-workflow", vars: "topic=x" });
+  assert.ok(okResult(r), JSON.stringify(r));
+  findInvocation(["update", "proj-m1", "--add-label", `ws:${workspaceKey(realpathSync(jjWs))}`]);
+  assertNoInvocation(["update", "proj-m1", "--add-label", `ws:${workspaceKey(realpathSync(jjSub))}`]);
+  assertNoInvocation(["update", "proj-m1", "--add-label", `ws:${workspaceKey(realpathSync(wrapper))}`]);
 });
 
 test("single-repo: beads_mol_pour still succeeds when the ws label write fails", async () => {

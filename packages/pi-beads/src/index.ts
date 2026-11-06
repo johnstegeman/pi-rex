@@ -266,7 +266,7 @@ export default function piBeadsLean(pi: any) {
     return value;
   }
 
-  // ---- workspace label helpers (multi-worktree disambiguation) ----
+  // ---- workspace label helpers (multi-workspace disambiguation) ----
   function canonicalWorkspacePath(p: string): string {
     try {
       return realpathSync(p);
@@ -278,11 +278,11 @@ export default function piBeadsLean(pi: any) {
   async function resolveWorkspaceKey(cwd: string): Promise<string> {
     let top = canonicalWorkspacePath(cwd);
     try {
-      const r = await pexec("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { timeout: 5000 });
+      const r = await pexec("jj", ["workspace", "root"], { cwd, timeout: 5000 });
       const out = (r.stdout ?? "").trim();
       if (out) top = canonicalWorkspacePath(out);
     } catch {
-      // not a git repo: fall back to the session cwd
+      // not a jj workspace: fall back to the session cwd
     }
     return workspaceKey(top);
   }
