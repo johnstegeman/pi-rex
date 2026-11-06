@@ -47,7 +47,7 @@ const EXCLUSIONS = [
     what: "docs/",
     pattern: /(?:^|\/)docs\//,
     why: "specs and design records are history (§5)",
-    samples: ["docs/superpowers/specs/2026-11-06-pi-rex-retire-git-design.md", "packages/pi-subagents/docs/rpc.md"],
+    samples: ["docs/superpowers/specs/2026-11-06-pi-rex-retire-git-design.md"],
   },
   {
     what: "**/CHANGELOG.md",
@@ -83,6 +83,8 @@ const EXCLUSIONS = [
     what: ".beads/",
     pattern: /^\.beads\//,
     why: "issue-tracker state, not a workflow surface (§5)",
+    // A sample path only: `.beads/` is gitignored tracker state, so it is absent on a clean
+    // checkout. The predicate is what this asserts — no scanned file may sit under it.
     samples: [".beads/interactions.jsonl"],
   },
   {
@@ -105,7 +107,7 @@ const EXCLUSIONS = [
 // non-option value after it — before the subcommand. Nothing else is skipped: a line that merely
 // mentions git ("the git repository …") still has to name a subcommand to be a finding.
 const GIT_SUBCOMMANDS =
-  "add|commit|diff|rev-parse|rev-list|worktree|merge-base|push|pull|branch|status|log|checkout|reset|stash|init|merge";
+  "add|commit|diff|rev-parse|rev-list|worktree|merge-base|push|pull|fetch|clone|remote|show|rebase|cherry-pick|branch|status|log|checkout|reset|stash|init|merge";
 const GIT_GLOBAL_OPTIONS = "(?:\\s+-{1,2}[\\w-]+(?:=\\S+)?(?:\\s+[^\\s-]\\S*)?)*";
 const GIT_INVOCATION = new RegExp(`\\bgit${GIT_GLOBAL_OPTIONS}\\s+(${GIT_SUBCOMMANDS})\\b`, "gi");
 
@@ -130,6 +132,12 @@ const WT_INVOCATION = new RegExp(`\\bwt\\s+(${WT_SUBCOMMANDS})\\b`, "g");
 // file, so a `"git"` cannot hide behind a `jj` mentioned elsewhere in the same file.
 const GIT_LITERAL = /["'`]git["'`]/g;
 const NAMES_JJ = /\bjj\b/;
+// The same rule for worktrunk's own name: a shell-out spelled `spawn("wt", …)` is the same
+// shell-out one line later when the literal is parked in a variable. A line that also names
+// `jj` or `djo` is exempt, as with `"git"`: those are the sanctioned spellings, and a line that
+// carries one is passing `wt` as an argument rather than building a command out of it.
+const WT_LITERAL = /["'`]wt["'`]/g;
+const NAMES_JJ_OR_DJO = /\b(?:jj|djo)\b/;
 const CODE_FILE = /\.(?:c|m)?(?:j|t)s$/;
 
 // §2's command mapping, as the remedy each finding carries, plus §6's worktrunk row. Narrow rows
@@ -137,7 +145,7 @@ const CODE_FILE = /\.(?:c|m)?(?:j|t)s$/;
 // generic.
 const REMEDIES = [
   [
-    /\bwt\s+(?:remove|step|hook|list|switch|prune)\b/,
+    /(?:\bwt\s+(?:remove|step|hook|list|switch|prune)\b|["'`]wt["'`])/,
     "`djo remove <name> -y`, `djo copy-ignored --from main`, `djo switch <name>` — worktrunk is gone (design §6)",
   ],
   [/["'`]git["'`]/, "no shelling out to git: call `jj` instead — `jj workspace root`, `jj diff`, `jj log -r @-`"],
@@ -158,6 +166,8 @@ const REMEDIES = [
   [/merge-base/, "`jj log -r 'fork_point(main | @)' -n 1 --no-graph -T 'change_id.short()'` — the branch point"],
   [/log\b.*--oneline/, "`jj log -r 'A..B' --no-graph -T 'change_id.short() ++ \" \" ++ description.first_line()'`"],
   [/push/, "`jj bookmark set <name> -r <change>`, then `jj git push -b <name>`"],
+  [/fetch/, "`jj git fetch`, then `jj rebase -b @ -o main@origin`"],
+  [/clone/, "`jj git clone <url>`"],
   [/pull/, "`jj git fetch`, then `jj rebase -b @ -o main@origin` (`-b` rebases the branch; `-o` is `--onto`)"],
   [/checkout/, "`jj new <rev>` to start work on top of it, or `jj edit <rev>` to amend it"],
   [/reset/, "`jj restore --from <rev> [-- <paths>]`, or `jj abandon` to drop a change"],
@@ -263,9 +273,16 @@ function scanText(file, text) {
     for (const match of scrubbed.matchAll(WT_INVOCATION)) {
       findings.push({ file, line: index + 1, match: match[0], source: line.trim() });
     }
-    if (!isCode || NAMES_JJ.test(line)) return;
-    for (const match of line.matchAll(GIT_LITERAL)) {
-      findings.push({ file, line: index + 1, match: match[0], source: line.trim() });
+    if (!isCode) return;
+    if (!NAMES_JJ.test(line)) {
+      for (const match of line.matchAll(GIT_LITERAL)) {
+        findings.push({ file, line: index + 1, match: match[0], source: line.trim() });
+      }
+    }
+    if (!NAMES_JJ_OR_DJO.test(line)) {
+      for (const match of line.matchAll(WT_LITERAL)) {
+        findings.push({ file, line: index + 1, match: match[0], source: line.trim() });
+      }
     }
   });
   return findings;
@@ -325,6 +342,8 @@ test("the matcher bites on a plausible reintroduction and not on jj's own subcom
     'R=$(git -C "$dir" rev-parse --show-toplevel)',
     "git -c user.email=a@b commit -m y",
     "git --no-pager log --oneline",
+    "git fetch origin",
+    "git clone https://example.com/x.git",
     "wt remove feat-x",
     "wt step copy-ignored --require-include",
     "wt hook post-start",
@@ -338,6 +357,8 @@ test("the matcher bites on a plausible reintroduction and not on jj's own subcom
     // finding, not the call shape.
     'const cmd = "git"; spawn(cmd, args);',
     'run("git", args);',
+    // §6's worktrunk, spelled as a string: the same shell-out, one variable later.
+    'spawn("wt", ["remove", name]);',
   ]) {
     assert.ok(flags(code, line), `the scan must flag a "git" literal in code: ${line}`);
   }
@@ -368,6 +389,11 @@ test("the matcher bites on a plausible reintroduction and not on jj's own subcom
   for (const line of ['jj("git", "init", "--colocate");', "assert.doesNotMatch(src, /\\bgit\\b/);"]) {
     assert.ok(!flags(code, line), `jj's own subcommand in code must not be flagged: ${line}`);
   }
+  // The `"wt"` escape: a line that names `djo` is describing the tool that replaced worktrunk,
+  // in the same way `jj("git", …)` is passing git an argument rather than running it.
+  for (const line of ['const replaced = "wt"; // djo took over']) {
+    assert.ok(!flags(code, line), `a "wt" quoted as history must not be flagged: ${line}`);
+  }
 
   // The remedy is the point of the message: each finding has to say what to write instead.
   assert.match(remedy("git commit -m x"), /jj commit -m/);
@@ -377,6 +403,11 @@ test("the matcher bites on a plausible reintroduction and not on jj's own subcom
   assert.match(remedy('execFileSync("git", ["status"])'), /shelling out to git/);
   assert.match(remedy("wt remove feat-x"), /djo remove <name> -y/);
   assert.match(remedy("wt step copy-ignored --require-include"), /djo copy-ignored --from main/);
+  assert.match(remedy('git worktree add "$path" -b "$BRANCH"'), /jj workspace add --colocate/);
+  assert.match(remedy("git push -u origin <branch>"), /jj bookmark set <name> -r <change>/);
+  assert.match(remedy("git fetch origin"), /jj git fetch/);
+  assert.match(remedy("git clone https://example.com/x.git"), /jj git clone/);
+  assert.match(remedy('execFileSync("wt", ["remove", name])'), /djo remove <name> -y/);
 });
 
 test("the allowlist is exactly four required occurrences, each present once, each in its own file", () => {
@@ -411,7 +442,20 @@ test("the scan covers every surface and every exclusion", () => {
   );
 
   const all = scannedFiles(surfaces);
-  assert.ok(all.length > 200, `the scan must cover this repo's workflow surfaces; found ${all.length} files`);
+  // Every package that has even one workflow directory must contribute files: a count threshold
+  // would still pass with a whole package's surface dropped, so each is checked by name.
+  const packages = readdirSync(join(root, "packages"), { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => `packages/${entry.name}`);
+  assert.ok(packages.length > 0, "there is at least one package to scan");
+  for (const name of packages) {
+    const hasSurface = PACKAGE_DIRS.some((dir) => isDirectory(`${name}/${dir}`));
+    if (!hasSurface) continue;
+    assert.ok(
+      all.some((file) => file.startsWith(`${name}/`)),
+      `package '${name}' has a workflow directory but yielded no scanned file`
+    );
+  }
 
   for (const file of [
     "packages/pi-beads/src/index.ts",
