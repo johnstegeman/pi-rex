@@ -558,8 +558,9 @@ function resolveRows(steps, keys) {
 }
 
 /** Keep ≤ maxLines-1 content rows when the view fits; on overflow it reserves the last line
- * for the `+N more` tail, so only maxLines-2 rows fit. Closed rows come last. */
-function fitRows(rows, maxLines = MAX_LINES) {
+ * for the `+N more` tail, so only maxLines-2 rows fit. Closed rows come last. `maxLines` is
+ * always passed explicitly: the caller owns the default (MAX_LINES) and the floor below it. */
+function fitRows(rows, maxLines) {
   const noTailSlots = maxLines - 1; // content rows without a tail line
   if (rows.length <= noTailSlots) return { kept: rows, more: 0 };
   // Over flow: reserve the last line for "+N more", so only maxLines-2 fit.
@@ -582,12 +583,21 @@ function fitRows(rows, maxLines = MAX_LINES) {
 
 /**
  * Render the molecule widget: header + one phase-specific view. Returns [] when there's
- * nothing to draw. `options.maxLines` caps EVERY rendered line — header and the
- * `+N more…` tail included — so a caller drawing into a fixed-height box (the Rex
- * pane's ten lines) can size the view to it. Defaults to MAX_LINES.
+ * nothing to draw. `options.maxLines` is the view's height: the header, one line per rendered
+ * row and the `+N more…` tail all count against it, so a caller drawing into a fixed-height box
+ * (the Rex pane's ten lines) can size the view to it. Defaults to MAX_LINES.
+ *
+ * The cap has one documented exception: a pinned row — the current step, the `⏸ Waiting on you`
+ * line — is never dropped, and neither is the tail that counts what was hidden. So a view whose
+ * pinned rows do not fit the room the cap leaves is exactly as tall as its header, its pinned
+ * rows and its tail (`maxLines: 2` with one pinned row is three lines), which is what the tail
+ * is there to explain.
+ *
+ * A null-ish `options` is the same as omitting it: the adapter passes whatever it has, and
+ * `options?.maxLines` reads a missing object and a missing key alike.
  */
-export function moleculeWidgetLines(state, width, theme, options = {}) {
-  const maxLines = options.maxLines ?? MAX_LINES;
+export function moleculeWidgetLines(state, width, theme, options) {
+  const maxLines = options?.maxLines ?? MAX_LINES;
   const fg = themeOf(theme);
   if (!state || !Array.isArray(state.steps) || state.steps.length === 0 || !(width > 0)) return [];
 

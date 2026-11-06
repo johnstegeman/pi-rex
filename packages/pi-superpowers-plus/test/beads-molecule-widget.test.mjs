@@ -1159,25 +1159,41 @@ for (const line of moleculeWidgetLines(implState, 30)) assert.ok(displayWidth(li
         issue_type: "task",
         status: "open",
         step_status: "ready",
-        is_current: i === 6,
-        created_at: `2026-01-02T00:00:0${i}Z`,
+        is_current: i === kids - 1,
+        created_at: new Date(Date.UTC(2026, 0, 2, 0, 0, i)).toISOString(),
       })),
     ],
   });
 
-  // 11 rows against a 10-line cap: the header and the tail each take a line, so
-  // 8 rows fit and 3 are hidden.
+  // The pin, not the position: the current kid is the LAST one, which the open-first slice
+  // would never reach - so this row surviving is what pinning is for.
   const capped = moleculeWidgetLines(implementing(10), 60, null, { maxLines: 10 });
   assert.equal(capped.length, 10, `10-line cap, got ${capped.length}`);
   assert.match(capped.at(-1), /\+3 more/, `tail counts what it hid: ${capped.at(-1)}`);
   assert.ok(
-    capped.some((l) => l.includes("Task 7: thing")),
-    "pinned current task survives the 10-line cap",
+    capped.some((l) => l.includes("Task 10: thing")),
+    "the pinned LAST task survives the 10-line cap",
   );
 
   // Default stays 15: 21 rows overflow into a full 15-line view.
   assert.equal(moleculeWidgetLines(implementing(20), 60, null).length, 15);
   assert.equal(moleculeWidgetLines(implementing(20), 60, null, { maxLines: 15 }).length, 15);
+  // Below the room the cap leaves, the pinned row and the tail still render: `maxLines: 2`
+  // with one pinned row is three lines, which is the exception the option's doc states.
+  const underCap = moleculeWidgetLines(implementing(3), 60, null, { maxLines: 2 });
+  assert.equal(underCap.length, 3, `a 2-line cap renders header + pinned row + tail: ${underCap}`);
+  assert.ok(
+    underCap.some((l) => l.includes("Task 3: thing")),
+    "the pinned row is never cut",
+  );
+  assert.match(underCap.at(-1), /\+3 more/, `and the tail still counts what it hid: ${underCap.at(-1)}`);
+
+  // A null-ish options object is the same as omitting it - the adapter passes whatever it has.
+  assert.deepEqual(
+    moleculeWidgetLines(implementing(3), 60, null, null),
+    moleculeWidgetLines(implementing(3), 60, null),
+  );
+  assert.equal(moleculeWidgetLines(implementing(3), 60, null, undefined).length, 5);
 }
 
 // ---------- Finding 7: bead ids on step rows ----------
