@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { charWidth, displayWidth } from "../pane/text-width.mjs";
 import { parseFormulaSteps } from "./formula-parse.mjs";
 
 /**
@@ -8,26 +9,11 @@ import { parseFormulaSteps } from "./formula-parse.mjs";
  */
 
 // ---- minimal display-width + truncation + paint-after-cut helpers ----
-// (self-contained here rather than depending on another package's internals;
-// the width-safety rule is: measure the plain-text twin, only paint fragments
-// after they've already been cut to width.)
-function charWidth(cp) {
-  if (cp === 0x200d) return 0;
-  if ((cp >= 0x0300 && cp <= 0x036f) || (cp >= 0xfe00 && cp <= 0xfe0f)) return 0;
-  if (
-    (cp >= 0x1100 && cp <= 0x115f) ||
-    (cp >= 0x2e80 && cp <= 0xa4cf) ||
-    (cp >= 0xac00 && cp <= 0xd7a3) ||
-    (cp >= 0x1f300 && cp <= 0x1f9ff)
-  )
-    return 2;
-  return 1;
-}
-export function displayWidth(s) {
-  let w = 0;
-  for (const ch of String(s)) w += charWidth(ch.codePointAt(0));
-  return w;
-}
+// (the width itself comes from pane/text-width.mjs, shared with the pane program that clamps
+// the finished lines; the rule here is: measure the plain-text twin, only paint fragments that
+// have already been cut to width.)
+export { displayWidth };
+
 function truncToWidth(s, width) {
   s = String(s);
   if (width <= 0) return "";
