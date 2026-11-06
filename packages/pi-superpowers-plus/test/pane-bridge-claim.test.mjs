@@ -257,19 +257,40 @@ function bridge(fake, overrides = {}) {
   assert.match(warnings[0], /bad_request: layout/);
 }
 
-// ---------- a pane that vanished before verification: not re-created forever ----------
+// ---------- a pane that vanished before verification: closed again, never re-created ----------
 {
   // The renderer exited the instant it started (a bad interpreter, say). Re-creating it on every
-  // render would flash a pane per turn, so this process gives up after the one attempt.
+  // render would flash a pane per turn, so this process gives up after the one attempt - and it
+  // closes the layer it made first, because no process will ever hold an id for it again.
   const fake = fakeRex({
     "session.view": [ok(oneWindow([])), ok(oneWindow([]))],
     "session.new_layer": newLayer("layer:mine", "block:b1"),
+    "session.close_layer": ok({ revision: 9 }),
   });
   const { paneBridge, warnings } = bridge(fake);
   assert.deepEqual(await paneBridge.claim(), { role: "silent" });
   assert.deepEqual(await paneBridge.assert(), { role: "silent" });
   assert.equal(fake.count("session.new_layer"), 1);
+  assert.deepEqual(fake.body("session.close_layer"), { session_id: SESSION, layer_id: "layer:mine" });
   assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /gone from window:w1/);
+  assert.match(warnings[0], /closed again/);
+}
+
+// ---------- a body that is no view at all: read as unreadable, never as an empty window ----------
+// `rex api call` can print an error body and still exit 0. Reading that as "nothing is in this
+// window" would create a second pane over the live owner's, which is the one duplicate this module
+// exists to prevent.
+for (const body of [{}, { error: "internal: the session view broke" }, { windows: null }]) {
+  const fake = fakeRex({ "session.view": ok(body) });
+  const { paneBridge, warnings } = bridge(fake);
+  assert.deepEqual(await paneBridge.claim(), { role: "silent" });
+  assert.deepEqual(await paneBridge.assert(), { role: "silent" });
+  assert.equal(fake.count("session.new_layer"), 0);
+  assert.equal(fake.count("session.close_layer"), 0);
+  // One warning per process, not one per render, and it says why nothing was drawn.
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /view of session:s carried no windows/);
 }
 
 // ---------- a create that named a layer but no block: closed, never stranded ----------

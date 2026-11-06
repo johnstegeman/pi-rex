@@ -23,7 +23,8 @@
 // reached, a create that was refused and a renderer that died at birth each log one warning per
 // process and leave the workflow alone. A pane that could not be *made* is not retried — a create
 // loop would flash a pane every turn — while a failed view read is retried on the next render,
-// because a server that comes back should get its widget.
+// because a server that comes back should get its widget. A body that carries no windows counts as
+// a failed read: reading it as an empty session is the one mistake that duplicates a live pane.
 //
 // Every side effect is the injected `exec`, which mirrors `pi.exec` and resolves to
 // `{ code, stdout, stderr }`: no pi import, no child_process, no bd, no timers. The frame plumbing
@@ -69,11 +70,16 @@ function reasonOf(result) {
  *
  * `rex api call` prints the method's result body, whose `windows` is the list; a caller that
  * wraps the body under `result` is describing the same view, so both shapes read alike.
+ *
+ * Undefined is a body that is neither shape - an error body the CLI still printed with exit 0, or
+ * some other method's answer. It must never be read as an empty session: "nothing is there" is the
+ * one reading that would put a second pane over a live owner's pane.
  */
 function windowsOf(body) {
   if (Array.isArray(body.windows)) return body.windows;
   const inner = body.result;
-  return isObject(inner) && Array.isArray(inner.windows) ? inner.windows : [];
+  if (isObject(inner) && Array.isArray(inner.windows)) return inner.windows;
+  return undefined;
 }
 
 /**
@@ -136,20 +142,31 @@ export function createPaneBridge(settings = {}) {
     return { ok: true, body: parsed };
   }
 
-  /** The session's view, or undefined when Rex did not answer with one. */
+  /**
+   * The session's windows, or undefined when Rex did not answer with a view.
+   *
+   * Only the windows leave here, so no caller can mistake an uninterpretable body for an empty
+   * session and create a pane over one that is already up.
+   */
   async function readView() {
     const reply = await call(["api", "call", "-s", sessionId, "session.view"]);
     if (!reply.ok) {
       warnOnce(`the view of ${sessionId} could not be read, so the widget was not drawn: ${reply.reason}`);
       return undefined;
     }
-    return reply.body;
+    const windows = windowsOf(reply.body);
+    if (windows === undefined) {
+      warnOnce(
+        `the view of ${sessionId} carried no windows, so it was not read as an empty session and no widget was drawn`,
+      );
+    }
+    return windows;
   }
 
   /** Every block labelled as the widget in OUR window, with the layer that holds it. */
-  function labelledBlocks(body) {
+  function labelledBlocks(windows) {
     const found = [];
-    for (const window of windowsOf(body)) {
+    for (const window of windows) {
       if (!isObject(window) || window.window_id !== windowId) continue;
       for (const layer of Array.isArray(window.layers) ? window.layers : []) {
         if (!isObject(layer)) continue;
@@ -255,14 +272,22 @@ export function createPaneBridge(settings = {}) {
     if (created === undefined) return SILENT;
     own = created;
 
-    const body = await readView();
+    const windows = await readView();
     // The view cannot be re-read this instant. Keep the pane the server just named and let the
     // next assert re-read: nothing is closed on the strength of an answer that never arrived.
-    if (body === undefined) return owner();
+    if (windows === undefined) return owner();
 
-    const seen = labelledBlocks(body);
+    const seen = labelledBlocks(windows);
     if (!seen.some((block) => block.blockId === created.blockId)) {
-      abandon(`the widget pane was gone from ${windowId} as soon as it was created, so the widget is off`);
+      // The renderer exited instead of drawing, so nothing here will ever verify this layer: close
+      // it rather than leave it floating over the tab with no process holding its id. A create that
+      // failed this way says the renderer cannot start, which no further attempt will fix.
+      const closed = await closeLayer(created.layerId);
+      abandon(
+        closed.closed
+          ? `the widget pane was gone from ${windowId} as soon as it was created; its layer was closed again and the widget is off`
+          : `the widget pane was gone from ${windowId} as soon as it was created, and its layer could not be closed: ${closed.reason}`,
+      );
       return SILENT;
     }
     const rivals = seen.filter((block) => block.blockId !== created.blockId);
@@ -279,8 +304,8 @@ export function createPaneBridge(settings = {}) {
    * Re-assert ownership from a view we already have: ours and alone means still the owner, a
    * foreign labelled block means stand down, and ours gone means claim the window again.
    */
-  async function claimFrom(body) {
-    const here = labelledBlocks(body);
+  async function claimFrom(windows) {
+    const here = labelledBlocks(windows);
     if (here.some((block) => block.blockId !== own?.blockId)) {
       await closeOwn();
       return SILENT;
@@ -297,9 +322,9 @@ export function createPaneBridge(settings = {}) {
      */
     async claim() {
       if (abandoned) return SILENT;
-      const body = await readView();
-      if (body === undefined) return SILENT;
-      return claimFrom(body);
+      const windows = await readView();
+      if (windows === undefined) return SILENT;
+      return claimFrom(windows);
     },
 
     /**
@@ -308,11 +333,11 @@ export function createPaneBridge(settings = {}) {
      */
     async assert() {
       if (abandoned) return SILENT;
-      const body = await readView();
+      const windows = await readView();
       // A read that failed says nothing new about our pane, so it is neither closed nor
       // duplicated on no evidence — we keep rendering into the pane we have.
-      if (body === undefined) return own === null ? SILENT : owner();
-      return claimFrom(body);
+      if (windows === undefined) return own === null ? SILENT : owner();
+      return claimFrom(windows);
     },
   };
 }
