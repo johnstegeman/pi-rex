@@ -18,7 +18,7 @@ Ensure work happens in an isolated jj workspace: its own directory, its own work
 
 ## Step 0: Detect Existing Isolation
 
-**Before creating anything, work out where this directory sits relative to the wrapper** — the directory that holds the repo store and, in a `ginit` layout, the `main` and feature workspaces beside it.
+**Before creating anything, work out where this directory sits relative to the wrapper** — the directory that holds the repo store and, in a wrapper layout, the `main` and feature workspaces beside it.
 
 ```bash
 ROOT=$(jj workspace root 2>/dev/null)
@@ -43,7 +43,7 @@ fi
 
 Two roots are **not** isolation:
 
-- **the wrapper itself** — the workspace that owns the store (`default` in a `ginit` layout, intentionally empty);
+- **the wrapper itself** — the workspace that owns the store (`default` in a wrapper layout, intentionally empty);
 - **`<wrapper>/main`** — the directory-level primary workspace.
 
 Anything else is an isolated workspace. How many workspaces `jj workspace list` prints is not the test: the baseline layout already has several.
@@ -85,13 +85,15 @@ WRAPPER=/path/step-0-printed   # ← substitute the path Step 0 printed
 cd "$WRAPPER/<dir>" && jj bookmark create <name> -r @
 ```
 
-`gws`, a fish function in the human's config, does the same job — but it also names the workspace after the branch and runs `wt`'s `post-start` hooks. It is not on an agent's PATH, so use the raw commands.
+`jws`, a fish function in the human's config, does the same job and more: it creates the workspace, names it after the branch, gives it its bookmark, and runs the repo's `post-start` hooks for it through `djo hook post-start`. It is not on an agent's PATH, so use the raw commands.
+
+`djo switch` is not a substitute for them here: in a wrapper it creates the workspace and runs the hooks, then exits non-zero resolving the shared store, so an agent cannot tell a create from a failure. It also asks — `djo switch <name>` for a name it does not know offers `Create it? [y/N]` — and there is nobody in an agent's shell to answer.
 
 **Sandbox fallback:** if `jj workspace add` fails with a permission error (sandbox denial), tell the human the sandbox blocked workspace creation and you are working in the current directory instead. Then run setup and baseline tests in place.
 
 ## Step 2: Project Setup
 
-A fresh workspace materialises **tracked files only** — no `node_modules`, no build cache. If the repo declares ignored payload it wants copied (pi-rex has `.worktreeinclude`), run the repo's copy-ignored step:
+A fresh workspace materialises **tracked files only** — no `node_modules`, no build cache, no `.env`. A repo that wants ignored payload carried across declares the copy step in `.config/wt.toml`, a tracked file every workspace therefore has — pi-rex's is `copy = "djo copy-ignored --from main"`. That hook copies **every** ignored path from `main`, `node_modules` as well as `.env`: worktrunk's include filter is gone, and dojjo does not read `.worktreeinclude`, so the payload is everything ignored, not a curated list. Run the same command in the new workspace:
 
 ```bash
 djo copy-ignored --from main

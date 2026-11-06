@@ -12,7 +12,7 @@ Run `jj workspace root` first; `jj workspace list` only tells you which workspac
 | `jj workspace root` fails | Not a jj workspace — say so, do not guess a root |
 | Running `add` from the wrapper's `default` workspace | Wrong — the new workspace inherits sparse patterns and starts empty; run `add` from `main` |
 | New workspace has no `node_modules` | Expected — tracked files only; run Step 2 |
-| `.worktreeinclude` present | Run the copy-ignored step (Step 2) |
+| `.worktreeinclude` present | Nothing to declare — dojjo does not read it; the copy step copies every ignored path (`djo copy-ignored --from main`, Step 2) |
 | `jj workspace add` permission error | Sandbox fallback, work in place |
 | No bookmark on `@` | `jj bookmark create <name> -r @` |
 | Tests fail during baseline | Report failures + ask |

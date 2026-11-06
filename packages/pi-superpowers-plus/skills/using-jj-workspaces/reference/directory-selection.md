@@ -4,9 +4,9 @@ Follow this order. An explicit human preference beats the observed layout.
 
 1. **A declared preference in your instructions.** Use it, do not ask again.
 
-2. **A sibling of `main`, under the wrapper** — `<wrapper>/<dir>`, where `<wrapper>` is the path `SKILL.md` Step 0 prints as `WRAPPER`. This is the `ginit` layout and what `gws` builds: one directory per workspace, all under the wrapper whose `.jj` holds the shared store.
+2. **A sibling of `main`, under the wrapper** — `<wrapper>/<dir>`, where `<wrapper>` is the path `SKILL.md` Step 0 prints as `WRAPPER`. This is the wrapper layout, and what `jws` builds for a human: one directory per workspace, all under the wrapper whose `.jj` holds the shared store.
 
-3. **Anywhere jj accepts, if the human asked for it.** jj will happily create a workspace outside the wrapper, but the surrounding tooling assumes wrapper-relative: `bd` keeps `.beads` at the wrapper, and the human's `wt` hooks and copy-ignored payload are per-wrapper. Confirm before doing it.
+3. **Anywhere jj accepts, if the human asked for it.** jj will happily create a workspace outside the wrapper, but the surrounding tooling assumes wrapper-relative: `bd` keeps `.beads` at the wrapper, and the human's djo hooks and the `copy-ignored` payload are per-wrapper. Confirm before doing it.
 
 ## Wrapper-relative, and why
 
