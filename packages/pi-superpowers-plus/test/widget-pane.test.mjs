@@ -119,8 +119,21 @@ await withStateDir(async (dir) => {
     assert.ok(clamped.includes("\u001b[31mRED\u001b[0m"), `ANSI byte-identical: ${JSON.stringify(clamped)}`);
     assert.ok(!clamped.includes("ABCDEF"), `over-wide line clamped: ${JSON.stringify(clamped)}`);
 
+    // ---------- spawned: the pane's own width wins over a wider frame ----------
+    // After the pane shrinks the owner's in-flight frame is still rendered for the old, wider
+    // size; printing it would wrap the terminal, which is what the clamp is there to prevent.
+    const before = pane.out();
+    const expected = `${CLEAR}${"0123456789".repeat(3)}`;
+    frame(dir, 4, 60, ["0123456789".repeat(4)]); // 40 cells into a pane that asked for 30
+    await waitFor(() => (pane.out().slice(before.length) === expected ? true : null), "pane-width clamp paint", 4000);
+    assert.equal(
+      pane.out().slice(before.length),
+      expected,
+      `clamped to the pane's 30 columns: ${JSON.stringify(pane.out())}`,
+    );
+
     // ---------- spawned: close: true ends the pane with exit 0 ----------
-    frame(dir, 4, 10, [], { close: true });
+    frame(dir, 5, 10, [], { close: true });
     const ended = await pane.exit();
     assert.equal(ended.code, 0, `close exits 0, stderr: ${ended.stderr}`);
   } finally {
@@ -200,6 +213,15 @@ await withStateDir(async (dir) => {
     await sleep(200);
     assert.equal(io.out, "", "an unknown frame version is not painted");
 
+    // A frame wider than the pane is clamped to the pane's width, not to its own cols: the two
+    // agree in steady state, and the pane's real width is the one that decides whether a line
+    // wraps.
+    io.columns = 10;
+    io.out = "";
+    frame(dir, 4, 40, ["0123456789ABCDEF"]);
+    await waitFor(() => (io.out === `${CLEAR}0123456789` ? true : null), "pane-width clamp paint");
+    assert.equal(io.out, `${CLEAR}0123456789`);
+
     // ---------- in-process: SIGWINCH rewrites geometry (the owner learns the real size) ----------
     const before = readGeometry(dir).seq;
     io.columns = 44;
@@ -218,6 +240,24 @@ await withStateDir(async (dir) => {
     assert.equal(io.exited, 0);
     pane.stop();
     assert.equal(process.listenerCount("SIGWINCH"), 0, "an ended pane leaves no signal listener behind");
+  } finally {
+    pane.stop();
+  }
+});
+
+// ---------- in-process: a close frame needs no body ----------
+// `close` is a peer of a paint, not a sub-case of one: a goodbye frame carries nothing to show,
+// and gating the flag behind the lines it never has would leave the pane up for as long as the
+// owner lives.
+await withStateDir(async (dir) => {
+  const io = fakeIo(30, 10);
+  const pane = main(["--state", dir, "--poll", "50"], io);
+  try {
+    await waitFor(() => readGeometry(dir), "geometry.json on start");
+    writeFrame(dir, { version: FRAME_VERSION, seq: 2, cols: 30, pid: process.pid, close: true });
+    await waitFor(() => (io.exited !== null ? true : null), "close exit without a lines key");
+    assert.equal(io.exited, 0);
+    assert.equal(io.out, "", "a close frame paints nothing");
   } finally {
     pane.stop();
   }

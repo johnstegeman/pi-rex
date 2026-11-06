@@ -140,20 +140,24 @@ export function main(argv, io) {
   const paint = () => {
     if (ended) return;
     const frame = readFrame(dir);
-    if (!frame || !Array.isArray(frame.lines)) return;
     // A frame written by a different version of this package is not something this program can
     // honestly paint; the pid poll still ends a pane left behind by an older owner.
-    if (frame.version !== FRAME_VERSION) return;
+    if (!frame || frame.version !== FRAME_VERSION) return;
+    if (Number.isInteger(frame.pid)) ownerPid = frame.pid;
     const key = JSON.stringify(frame);
     if (key === painted) return;
     painted = key;
-    if (Number.isInteger(frame.pid)) ownerPid = frame.pid;
+    // A goodbye frame is a peer of a paint, not a sub-case of one: it carries nothing to show,
+    // so it must not be gated behind the body it never needs.
     if (frame.close === true) {
       quit(0);
       return;
     }
-    // The frame carries the width the owner rendered for; its own cols is the honest fallback.
-    const width = count(frame.cols) ?? cols();
+    if (!Array.isArray(frame.lines)) return;
+    // The frame's own cols is the width the owner rendered for, but the pane's width wins: after
+    // a shrink the in-flight frame is still rendered for the old, wider size, and printing it
+    // would wrap the terminal instead of clamping it. In steady state the two agree.
+    const width = Math.min(count(frame.cols) ?? cols(), cols());
     io.stdout.write(`${CLEAR_HOME}${frame.lines.map((line) => clampLine(line, width)).join("\n")}`);
   };
 
