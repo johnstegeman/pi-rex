@@ -1476,6 +1476,23 @@ const immediateTimers = {
   );
 }
 
+/**
+ * The surface cases' shared setup: one controller over a single canned `bd` reply, bound to a
+ * workspace and settled past its first refresh, with the surface it draws into.
+ */
+async function boundSurface({ width = 60, theme = null, stdout = RAW_A } = {}) {
+  const surface = makeSurface({ width });
+  const controller = createMoleculeWidgetController({
+    surface,
+    theme,
+    exec: async () => ({ code: 0, stdout, stderr: "" }),
+    subscribeChanges: () => () => {},
+  });
+  controller.bindSession({ cwd: "/repo", workspaceKey: "k" });
+  await tick();
+  return { surface, controller };
+}
+
 // ---------- surface: the pane's geometry, not the TUI's, sets the render width ----------
 {
   // A long topic so the header itself overflows either candidate width: truncated to `width`
@@ -1485,15 +1502,7 @@ const immediateTimers = {
   const atSixty = moleculeWidgetLines(parseMoleculeCurrent(wideA), 60, null, { maxLines: PANE_ROWS });
   assert.equal(Math.max(...atSixty.map(displayWidth)), 60, "the fixture really overflows 59 columns");
 
-  const surface = makeSurface({ width: 60 });
-  const controller = createMoleculeWidgetController({
-    surface,
-    theme: null,
-    exec: async () => ({ code: 0, stdout: wideA, stderr: "" }),
-    subscribeChanges: () => () => {},
-  });
-  controller.bindSession({ cwd: "/repo", workspaceKey: "k" });
-  await tick();
+  const { surface } = await boundSurface({ stdout: wideA });
   const lines = surface.lastLines();
   assert.ok(
     lines?.some((l) => l.includes("Play back understanding")),
@@ -1504,20 +1513,11 @@ const immediateTimers = {
     59,
     `the widest published line is width - 1, not width: ${JSON.stringify(lines)}`,
   );
-  assert.ok(lines.length <= PANE_ROWS, `published lines are capped at PANE_ROWS: ${lines.length}`);
 }
 
 // ---------- surface: no geometry yet publishes nothing, then paints when it lands ----------
 {
-  const surface = makeSurface({ width: null });
-  const controller = createMoleculeWidgetController({
-    surface,
-    theme: null,
-    exec: async () => ({ code: 0, stdout: RAW_A, stderr: "" }),
-    subscribeChanges: () => () => {},
-  });
-  controller.bindSession({ cwd: "/repo", workspaceKey: "k" });
-  await tick();
+  const { surface, controller } = await boundSurface({ width: null });
   controller.render();
   assert.equal(surface.published.length, 0, "a refresh before the pane reports geometry publishes nothing");
   assert.equal(surface.cleared, 0, "a found molecule is not cleared either");
@@ -1532,31 +1532,15 @@ const immediateTimers = {
 
 // ---------- surface: no molecule clears instead of publishing ----------
 {
-  const surface = makeSurface({ width: 60 });
-  const controller = createMoleculeWidgetController({
-    surface,
-    theme: null,
-    exec: async () => ({ code: 0, stdout: "[]", stderr: "" }),
-    subscribeChanges: () => () => {},
-  });
-  controller.bindSession({ cwd: "/repo", workspaceKey: "k" });
-  await tick();
+  const { surface } = await boundSurface({ stdout: "[]" });
   assert.equal(surface.published.length, 0, "nothing is published without a molecule");
   assert.equal(surface.cleared, 1, "an empty widget clears the surface exactly once");
 }
 
 // ---------- surface: the injected theme paints the published lines ----------
 {
-  const surface = makeSurface({ width: 80 });
   const theme = { fg: (_color, text) => `\u001b[35m${text}\u001b[0m` };
-  const controller = createMoleculeWidgetController({
-    surface,
-    theme,
-    exec: async () => ({ code: 0, stdout: RAW_A, stderr: "" }),
-    subscribeChanges: () => () => {},
-  });
-  controller.bindSession({ cwd: "/repo", workspaceKey: "k" });
-  await tick();
+  const { surface } = await boundSurface({ width: 80, theme });
   assert.ok(
     surface.lastLines()?.some((l) => l.includes("\u001b[35m")),
     `the theme colours the published lines: ${JSON.stringify(surface.lastLines())}`,
@@ -1597,15 +1581,7 @@ const immediateTimers = {
       ],
     },
   ]);
-  const surface = makeSurface({ width: 60 });
-  const controller = createMoleculeWidgetController({
-    surface,
-    theme: null,
-    exec: async () => ({ code: 0, stdout: overflowing, stderr: "" }),
-    subscribeChanges: () => () => {},
-  });
-  controller.bindSession({ cwd: "/repo" });
-  await tick();
+  const { surface } = await boundSurface({ stdout: overflowing });
   const lines = surface.lastLines();
   // 21 steps render as 15 lines by default: the pane's height, not the renderer's default, decides.
   assert.equal(lines.length, PANE_ROWS, `the pane's height caps the frame: ${lines.length}`);
