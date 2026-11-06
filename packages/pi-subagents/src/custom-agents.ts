@@ -6,6 +6,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import { BUILTIN_TOOL_NAMES } from "./agent-types.js";
+import { normaliseIsolation } from "./isolation.js";
 import type { AgentConfig, IsolationMode, MemoryScope, ThinkingLevel } from "./types.js";
 
 /**
@@ -297,19 +298,17 @@ function parseMemory(val: unknown): MemoryScope | undefined {
 /**
  * Parse the `isolation` frontmatter field.
  *
+ * The mapping itself lives in `normaliseIsolation` (isolation.ts), so a file
+ * written with the pre-0.5 spelling `worktree` reaches the rest of the system as
+ * `workspace` — parsing it to `undefined` here would run the agent unisolated
+ * while its author asked for a copy.
+ *
  * `off` is kept as a value rather than folded into `undefined` because the two
  * do not mean the same thing here: agent config outranks tool-call params, so
- * `off` vetoes a caller's `worktree` while an absent field lets it through.
- *
- * pi's frontmatter parser is not YAML 1.1 — bare `off` and `no` arrive as
- * strings and only `false` becomes a boolean — so all three spellings are
- * accepted rather than leaving an author's intent silently dropped. Anything
- * else stays `undefined`, as before.
+ * `off` vetoes a caller's request while an absent field lets it through.
  */
 function parseIsolation(val: unknown): IsolationMode | undefined {
-  if (val === "worktree") return "worktree";
-  if (val === "off" || val === "none" || val === "no" || val === false) return "off";
-  return undefined;
+  return normaliseIsolation(val);
 }
 
 /**

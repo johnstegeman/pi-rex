@@ -88,6 +88,7 @@ import { assertWorkflowArgs, runWorkflow } from "./workflow/runtime.js";
 import { resolveWorkflowScript } from "./workflow/saved.js";
 import { completeWorkflowTask, createWorkflowTask, failWorkflowTask, formatWorkflowNotification, resolveResumeTarget as resolveWorkflowResumeTarget, truncateWorkflowResult, updateWorkflowProgressBatch, type WorkflowTask, workflowResultText, workflowRunId } from "./workflow/task.js";
 import { fullWorkflowToolDescription } from "./workflow/tool-description.js";
+import { setWorkspaceIsolationEnabled } from "./workspace.js";
 import { isWorktreeIsolationEnabled, setWorktreeIsolationEnabled } from "./worktree.js";
 import { escapeXml } from "./xml.js";
 
@@ -1631,7 +1632,13 @@ export default function (pi: ExtensionAPI) {
       setRememberAgents,
       setWidgetMode: setWidgetMode,
       setOutputTranscript: setOutputTranscriptDefault,
-      setWorktreeIsolation: setWorktreeIsolationEnabled,
+      // Nothing reads the workspace switch yet — the manager still isolates
+      // through worktree.ts until Task 3 wires it in — so both are set from the
+      // one setting to keep them from disagreeing the moment that lands.
+      setWorkspaceIsolation: (b) => {
+        setWorkspaceIsolationEnabled(b);
+        setWorktreeIsolationEnabled(b);
+      },
       setWorkflowsEnabled: setWorkflowsEnabled,
       setMaxSubagentDepth: setMaxSubagentDepth,
       setFallbackSubagent: setFallbackSubagent,
@@ -1670,7 +1677,7 @@ export default function (pi: ExtensionAPI) {
     : "";
 
   // Same trade as scheduleParam/scheduleGuideline above: `isolationParam` drops
-  // the field from the schema when the project set `worktreeIsolation: false`,
+  // the field from the schema when the project set `workspaceIsolation: false`,
   // so the prose has to go with it. Left in, it would teach the model to pass a
   // parameter that isn't declared — accepted (TypeBox sets no
   // `additionalProperties: false`) and then silently dropped by the resolver.
@@ -4044,7 +4051,8 @@ Write the file using the write tool. Only write the file, nothing else.`;
       rememberAgents: getRememberAgents(),
       widgetMode: getWidgetMode(),
       outputTranscript: getOutputTranscriptDefault(),
-      worktreeIsolation: isWorktreeIsolationEnabled(),
+      // Written under the current key; `sanitize` still reads the pre-0.5 one.
+      workspaceIsolation: isWorktreeIsolationEnabled(),
       // The user's answer, not the effective one. A stand-down for another
       // extension's workflow tool is scoped to the session it was detected in;
       // writing it here would let an unrelated settings change three menus away
@@ -4429,6 +4437,9 @@ Write the file using the write tool. Only write the file, nothing else.`;
         notifyApplied(ctx, `Output transcript ${enabled ? "enabled" : "disabled"} by default`);
       } else if (id === "worktreeIsolation") {
         const enabled = value === "on";
+        // Both switches, for the same reason the applier sets both: whichever
+        // one the spawn path reads, the menu leaves them in agreement.
+        setWorkspaceIsolationEnabled(enabled);
         setWorktreeIsolationEnabled(enabled);
         // The refusal is live, but the tool schema is built at registration, so
         // the isolation parameter only appears/disappears next session.

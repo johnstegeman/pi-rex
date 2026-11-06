@@ -23,6 +23,7 @@ import { join } from "node:path";
 import type { Context } from "@earendil-works/pi-ai";
 import { fauxToolCall } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { setWorkspaceIsolationEnabled } from "../src/workspace.js";
 import { setWorktreeIsolationEnabled } from "../src/worktree.js";
 import { agentCall, type FauxReply, type PrintModeRun, runPrintMode } from "./helpers/print-mode-runner.js";
 
@@ -112,7 +113,9 @@ describe("worktree isolation e2e (real git, real pi-mono, faux model)", () => {
     run = undefined;
     // Module-level switch: applySettings only applies keys that are PRESENT, so
     // a later run without the key would otherwise inherit whatever this one set.
+    // Both switches — one setting drives both until the worktree half retires.
     setWorktreeIsolationEnabled(true);
+    setWorkspaceIsolationEnabled(true);
     for (const dir of repos.splice(0)) {
       try { git(dir, "worktree", "prune"); } catch { /* repo may be gone */ }
       rmSync(dir, { recursive: true, force: true });

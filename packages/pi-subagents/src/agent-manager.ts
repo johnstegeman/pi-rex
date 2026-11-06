@@ -29,6 +29,7 @@ import {
   type ToolActivity,
 } from "./agent-runner.js";
 import { getAgentConfig } from "./agent-types.js";
+import { normaliseIsolation } from "./isolation.js";
 import { assignHandle, handleBase } from "./mention.js";
 import { describeModel, resolveRunInvocation } from "./model-resolver.js";
 import type { AgentInvocation, AgentRecord, AgentTombstone, IsolationMode, MentionResolution, RunHandle, SubagentType, ThinkingLevel } from "./types.js";
@@ -342,7 +343,7 @@ interface SpawnOptions {
    * compiled schema. Set only by the workflow host, for `agent({ schema })`.
    */
   structuredOutput?: CompiledSchema;
-  /** Isolation mode — "worktree" creates a temp git worktree for the agent. */
+  /** Isolation mode — "workspace" creates a temp git worktree for the agent. */
   isolation?: IsolationMode;
   /**
    * Working directory for the agent (absolute path). Default: parent session
@@ -954,7 +955,10 @@ export class AgentManager {
     // because cross-extension RPC forwards its options unvalidated — a schema
     // that omits the field can't stop a caller that never saw the schema.
     let worktreeCwd: string | undefined;
-    if (options.isolation === "worktree" && isWorktreeIsolationEnabled()) {
+    // Normalised, not compared: cross-extension RPC forwards its options
+    // unvalidated, so a caller written before the rename still arrives here
+    // with "worktree" and must isolate rather than silently run unisolated.
+    if (normaliseIsolation(options.isolation) === "workspace" && isWorktreeIsolationEnabled()) {
       const wt = await createWorktree(pi, baseCwd, id);
       if (!wt) {
         releaseSlot();

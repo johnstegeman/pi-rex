@@ -76,7 +76,9 @@ describe("Agent tool → persisted scheduled job", () => {
     try {
       expect(job.thinking).toBe("high");
       expect(job.isolated).toBe(true);
-      expect(job.isolation).toBe("worktree");
+      // The tool call said "worktree" (the pre-0.5 spelling); the job it is
+      // persisted as carries the canonical value.
+      expect(job.isolation).toBe("workspace");
       expect(job.prompt).toBe("do the thing");
       expect(job.enabled).toBe(true);
     } finally {

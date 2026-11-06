@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import subagentsExtension from "../src/index.js";
+import { setWorkspaceIsolationEnabled } from "../src/workspace.js";
 import { setWorktreeIsolationEnabled } from "../src/worktree.js";
 
 const EXAMPLE_TEMPLATE = fileURLToPath(new URL("../examples/agent-tool-description.md", import.meta.url));
@@ -79,10 +80,12 @@ describe("toolDescriptionMode", () => {
     await shutdown?.();
     shutdown = undefined;
     // applySettings only applies keys that are PRESENT, so a subagents.json
-    // without `worktreeIsolation` leaves the module singleton wherever the
+    // without `workspaceIsolation` leaves the module singleton wherever the
     // previous test left it. Reset it so each setup()'s settings decide, and
-    // so the "default" assertions below really test the default.
+    // so the "default" assertions below really test the default. Both switches:
+    // one setting drives both until the worktree half is retired.
     setWorktreeIsolationEnabled(true);
+    setWorkspaceIsolationEnabled(true);
     process.chdir(prevCwd);
     if (prevAgentDir == null) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = prevAgentDir;

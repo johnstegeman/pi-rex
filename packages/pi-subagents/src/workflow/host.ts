@@ -36,6 +36,7 @@ import { existsSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { AgentManager } from "../agent-manager.js";
 import { getAgentConfig, resolveSpawnType } from "../agent-types.js";
+import { normaliseIsolation } from "../isolation.js";
 import { resolveModel } from "../model-resolver.js";
 import { checkModelScope } from "../model-scope.js";
 import type { AgentRecord, ThinkingLevel } from "../types.js";
@@ -335,7 +336,12 @@ export function createWorkflowHost(deps: WorkflowHostOptions): WorkflowHost {
             onTurnEnd: () => request.onActivity?.(),
             onAssistantUsage: () => request.onActivity?.(),
             ...(request.schema !== undefined ? { structuredOutput: request.schema } : {}),
-            ...(request.isolation !== undefined ? { isolation: request.isolation } : {}),
+            // The worker still speaks the pre-0.5 spelling; the manager takes
+            // the canonical one. Normalised here, at the one boundary between
+            // them, so neither side has to know what the other calls it.
+            ...(request.isolation !== undefined
+              ? { isolation: normaliseIsolation(request.isolation) }
+              : {}),
             ...(deps.signal !== undefined ? { signal: deps.signal } : {}),
             ...(deps.rootSessionId !== undefined ? { rootSessionId: deps.rootSessionId } : {}),
             ...(onBeforeWorktreeCleanup !== undefined ? { onBeforeWorktreeCleanup } : {}),

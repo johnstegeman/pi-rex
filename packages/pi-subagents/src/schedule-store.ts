@@ -12,6 +12,7 @@
 
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { normaliseIsolation } from "./isolation.js";
 import type { ScheduledSubagent, ScheduleStoreData } from "./types.js";
 
 const LOCK_RETRY_MS = 50;
@@ -76,7 +77,13 @@ export class ScheduleStore {
     try {
       const data: ScheduleStoreData = JSON.parse(readFileSync(this.filePath, "utf-8"));
       this.jobs.clear();
-      for (const j of data.jobs ?? []) this.jobs.set(j.id, j);
+      // Normalised on load, not at spawn: a job persisted before the value was
+      // renamed carries the pre-0.5 spelling, and every reader of a job goes
+      // through here. An unrecognised value becomes `undefined` (unisolated)
+      // rather than a value no downstream path recognises as "isolate me".
+      for (const j of data.jobs ?? []) {
+        this.jobs.set(j.id, { ...j, isolation: normaliseIsolation(j.isolation) });
+      }
     } catch { /* corrupt — start fresh, next save rewrites */ }
   }
 

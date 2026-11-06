@@ -4,6 +4,7 @@
 
 import type { ThinkingLevel } from "@earendil-works/pi-ai";
 import type { AgentSession, AgentSessionEvent, ExtensionRunner } from "@earendil-works/pi-coding-agent";
+import type { IsolationMode } from "./isolation.js";
 import type { LifetimeUsage, SessionStatsLike } from "./usage.js";
 
 export type { ThinkingLevel };
@@ -18,17 +19,18 @@ export const DEFAULT_AGENT_NAMES = ["general-purpose", "Explore", "Plan"] as con
 export type MemoryScope = "user" | "project" | "local";
 
 /**
- * Isolation mode for agent execution.
+ * Isolation mode for agent execution, re-exported from isolation.ts so every
+ * `import type { IsolationMode } from "./types.js"` keeps compiling.
  *
  * `"off"` exists for the caller's benefit, not the runtime's: models that fill
  * every optional parameter had no legal way to decline a single-value
- * `isolation` field and kept spawning worktrees they had just reasoned their
- * way out of (#231, #184). It is an input spelling only —
+ * `isolation` field and kept isolating when they had just reasoned their way
+ * out of it (#231, #184). It is an input spelling only —
  * `resolveAgentInvocationConfig` collapses it to `undefined`, so nothing
- * downstream sees a value other than `"worktree"`. In an agent file it is a
+ * downstream sees a value other than `"workspace"`. In an agent file it is a
  * genuine veto, since agent config outranks tool-call params.
  */
-export type IsolationMode = "worktree" | "off";
+export type { IsolationMode };
 
 /** Unified agent configuration — used for both default and user-defined agents. */
 export interface AgentConfig {
@@ -76,7 +78,7 @@ export interface AgentConfig {
   /** Persistent memory scope — agents with memory get a persistent directory and MEMORY.md */
   memory?: MemoryScope;
   /**
-   * Isolation mode — "worktree" runs the agent in a temporary git worktree,
+   * Isolation mode — "workspace" runs the agent in a temporary jj workspace,
    * "off" refuses one even when the caller asks (frontmatter outranks params).
    */
   isolation?: IsolationMode;
