@@ -508,7 +508,9 @@ test("the scan covers every surface and every exclusion", () => {
   // The subagents README is excluded as a published package's readme, and it no longer needs the
   // exclusion: its isolation docs name `jj workspace add` and `jj rebase`, so the scan would pass
   // on it either way. Asserted clean rather than left to the exclusion, so a git invocation cannot
-  // creep back in behind a path the walk never visits.
+  // creep back in behind a path the walk never visits. This one README is deliberately held to the
+  // workflow standard the rest of `EXCLUSIONS` exempts (`**/README.md`), because it is what an agent
+  // reads before running an isolated subagent: the stricter rule here is intended, not a leak.
   assert.ok(excluded("packages/pi-subagents/README.md"), "the subagents README is excluded by path");
   assert.ok(!all.includes("packages/pi-subagents/README.md"), "the subagents README must not be scanned");
   assert.deepEqual(

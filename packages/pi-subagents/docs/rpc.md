@@ -85,8 +85,8 @@ Every failure reaches the caller as `{ success: false, error }`, where `error` i
 | `SpawnOptions.cwd must be an absolute path: "<value>"` | `src/agent-manager.ts:85` |
 | `SpawnOptions.cwd does not exist: "<cwd>"` | `src/agent-manager.ts:91` |
 | `SpawnOptions.cwd is not a directory: "<cwd>"` | `src/agent-manager.ts:94` |
-| `Cannot run with isolation: "workspace" — not a jj workspace, or `jj workspace add` failed.` | `src/agent-manager.ts:979`, surfaced through `awaitStartup` |
-| jj failures during copy or teardown | `src/workspace.ts` — a failed copy comes back as `undefined` and becomes the message above; a failed teardown keeps the workspace and reports `hasChanges` without a bookmark |
+| ``Cannot run with isolation: "workspace" — not a jj workspace, or `jj workspace add` failed.`` | `src/agent-manager.ts:979`, surfaced through `awaitStartup` |
+| jj failures during copy or teardown | `src/workspace.ts` — a failed copy comes back as `undefined` and becomes the message above; a `status`/`diff` that cannot be read keeps the workspace and reports `hasChanges` with no bookmark |
 | `Agent not found` | stop — `src/cross-extension-rpc.ts:170` |
 | `Agent is owned by another agent or workflow` | stop — `:178` |
 | `Agent is not running` | stop — `:182`. The record exists, so it has already settled |

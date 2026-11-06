@@ -29,7 +29,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **The package speaks jj, not git.** pi-rex runs on jj — a wrapper directory holding a bare git
   store, with one colocated jj workspace per checkout — so every workflow instruction now names
-  jj: `jj workspace add --colocate` and `jj workspace root` for `git worktree add` and `git
+  jj: `jj workspace add` and `jj workspace root` for `git worktree add` and `git
   rev-parse --show-toplevel`, `jj commit -m` for `git add -A && git commit`, `jj bookmark set` plus
   `jj git push -b` for the branch-and-push pair, `jj git fetch` + `jj rebase -b @ -o main@origin`
   for `git pull`. The isolation skill is renamed `using-git-worktrees` →
@@ -43,7 +43,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   survives in two human-only places, both documented in `using-jj-workspaces`: `wt step
   copy-ignored --require-include` for the ignored-file gap a fresh workspace has, and the
   `git checkout <name>` re-attach line that gives `wt` back its branch view. A new
-  `test/no-git.test.mjs` fails on any git invocation reintroduced into the skills, the agent
+  `scripts/ci/no-git.test.mjs` fails on any git invocation reintroduced into the skills, the agent
   templates, the extensions or the SDD scripts, allowlisting those two lines by exact text.
 
 - **Worktrunk is retired; `djo` replaces it, and the no-git guard now covers the whole repo.** The two
