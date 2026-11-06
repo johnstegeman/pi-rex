@@ -105,7 +105,7 @@ describe("detectEnv", () => {
       // workspace.test.ts). Word-split stdout so a `killed` read that was
       // skipped would hand back a bogus id instead of an obvious "".
       const killedPi = {
-        exec: async (command: string, args: string[]) =>
+        exec: async (_command: string, args: string[]) =>
           args[0] === "log"
             ? { stdout: "zzzzzzzz\tbogus", stderr: "timeout", code: 0, killed: true }
             : { stdout: dir, stderr: "", code: 0, killed: false },

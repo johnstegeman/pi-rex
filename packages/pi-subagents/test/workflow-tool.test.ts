@@ -156,7 +156,7 @@ describe("createWorkflowHost — spawn mapping", () => {
       rootSessionId: "root-1",
     });
 
-    await host.spawnAgent(request({ isolation: "worktree" }));
+    await host.spawnAgent(request({ isolation: "workspace" }));
 
     const options = stub.spawnAndWait.mock.calls[0][4];
     // The worker speaks the old spelling; the manager gets the canonical one.
@@ -305,7 +305,7 @@ describe("createWorkflowHost — spawn mapping", () => {
 
     // `await` rather than `rejects`: a startup failure must land in the script
     // as a null, so the rest of a fan-out keeps going.
-    const result = await host.spawnAgent(request({ isolation: "worktree" }));
+    const result = await host.spawnAgent(request({ isolation: "workspace" }));
 
     expect(result.ok).toBe(false);
     expect(result.error).toMatch(/isolation: "workspace"/);
@@ -346,11 +346,11 @@ describe("createWorkflowHost — spawn mapping", () => {
       onActivity.mockClear();
     }
     // And nothing else: the manager legitimately receives `onSessionCreated`
-    // (and `onBeforeWorktreeCleanup` for a gated step), so every other `on*`
+    // (and `onBeforeWorkspaceCleanup` for a gated step), so every other `on*`
     // key here is a forwarding this mapping did not intend.
     expect(
       Object.keys(options)
-        .filter(k => k.startsWith("on") && k !== "onSessionCreated" && k !== "onBeforeWorktreeCleanup")
+        .filter(k => k.startsWith("on") && k !== "onSessionCreated" && k !== "onBeforeWorkspaceCleanup")
         .sort(),
     ).toEqual(["onAssistantUsage", "onToolActivity", "onTurnEnd"]);
   });
@@ -554,36 +554,36 @@ describe("createWorkflowHost — scopeModels", () => {
   });
 });
 
-describe("createWorkflowHost — worktree cwd propagation", () => {
-  let worktree: string;
+describe("createWorkflowHost — workspace cwd propagation", () => {
+  let workspace: string;
 
   beforeEach(() => {
     registerAgents(new Map());
-    worktree = mkdtempSync(join(tmpdir(), "wf-worktree-"));
+    workspace = mkdtempSync(join(tmpdir(), "wf-workspace-"));
   });
 
   afterEach(() => {
-    rmSync(worktree, { recursive: true, force: true });
+    rmSync(workspace, { recursive: true, force: true });
   });
 
   it("reports the directory the child ran in, so a gate verifies that tree", async () => {
     const stub = stubManager(() =>
       record({
-        workspace: { path: worktree, name: "pi-agent-a-0123abcd", bookmark: "pi-agent-a", baseChange: "sha", workPath: worktree },
+        workspace: { path: workspace, name: "pi-agent-a-0123abcd", bookmark: "pi-agent-a", baseChange: "sha", workPath: workspace },
       }),
     );
     const host = createWorkflowHost({ pi: {} as any, ctx: ctx(), manager: stub.manager });
 
-    const result = await host.spawnAgent(request({ isolation: "worktree" }));
+    const result = await host.spawnAgent(request({ isolation: "workspace" }));
 
-    expect(result.cwd).toBe(worktree);
+    expect(result.cwd).toBe(workspace);
   });
 
-  it("reports no cwd once the worktree has been torn down", async () => {
-    // The manager commits the child's changes to a branch and REMOVES the copy
-    // before spawnAndWait resolves. Handing that path to a gate would fail every
-    // gated worktree agent with a spawn error instead of a test result.
-    const gone = join(worktree, "already-removed");
+  it("reports no cwd once the workspace has been torn down", async () => {
+    // The manager bookmarks the child's changes and REMOVES the copy before
+    // spawnAndWait resolves. Handing that path to a gate would fail every
+    // gated workspace agent with a spawn error instead of a test result.
+    const gone = join(workspace, "already-removed");
     expect(existsSync(gone)).toBe(false);
     const stub = stubManager(() =>
       record({
@@ -592,12 +592,12 @@ describe("createWorkflowHost — worktree cwd propagation", () => {
     );
     const host = createWorkflowHost({ pi: {} as any, ctx: ctx(), manager: stub.manager });
 
-    const result = await host.spawnAgent(request({ isolation: "worktree" }));
+    const result = await host.spawnAgent(request({ isolation: "workspace" }));
 
     expect(result.cwd).toBeUndefined();
   });
 
-  it("reports no cwd for a child that never had a worktree", async () => {
+  it("reports no cwd for a child that never had a workspace", async () => {
     const stub = stubManager();
     const host = createWorkflowHost({ pi: {} as any, ctx: ctx(), manager: stub.manager });
 
@@ -659,18 +659,18 @@ describe("createWorkflowHost — abort, resume and gate", () => {
   });
 
   it("asks the manager for a pre-cleanup hook only when the agent is gated", async () => {
-    // The hook is how a gate reaches the child's worktree before it is deleted
-    // (see workflow-gate-worktree.test.ts). An ungated agent must not acquire
+    // The hook is how a gate reaches the child's workspace before it is deleted
+    // (see workflow-gate-workspace.test.ts). An ungated agent must not acquire
     // one: nothing would run in it, and the manager's settle path is shared
     // with every other spawn.
     const stub = stubManager();
     const host = createWorkflowHost({ pi: {} as any, ctx: ctx(), manager: stub.manager });
 
-    await host.spawnAgent(request({ isolation: "worktree" }));
-    expect(stub.spawnAndWait.mock.calls[0][4].onBeforeWorktreeCleanup).toBeUndefined();
+    await host.spawnAgent(request({ isolation: "workspace" }));
+    expect(stub.spawnAndWait.mock.calls[0][4].onBeforeWorkspaceCleanup).toBeUndefined();
 
-    await host.spawnAgent(request({ isolation: "worktree", gate: "npm test" }));
-    expect(stub.spawnAndWait.mock.calls[1][4].onBeforeWorktreeCleanup).toBeInstanceOf(Function);
+    await host.spawnAgent(request({ isolation: "workspace", gate: "npm test" }));
+    expect(stub.spawnAndWait.mock.calls[1][4].onBeforeWorkspaceCleanup).toBeInstanceOf(Function);
   });
 
   it("runs a gate through pi.exec in the child's own tree", async () => {
@@ -681,10 +681,10 @@ describe("createWorkflowHost — abort, resume and gate", () => {
       manager: stubManager().manager,
     });
 
-    const gate = await host.runGate?.("npm test", { agentId: "wf-agent-0", cwd: "/worktree" });
+    const gate = await host.runGate?.("npm test", { agentId: "wf-agent-0", cwd: "/workspace" });
 
     expect(gate).toEqual({ ok: true, output: "3 passing" });
-    expect(exec.mock.calls[0][2]).toMatchObject({ cwd: "/worktree" });
+    expect(exec.mock.calls[0][2]).toMatchObject({ cwd: "/workspace" });
   });
 
   it("falls back to the session's cwd when the child had no tree of its own", async () => {

@@ -1215,7 +1215,7 @@ export default function (pi: ExtensionAPI) {
         ctx.ui.notify(`Resuming ${target}`, "info");
       } catch (err) {
         // The type is already settled above, so what is left is a spawn-time
-        // failure: a strict worktree-isolation error, an unusable cwd.
+        // failure: a strict workspace-isolation error, an unusable cwd.
         ctx.ui.notify(
           `Could not resume ${target}: ${err instanceof Error ? err.message : String(err)}`,
           "warning",
@@ -1289,7 +1289,7 @@ export default function (pi: ExtensionAPI) {
         description: describeMention(mention.message),
         isBackground: true,
       });
-      // The agent may still be starting (a worktree copy is an awaited git
+      // The agent may still be starting (a workspace copy is an awaited jj
       // call) — report a failure that lands there as a failed start, not as a
       // "Started" toast for an agent that never ran.
       await manager.awaitStartup(id);
@@ -1675,7 +1675,7 @@ export default function (pi: ExtensionAPI) {
   // parameter that isn't declared — accepted (TypeBox sets no
   // `additionalProperties: false`) and then silently dropped by the resolver.
   // With no per-result note by design, the model would have every reason to go
-  // on reporting a `pi-agent-*` branch that was never created.
+  // on reporting a `pi-agent-*` bookmark that was never created.
   const isolationGuideline = isWorkspaceIsolationEnabled()
     ? `\n- Use isolation: "workspace" to give the agent its own jj workspace (safe parallel file modifications); leave it unset, or pass "off", for none. The workspace is removed when the agent finishes; if it made changes, they are bookmarked and the bookmark is named in the result.`
     : "";
@@ -2025,7 +2025,7 @@ Terse command-style prompts produce shallow, generic work.
       const customConfig = getAgentConfig(subagentType);
 
       const resolvedConfig = resolveAgentInvocationConfig(customConfig, params, {
-        worktreeAllowed: isWorkspaceIsolationEnabled(),
+        workspaceAllowed: isWorkspaceIsolationEnabled(),
         defaultRunInBackground: getBackgroundByDefault(),
       });
 
@@ -2356,8 +2356,8 @@ Terse command-style prompts produce shallow, generic work.
           attachTranscript(record, id);
         }
 
-        // With isolation: "worktree" the agent isn't running yet — the repo
-        // copy is an awaited git call. Wait for it here, after the synchronous
+        // With isolation: "workspace" the agent isn't running yet — the repo
+        // copy is an awaited jj call. Wait for it here, after the synchronous
         // wiring above, so a strict-isolation failure still fails THIS tool
         // call instead of being reported as a subagent that ran (#179).
         await manager.awaitStartup(id);
@@ -3875,10 +3875,10 @@ run_in_background: <pin this agent to background (true) or foreground (false). O
 output_transcript: <false to write no transcript file or path for this agent. Independent of persist_session. Default: true>
 isolated: <true for no extension/MCP tools, only built-in tools. Default: false>
 memory: <"user" (global), "project" (per-project), or "local" (gitignored per-project) for persistent memory. Omit for none>${
-      // Offering the field on a project that turned worktrees off would bake a
-      // request that is refused at spawn time into a file that outlives the
-      // session — the #231 pathology (models fill the fields they are shown)
-      // one layer up. Built per invocation, so this read is live.
+      // Offering the field on a project that turned workspace isolation off
+      // would bake a request that is refused at spawn time into a file that
+      // outlives the session — the #231 pathology (models fill the fields they
+      // are shown) one layer up. Built per invocation, so this read is live.
       isWorkspaceIsolationEnabled()
         ? `\nisolation: <"workspace" to run in an isolated jj workspace; "off" to refuse one even when the caller asks. Omit for normal>`
         : ""
@@ -4216,10 +4216,10 @@ Write the file using the write tool. Only write the file, nothing else.`;
           values: ["on", "off"],
         },
         {
-          id: "worktreeIsolation",
-          label: "Worktree isolation",
+          id: "workspaceIsolation",
+          label: "Workspace isolation",
           description:
-            "Allow isolation: worktree to copy the repo. Off refuses worktrees on every path immediately — for repos where a copy costs too much time or disk — and drops the `isolation` param from the Agent tool spec on next pi session.",
+            "Allow isolation: workspace to copy the repo. Off refuses workspaces on every path immediately — for repos where a copy costs too much time or disk — and drops the `isolation` param from the Agent tool spec on next pi session.",
           currentValue: isWorkspaceIsolationEnabled() ? "on" : "off",
           values: ["on", "off"],
         },
@@ -4428,14 +4428,14 @@ Write the file using the write tool. Only write the file, nothing else.`;
         const enabled = value === "on";
         setOutputTranscriptDefault(enabled);
         notifyApplied(ctx, `Output transcript ${enabled ? "enabled" : "disabled"} by default`);
-      } else if (id === "worktreeIsolation") {
+      } else if (id === "workspaceIsolation") {
         const enabled = value === "on";
         setWorkspaceIsolationEnabled(enabled);
         // The refusal is live, but the tool schema is built at registration, so
         // the isolation parameter only appears/disappears next session.
         notifyApplied(
           ctx,
-          `Worktree isolation ${enabled ? "enabled" : "disabled"}. Tool parameter updates on next pi session.`,
+          `Workspace isolation ${enabled ? "enabled" : "disabled"}. Tool parameter updates on next pi session.`,
         );
       } else if (id === "toolDescriptionMode") {
         setToolDescriptionMode(value as ToolDescriptionMode);

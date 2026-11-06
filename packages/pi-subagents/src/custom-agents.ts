@@ -299,7 +299,7 @@ function parseMemory(val: unknown): MemoryScope | undefined {
  * Parse the `isolation` frontmatter field.
  *
  * The mapping itself lives in `normaliseIsolation` (isolation.ts), so a file
- * written with the pre-0.5 spelling `worktree` reaches the rest of the system as
+ * written with the pre-0.5 spelling reaches the rest of the system as
  * `workspace` — parsing it to `undefined` here would run the agent unisolated
  * while its author asked for a copy.
  *

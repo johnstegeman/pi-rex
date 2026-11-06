@@ -154,7 +154,7 @@ describe("child-safe nested Agent tools", () => {
   });
 
   it("resolves nested types without touching the process-global registry", async () => {
-    // A worktree-isolated parent hands its own config root down. Resolving from
+    // A workspace-isolated parent hands its own config root down. Resolving from
     // it must not swap the registry the main session and every other agent read.
     const otherCwd = mkdtempSync(join(tmpdir(), "nested-tools-config-"));
     const otherAgentDir = join(otherCwd, ".pi", "agents");

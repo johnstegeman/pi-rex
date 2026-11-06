@@ -252,19 +252,19 @@ describe("agent-runner final output capture", () => {
     const { session } = createSession("CONFIGURED");
     createAgentSession.mockResolvedValue({ session });
 
-    await runAgent(ctx, "Explore", "Say CONFIGURED", { pi, cwd: "/tmp/worktree" });
+    await runAgent(ctx, "Explore", "Say CONFIGURED", { pi, cwd: "/tmp/workspace" });
 
     expect(getAgentDir).toHaveBeenCalledTimes(1);
     expect(defaultResourceLoaderCtor).toHaveBeenCalledWith(expect.objectContaining({
-      cwd: "/tmp/worktree",
+      cwd: "/tmp/workspace",
       agentDir: "/mock/agent-dir",
     }));
-    expect(settingsManagerCreate).toHaveBeenCalledWith("/tmp/worktree", "/mock/agent-dir");
+    expect(settingsManagerCreate).toHaveBeenCalledWith("/tmp/workspace", "/mock/agent-dir");
     // Same claim as before `rememberAgents` flipped the default — the effective
     // cwd reaches the session manager — now via the persistent constructor.
-    expect(sessionManagerCreate).toHaveBeenCalledWith("/tmp/worktree", undefined, expect.anything());
+    expect(sessionManagerCreate).toHaveBeenCalledWith("/tmp/workspace", undefined, expect.anything());
     expect(createAgentSession).toHaveBeenCalledWith(expect.objectContaining({
-      cwd: "/tmp/worktree",
+      cwd: "/tmp/workspace",
       agentDir: "/mock/agent-dir",
     }));
   });
@@ -274,7 +274,7 @@ describe("agent-runner final output capture", () => {
     const { session } = createSession("ISOLATED");
     createAgentSession.mockResolvedValue({ session });
 
-    await runAgent(ctx, "Explore", "Say ISOLATED", { pi, cwd: "/ws/copy", worktreeBase: "/repo" });
+    await runAgent(ctx, "Explore", "Say ISOLATED", { pi, cwd: "/ws/copy", workspaceBase: "/repo" });
     expect(vi.mocked(buildAgentPrompt).mock.lastCall![4]).toMatchObject({ workspaceBase: "/repo" });
 
     await runAgent(ctx, "Explore", "Say ISOLATED", { pi });

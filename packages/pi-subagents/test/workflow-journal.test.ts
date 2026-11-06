@@ -62,7 +62,7 @@ describe("journalKey", () => {
       journalKey({ ...base, model: "haiku" }),
       journalKey({ ...base, agentType: "Explore" }),
       journalKey({ ...base, effort: "high" }),
-      journalKey({ ...base, isolation: "worktree" }),
+      journalKey({ ...base, isolation: "workspace" }),
       journalKey({ ...base, gate: "npm test" }),
       journalKey({ ...base, label: "one" }),
     ]);

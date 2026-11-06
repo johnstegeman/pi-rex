@@ -224,7 +224,7 @@ describe("toolDescriptionMode", () => {
   });
 
   it("{{isolationGuideline}} expands to the empty string when workspace isolation is disabled", () => {
-    const tools = setup({ toolDescriptionMode: "custom", worktreeIsolation: false }, () => {
+    const tools = setup({ toolDescriptionMode: "custom", workspaceIsolation: false }, () => {
       writeFileSync(join(tmpDir, ".pi", "agent-tool-description.md"), "RULES:{{isolationGuideline}}\nEND");
     });
     const desc: string = tools.get("Agent").description;
@@ -298,14 +298,14 @@ describe("toolDescriptionMode", () => {
     });
   });
 
-  // The schema half of `worktreeIsolation: false` shipped without the prose
+  // The schema half of `workspaceIsolation: false` shipped without the prose
   // half: `isolationParam` dropped the field while both descriptions kept
   // telling the model to pass it. Nothing rejects the undeclared key (TypeBox
   // sets no additionalProperties: false) and, by design, nothing notes the
   // downgrade on the result — so the model had every reason to report a
   // `pi-agent-*` branch that was never created. Schema and prose have to move
   // together, which is why both are asserted here.
-  describe("worktreeIsolation gates the isolation parameter and its prose", () => {
+  describe("workspaceIsolation gates the isolation parameter and its prose", () => {
     const props = (tools: Map<string, any>) =>
       Object.keys(tools.get("Agent").parameters?.properties ?? {});
 
@@ -315,8 +315,8 @@ describe("toolDescriptionMode", () => {
       expect(tools.get("Agent").description).toContain('Use isolation: "workspace"');
     });
 
-    it("drops both when worktree isolation is disabled", () => {
-      const tools = setup({ worktreeIsolation: false });
+    it("drops both when workspace isolation is disabled", () => {
+      const tools = setup({ workspaceIsolation: false });
       const names = props(tools);
       expect(names).not.toContain("isolation");
       expect(tools.get("Agent").description).not.toContain("isolation");
@@ -330,7 +330,7 @@ describe("toolDescriptionMode", () => {
     });
 
     it("compact mode says nothing about isolation when disabled", () => {
-      const tools = setup({ toolDescriptionMode: "compact", worktreeIsolation: false });
+      const tools = setup({ toolDescriptionMode: "compact", workspaceIsolation: false });
       expect(tools.get("Agent").description).not.toContain("isolation");
       // The bullet above it survives — the gate trims a suffix, not the list.
       expect(tools.get("Agent").description).toContain("resume continues a previous agent by ID or handle");

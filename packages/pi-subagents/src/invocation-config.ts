@@ -85,7 +85,7 @@ interface ResolveOptions {
    * while this one is the user opting out, and throwing would break exactly the
    * calls the `"off"` value exists to tolerate. Defaults to allowed.
    */
-  worktreeAllowed?: boolean;
+  workspaceAllowed?: boolean;
   /**
    * What an unqualified spawn means — neither the call nor the agent file said.
    *
@@ -129,7 +129,7 @@ export function resolveAgentInvocationConfig(
   // "worktree" is honoured and everything downstream then sees "workspace" or
   // nothing at all.
   const requested = normaliseIsolation(agentConfig?.isolation ?? params.isolation);
-  const isolation = requested === "workspace" && opts?.worktreeAllowed !== false ? "workspace" : undefined;
+  const isolation = requested === "workspace" && opts?.workspaceAllowed !== false ? "workspace" : undefined;
 
   const overriddenThinking = agentConfig?.thinking != null && params.thinking != null
     && agentConfig.thinking !== params.thinking

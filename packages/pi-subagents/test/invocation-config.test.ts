@@ -129,12 +129,12 @@ describe("resolveAgentInvocationConfig", () => {
   });
 
   it("drops workspace isolation when the project disallows it", () => {
-    const resolved = resolveAgentInvocationConfig(makeConfig({ isolation: "workspace" }), { isolation: "workspace" }, { worktreeAllowed: false });
+    const resolved = resolveAgentInvocationConfig(makeConfig({ isolation: "workspace" }), { isolation: "workspace" }, { workspaceAllowed: false });
     expect(resolved.isolation).toBeUndefined();
   });
 
   it("keeps workspace isolation when the project allows it", () => {
-    const resolved = resolveAgentInvocationConfig(makeConfig({ isolation: "workspace" }), {}, { worktreeAllowed: true });
+    const resolved = resolveAgentInvocationConfig(makeConfig({ isolation: "workspace" }), {}, { workspaceAllowed: true });
     expect(resolved.isolation).toBe("workspace");
   });
 });

@@ -376,7 +376,7 @@ interface SpawnOptions {
    * already failing, and delaying cleanup there would leak a copy for no gain.
    * A rejection is swallowed — the hook can never keep the workspace alive.
    */
-  onBeforeWorktreeCleanup?: (worktreePath: string) => Promise<void>;
+  onBeforeWorkspaceCleanup?: (workspacePath: string) => Promise<void>;
   /** Resolved invocation snapshot captured for UI display. */
   invocation?: AgentInvocation;
   /** Parent abort signal — when aborted, the subagent is also stopped. */
@@ -622,8 +622,8 @@ export class AgentManager {
    * Spawn an agent and return its ID immediately (for background use).
    * If the concurrency limit is reached, the agent is queued.
    *
-   * The id comes back synchronously, but with `isolation: "worktree"` the agent
-   * is not running yet when it does — the repo copy is an awaited git call.
+   * The id comes back synchronously, but with `isolation: "workspace"` the agent
+   * is not running yet when it does — the repo copy is an awaited jj call.
    * Callers that must fail a tool call on a startup failure await
    * `awaitStartup(id)`; everyone else sees it on the record (status "error").
    */
@@ -792,7 +792,7 @@ export class AgentManager {
 
   /**
    * Resolves once the agent is actually running, and rejects with the startup
-   * failure (strict worktree isolation) that `spawn()` used to throw before the
+   * failure (strict workspace isolation) that `spawn()` used to throw before the
    * repo copy became async. Resolves immediately for an agent that is already
    * running, still queued, or unknown — so callers can await it unconditionally.
    *
@@ -969,7 +969,8 @@ export class AgentManager {
     let workspaceCwd: string | undefined;
     // Normalised, not compared: cross-extension RPC forwards its options
     // unvalidated, so a caller written before the rename still arrives here
-    // with "worktree" and must isolate rather than silently run unisolated.
+    // with the pre-0.5 spelling and must isolate rather than silently run
+    // unisolated.
     if (normaliseIsolation(options.isolation) === "workspace" && isWorkspaceIsolationEnabled()) {
       const ws = await createWorkspace(pi, baseCwd, id);
       if (!ws) {
@@ -1068,7 +1069,7 @@ export class AgentManager {
       cwd: workspaceCwd ?? customCwd,
       // Set iff a workspace was created (see above) — names the directory the
       // copy came from, so the prompt can tell the agent not to work there.
-      worktreeBase: workspaceCwd ? baseCwd : undefined,
+      workspaceBase: workspaceCwd ? baseCwd : undefined,
       configCwd: options.configCwd ?? (customCwd !== undefined ? ctx.cwd : undefined),
       signal: record.abortController!.signal,
       onToolActivity: (activity) => {
@@ -1187,9 +1188,9 @@ export class AgentManager {
           // The one moment the child's tree still exists and the child is done
           // writing to it. try/catch, not decoration: a hook that throws must
           // not leave the workspace behind.
-          if (options.onBeforeWorktreeCleanup) {
+          if (options.onBeforeWorkspaceCleanup) {
             try {
-              await options.onBeforeWorktreeCleanup(record.workspace.path);
+              await options.onBeforeWorkspaceCleanup(record.workspace.path);
             } catch { /* ignore — never block cleanup */ }
           }
           const wsResult = await cleanupWorkspace(pi, baseCwd, record.workspace, options.description);

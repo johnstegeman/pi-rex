@@ -1103,9 +1103,9 @@ describe("AgentManager — a run that announced a session and then failed", () =
 
 // The workspace is bookmarked and deleted inside the settle path, so a caller
 // holding the finished record can no longer see what the child wrote.
-// `onBeforeWorktreeCleanup` is the one window where it still exists — a workflow
+// `onBeforeWorkspaceCleanup` is the one window where it still exists — a workflow
 // `gate` runs there, and a gate pointed at the wrong tree is worse than none.
-describe("AgentManager — onBeforeWorktreeCleanup", () => {
+describe("AgentManager — onBeforeWorkspaceCleanup", () => {
   let manager: AgentManager;
   const ws = workspaceInfo();
 
@@ -1139,7 +1139,7 @@ describe("AgentManager — onBeforeWorktreeCleanup", () => {
     await manager.spawnAndWait(mockPi, mockCtx, "X", "test", {
       description: "test",
       isolation: "workspace",
-      onBeforeWorktreeCleanup: async (path) => {
+      onBeforeWorkspaceCleanup: async (path) => {
         order.push("hook");
         seen.push(path);
       },
@@ -1158,7 +1158,7 @@ describe("AgentManager — onBeforeWorktreeCleanup", () => {
     const { record } = await manager.spawnAndWait(mockPi, mockCtx, "X", "test", {
       description: "test",
       isolation: "workspace",
-      onBeforeWorktreeCleanup: async () => {
+      onBeforeWorkspaceCleanup: async () => {
         order.push("hook");
         throw new Error("gate blew up");
       },
@@ -1185,7 +1185,7 @@ describe("AgentManager — onBeforeWorktreeCleanup", () => {
       manager.spawnAndWait(mockPi, mockCtx, "X", "test", {
         description: "test",
         isolation: "workspace",
-        onBeforeWorktreeCleanup: async () => {
+        onBeforeWorkspaceCleanup: async () => {
           order.push("hook");
         },
       }),
@@ -1211,7 +1211,7 @@ describe("AgentManager — onBeforeWorktreeCleanup", () => {
       description: "stopped",
       isBackground: true,
       isolation: "workspace",
-      onBeforeWorktreeCleanup: async () => {
+      onBeforeWorkspaceCleanup: async () => {
         order.push("hook");
       },
     });
@@ -1229,7 +1229,7 @@ describe("AgentManager — onBeforeWorktreeCleanup", () => {
     manager = new AgentManager();
     await manager.spawnAndWait(mockPi, mockCtx, "X", "test", {
       description: "test",
-      onBeforeWorktreeCleanup: async () => {
+      onBeforeWorkspaceCleanup: async () => {
         order.push("hook");
       },
     });
@@ -1257,7 +1257,7 @@ describe("AgentManager — workspaceIsolation: false refuses workspaces", () => 
     manager = new AgentManager();
     const id = manager.spawn(mockPi, mockCtx, "general-purpose", "test", {
       description: "test",
-      isolation: "worktree",
+      isolation: "workspace",
     });
 
     // Downgraded, not rejected — the user opted out, so the call still runs.
@@ -1276,7 +1276,7 @@ describe("AgentManager — workspaceIsolation: false refuses workspaces", () => 
     // is an awaited jj call.
     const id = manager.spawn(mockPi, mockCtx, "general-purpose", "test", {
       description: "test",
-      isolation: "worktree",
+      isolation: "workspace",
     });
     await expect(manager.awaitStartup(id)).rejects.toThrow(/isolation: "workspace"/);
   });
@@ -1355,7 +1355,7 @@ describe("AgentManager — SpawnOptions.cwd passthrough (#96)", () => {
     // scoping survives isolation. Config still anchored to the parent.
     expect(runAgent).toHaveBeenCalledWith(
       mockCtx, "general-purpose", "test",
-      expect.objectContaining({ cwd: "/ws/copy/packages/api", configCwd: "/tmp", worktreeBase: "/" }),
+      expect.objectContaining({ cwd: "/ws/copy/packages/api", configCwd: "/tmp", workspaceBase: "/" }),
     );
     expect(cleanupWorkspace).toHaveBeenCalledWith(mockPi, "/", expect.anything(), "test");
   });
@@ -1384,10 +1384,10 @@ describe("AgentManager — SpawnOptions.cwd passthrough (#96)", () => {
     expect(opts.configCwd).toBeUndefined();
     // The copy came from the parent session's cwd — that is what the prompt
     // must name as off-limits (#187).
-    expect(opts.worktreeBase).toBe("/tmp");
+    expect(opts.workspaceBase).toBe("/tmp");
   });
 
-  it("no workspace — no worktreeBase, so no isolation block in the prompt", async () => {
+  it("no workspace — no workspaceBase, so no isolation block in the prompt", async () => {
     vi.mocked(runAgent).mockClear();
     resolvedRun();
 
@@ -1395,7 +1395,7 @@ describe("AgentManager — SpawnOptions.cwd passthrough (#96)", () => {
     const id = manager.spawn(mockPi, mockCtx, "general-purpose", "test", { description: "test" });
     await manager.getRecord(id)!.promise;
 
-    expect(vi.mocked(runAgent).mock.lastCall![3].worktreeBase).toBeUndefined();
+    expect(vi.mocked(runAgent).mock.lastCall![3].workspaceBase).toBeUndefined();
   });
 
   it("passes `workflow` to the runner exactly when the spawn carries a workflowId", async () => {

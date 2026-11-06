@@ -10,7 +10,8 @@
  * workspace copy can take seconds, and a session that spawns several isolated
  * agents at once would otherwise serialize them all on the TUI's event loop.
  *
- * jj replaces git worktrees here for two reasons that are not cosmetic:
+ * Copying with `jj workspace add` replaces the old git-side mechanism for two
+ * reasons that are not cosmetic:
  * `jj workspace forget` discards edits the agent never snapshotted (hence the
  * mandatory `status` first), and the work predicate has to span the whole change
  * chain, because a child that runs `jj commit` leaves `@` empty and its work in
@@ -297,9 +298,9 @@ export async function cleanupWorkspace(
 /**
  * Forget a workspace and delete its directory.
  *
- * Forgetting removes jj's registration (and the git worktree entry jj made for
- * it, in a colocated repo). The forget is best effort: a registration that is
- * already gone is not a failure, and the directory must go either way.
+ * Forgetting removes jj's registration (and the entry jj keeps for it under
+ * `.git`, in a colocated repo). The forget is best effort: a registration that
+ * is already gone is not a failure, and the directory must go either way.
  */
 export async function forgetWorkspace(
   pi: ExtensionAPI,

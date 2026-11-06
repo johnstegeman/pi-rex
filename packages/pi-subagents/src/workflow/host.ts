@@ -18,17 +18,17 @@
  *   - **agent type and model.** Resolved through `resolveSpawnType` and
  *     `getAgentConfig` — the same dispatch the `Agent` tool uses — so a
  *     workflow and a tool call disagree about nothing.
- *   - **failure.** A strict worktree-isolation failure throws out of
+ *   - **failure.** A strict workspace-isolation failure throws out of
  *     `spawnAndWait`; the script must see that as an agent that failed
  *     (`{ok: false}` → `null`), not as an unhandled rejection that takes the
  *     run down.
  *   - **when a `gate` runs.** For an isolated child it cannot wait until the
- *     spawn resolves: the manager commits the worktree to a branch and deletes
+ *     spawn resolves: the manager bookmarks the workspace's changes and deletes
  *     the copy inside the child's own settle, so by then the only tree left to
  *     run `npm test` in is the main one — which would report on code the child
- *     never wrote. So the gate runs from `onBeforeWorktreeCleanup`, inside that
+ *     never wrote. So the gate runs from `onBeforeWorkspaceCleanup`, inside that
  *     settle, and the verdict travels back on the spawn result. `runGate` still
- *     exists for a child that had no worktree; the runtime uses whichever of
+ *     exists for a child that had no workspace; the runtime uses whichever of
  *     the two happened, never both.
  */
 
@@ -74,13 +74,12 @@ export interface WorkflowHostOptions {
 /**
  * Where the child worked, when that directory still exists.
  *
- * The guard is not defensive padding. `cleanupWorktree` commits the child's
- * changes to a branch and *removes* the copy before `spawnAndWait` resolves, so
- * an isolated child's worktree is normally already gone by the time a result is
- * built. That is exactly why a gate cannot wait until here — it runs from
- * `onBeforeWorktreeCleanup` instead — and why this reports nothing rather than
+ * The guard is not defensive padding. `cleanupWorkspace` bookmarks the child's
+ * changes and *removes* the copy before `spawnAndWait` resolves, so an isolated
+ * child's workspace is normally already gone by the time a result is built. That is exactly why a gate cannot wait until here — it runs from
+ * `onBeforeWorkspaceCleanup` instead — and why this reports nothing rather than
  * a path that no longer exists: handing a stale path to a command would fail
- * every gated worktree agent with a spawn error instead of a test result.
+ * every gated workspace agent with a spawn error instead of a test result.
  */
 function childCwd(record: AgentRecord): string | undefined {
   // `path`, not `workPath`: a workflow spawn never passes a cwd, so the manager
@@ -138,7 +137,7 @@ function toSpawnResult(record: AgentRecord): WorkflowSpawnResult {
       ...common,
       ok: true,
       // The schema'd payload when there is one: `result` is prose, and for a
-      // worktree child it has had the branch note appended, so it would not
+      // workspace child it has had the bookmark note appended, so it would not
       // parse. A child asked for a schema that produced none never reaches
       // here — `runAgent` reports that through `failure`.
       text: record.structuredJson ?? record.result ?? "",
@@ -271,21 +270,21 @@ export function createWorkflowHost(deps: WorkflowHostOptions): WorkflowHost {
       };
       const command = request.gate;
       /**
-       * Verify the child's work while its worktree still exists.
+       * Verify the child's work while its workspace still exists.
        *
        * The manager destroys that copy inside the child's own settle, so this
        * is the last (and only) moment at which `npm test` can mean "the code
        * this child just wrote" rather than "whatever is in the main tree".
        */
-      const onBeforeWorktreeCleanup =
+      const onBeforeWorkspaceCleanup =
         command === undefined
           ? undefined
-          : async (worktreePath: string): Promise<void> => {
+          : async (workspacePath: string): Promise<void> => {
               // A failed child's gate is never consulted — the runtime reports
               // the child's own failure — so running it would be pure cost.
               if (spawnedId === undefined || !succeeded(manager.getRecord(spawnedId))) return;
               try {
-                gate = await executeGate(command, worktreePath);
+                gate = await executeGate(command, workspacePath);
               } catch (error) {
                 gate = { ok: false, output: error instanceof Error ? error.message : String(error) };
               }
@@ -336,15 +335,16 @@ export function createWorkflowHost(deps: WorkflowHostOptions): WorkflowHost {
             onTurnEnd: () => request.onActivity?.(),
             onAssistantUsage: () => request.onActivity?.(),
             ...(request.schema !== undefined ? { structuredOutput: request.schema } : {}),
-            // The worker still speaks the pre-0.5 spelling; the manager takes
-            // the canonical one. Normalised here, at the one boundary between
-            // them, so neither side has to know what the other calls it.
+            // The worker has already canonicalised the spelling; this runs it
+            // through the same mapping anyway, because this is the boundary the
+            // manager sits behind and a host is a public seam. An unresolvable
+            // value cannot reach here — the worker rejected it at the call.
             ...(request.isolation !== undefined
               ? { isolation: normaliseIsolation(request.isolation) }
               : {}),
             ...(deps.signal !== undefined ? { signal: deps.signal } : {}),
             ...(deps.rootSessionId !== undefined ? { rootSessionId: deps.rootSessionId } : {}),
-            ...(onBeforeWorktreeCleanup !== undefined ? { onBeforeWorktreeCleanup } : {}),
+            ...(onBeforeWorkspaceCleanup !== undefined ? { onBeforeWorkspaceCleanup } : {}),
           },
           id => {
             spawnedId = id;
@@ -360,7 +360,7 @@ export function createWorkflowHost(deps: WorkflowHostOptions): WorkflowHost {
         );
         return { ...toSpawnResult(record), ...(gate !== undefined ? { gate } : {}) };
       } catch (error) {
-        // Strict worktree isolation rejects out of `awaitStartup` — the child
+        // Strict workspace isolation rejects out of `awaitStartup` — the child
         // never ran. That is this agent's failure, not the run's: the script
         // sees `null` and its siblings carry on.
         return { ok: false, error: error instanceof Error ? error.message : String(error) };
@@ -413,9 +413,9 @@ export function createWorkflowHost(deps: WorkflowHostOptions): WorkflowHost {
     },
 
     // Reached only for a gate the spawn did not already run — a child with no
-    // worktree of its own, or a host wired without the pre-cleanup hook.
+    // workspace of its own, or a host wired without the pre-cleanup hook.
     async runGate(command, gate) {
-      // The child's worktree when it had one and it survived; otherwise the
+      // The child's workspace when it had one and it survived; otherwise the
       // session's own directory, which is where a non-isolated child worked.
       return await executeGate(command, gate.cwd ?? ctx.cwd);
     },

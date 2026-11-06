@@ -156,7 +156,7 @@ function formatRecord(record: AgentRecord, position: ResultPosition): string {
 /** Build child-safe orchestration tools scoped to one parent agent instance. */
 export function createNestedSubagentTools(context: NestedToolContext): ToolDefinition[] {
   // Agents resolve from a registry built for THIS branch's config root (under
-  // worktree isolation, the copy). Never via registerAgents — that is
+  // workspace isolation, the copy). Never via registerAgents — that is
   // process-global state shared with the main session and every other agent.
   const loadRegistry = () => buildAgentRegistry(loadCustomAgents(context.configCwd));
   const allowedTypesIn = (registry: Map<string, AgentConfig>): Set<string> | undefined =>
@@ -236,7 +236,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
       // Foreground regardless of `backgroundByDefault` — see the reasoning on
       // ResolveOptions. An explicit `true` here still opts in.
       const invocation = resolveAgentInvocationConfig(config, params, {
-        worktreeAllowed: isWorkspaceIsolationEnabled(),
+        workspaceAllowed: isWorkspaceIsolationEnabled(),
         defaultRunInBackground: false,
       });
       let model = ctx.model;
@@ -337,10 +337,10 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
       // `ctx` is forwarded to the manager unmodified, never captured at tool-build
       // time: each AgentSession builds its own ExtensionRunner from that session's
       // cwd/sessionManager/modelRegistry, so this is the CHILD's context. Capturing
-      // one earlier would silently give a grandchild the wrong worktree base, the
+      // one earlier would silently give a grandchild the wrong workspace base, the
       // wrong conversation under inherit_context, and the wrong inherited model.
       //
-      // spawn() throws on strict worktree-isolation failure and cwd validation —
+      // spawn() throws on strict workspace-isolation failure and cwd validation —
       // report it as a tool error, like the top-level Agent tool does, instead of
       // letting it escape into the child's turn.
       try {
@@ -352,7 +352,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
           // Synchronous, before the event loop yields — onSessionCreated fires
           // asynchronously inside runAgent, so the file is attached in time.
           attachTranscript(id);
-          // Worktree isolation starts the agent asynchronously; surface its
+          // Workspace isolation starts the agent asynchronously; surface its
           // failure as a tool error, like the synchronous throw used to.
           await context.manager.awaitStartup(id);
           return textResult(`Nested agent started in background. Agent ID: ${id}`);

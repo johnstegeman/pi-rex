@@ -86,7 +86,7 @@ describe("Agent startup failures fail the tool call (#179)", () => {
             prompt: "do it",
             description: "workspace probe",
             subagent_type: "general-purpose",
-            isolation: "worktree",
+            isolation: "workspace",
             run_in_background: background,
           },
           undefined, undefined, ctx(),
