@@ -91,9 +91,10 @@ export function createMoleculeWidgetController({
         return;
       }
       const width = surface.width();
-      // The pane reports its geometry after the first refresh. Until it lands there is
-      // nothing to draw into, so publish nothing (never a zero-width frame): the bridge
-      // calls render() again the moment geometry arrives.
+      // The pane surface answers a fallback width until the pane reports its own, so the first frame
+      // is drawn at that and repainted at the real width when the report lands. This guard is for
+      // callers that can answer a non-positive width (a TUI surface that has no columns yet): never
+      // publish a zero-width frame, and let their next render catch up.
       if (!(width > 0)) return;
       surface.publish(moleculeWidgetLines(activeMolecule, width - 1, theme, { maxLines: PANE_ROWS }));
     } catch (err) {

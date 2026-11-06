@@ -98,11 +98,18 @@ in-TUI widget.
 
 Before doing anything else, a pi process asks Rex whether **this window** already contains a
 block labelled `superpowers-widget`, and asks again before every frame it publishes. Found means
-it is not the owner: it issues no `bd` query, creates nothing, and draws nothing. That single
-check covers all three duplicate cases the human named — subagent children (which run in the
-parent's own window by construction), extra splits in the same tab, and a second workflow
-started elsewhere in the tab. The first check is read-only: it makes no layer, because the pane
-is born on the first frame there is something to show (§5), not at pi startup.
+it is not the owner: it creates nothing and draws nothing, and the first, read-only form of the
+question — asked before the process binds a controller at all — is also what keeps it from
+issuing any `bd` query. That single check covers all three duplicate cases the human named —
+subagent children (which run in the parent's own window by construction), extra splits in the
+same tab, and a second workflow started elsewhere in the tab. The first check is read-only: it
+makes no layer, because the pane is born on the first frame there is something to show (§5), not
+at pi startup.
+
+A process that bound first and later stood down is the one exception, and it is deliberate: it
+keeps its controller and keeps refreshing `bd` on each trigger, because that is what lets it
+notice the tab is free and adopt the widget without a restart. Standing down costs it the frames,
+not the queries.
 
 There is no lockfile and no stale-lock recovery, because the lock *is* the thing being locked.
 When the pane's program exits, the block is gone and the next process may claim. The check runs
