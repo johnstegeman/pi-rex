@@ -2041,20 +2041,29 @@ export class AgentManager {
     this.startups.clear();
     if (pi) {
       // Prune leftover workspaces, each repo with ONLY the names this manager
-      // created for records that have already SETTLED. Two independent reasons
-      // the set is that narrow. Never a pattern match: a live agent-named
-      // workspace may belong to a concurrent pi session, and forgetting it
-      // would discard that agent's work. Never a still-running record either:
-      // dispose aborts the run a few lines below and its teardown has not run
-      // yet, so the workspace is the only copy of everything the agent wrote —
-      // `pruneWorkspaces` forgets (and deletes) whatever it is handed.
+      // created for records whose run has SETTLED **and whose teardown has
+      // finished**. Two independent reasons the set is that narrow. Never a
+      // pattern match: a live agent-named workspace may belong to a concurrent
+      // pi session, and forgetting it would discard that agent's work. Never a
+      // record that is not finished either — not still running (dispose aborts
+      // it a few lines below and its teardown has not started), and not settled
+      // but mid-teardown, because status settles before the awaited
+      // `cleanupWorkspace` runs. Either way the prune would delete the directory
+      // under an in-flight `jj -R <path>`, and `pruneWorkspaces` forgets (and
+      // deletes) whatever it is handed. `workspaceResult` is the "teardown
+      // finished" flag: it is set on every path `cleanupWorkspace` returns from.
       // Detached: dispose runs on the shutdown path, which cannot wait for jj.
       // Started before the awaited shutdown below rather than after it, so the
       // jj calls have that window to finish in instead of racing the process
       // exit that follows.
       const live = new Set(
         records
-          .filter((record) => record.status === "running" || record.status === "queued")
+          .filter(
+            (record) =>
+              record.status === "running" ||
+              record.status === "queued" ||
+              (record.workspace !== undefined && record.workspaceResult === undefined),
+          )
           .map((record) => record.workspace?.name)
           .filter((name): name is string => name !== undefined),
       );

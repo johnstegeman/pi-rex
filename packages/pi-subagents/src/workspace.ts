@@ -352,13 +352,15 @@ const AGENT_WORKSPACE = /^pi-agent-.+-[0-9a-f]{8}$/;
  * Forget workspaces this manager created, plus agent-named ones whose directory
  * is already gone.
  *
- * Never by name pattern alone, and never while the directory still exists: a
- * live agent-named workspace may belong to another pi session's running agent,
- * and forgetting it would discard that agent's work (its `jj -R <path>` errors
- * the moment the registration is gone, and its unsnapshotted edits go with it).
- * A leftover from a crash mid-run — registration *and* directory both present —
- * is therefore left in place deliberately, for a human to drop: `jj workspace
- * forget <name>`, then delete the directory. Nothing automatic may touch it.
+ * Never by name pattern alone, and never a pattern match whose directory still
+ * exists: a live agent-named workspace may belong to another pi session's
+ * running agent, and forgetting it would discard that agent's work (its
+ * `jj -R <path>` errors the moment the registration is gone, and its
+ * unsnapshotted edits go with it). A leftover from a crash mid-run —
+ * registration *and* directory both present, and nothing tracking it — is
+ * therefore left in place deliberately, for a human to drop: `jj workspace
+ * forget <name>`, then delete the directory. A name this manager *tracked*, by
+ * contrast, is its own workspace: it is forgotten, directory and all.
  *
  * Snapshot before every forget (§2 probe 3): `jj workspace forget` discards
  * edits jj never snapshotted, and the caller of this function is a shutdown path

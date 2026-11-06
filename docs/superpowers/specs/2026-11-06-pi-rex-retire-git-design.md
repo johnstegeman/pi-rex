@@ -187,11 +187,15 @@ pi-agent-<id> -d @` — the bookmark sits on the stack's root, so the rebase car
    also match a live workspace belonging to a concurrent pi session in the same wrapper, and
    forgetting that one leaves the other session unable to snapshot its own work (its `jj -R <path>`
    errors once the workspace is forgotten).
-2. **Only registrations whose record has settled.** A record still `running` or `queued` at dispose
-   time is aborted a few lines later, so its teardown has not run: the workspace directory is the
-   only copy of everything that agent wrote, and `pruneWorkspaces` forgets *and deletes* whatever it
-   is handed. Quitting pi mid-run must not destroy live work, so those names are withheld from the
-   prune entirely.
+2. **Only registrations whose record has settled *and whose teardown has finished*.** A record still
+   `running` or `queued` at dispose time is aborted a few lines later, so its teardown has not run:
+   the workspace directory is the only copy of everything that agent wrote, and `pruneWorkspaces`
+   forgets *and deletes* whatever it is handed. Status alone is not enough — it is assigned *before*
+   the awaited `cleanupWorkspace`, so a settled-but-mid-teardown record would have its directory
+   deleted under its own in-flight `jj -R <path>`, and the caller would be told the work is "still
+   only in `<path>`" for a path that no longer exists. `record.workspaceResult` is the "teardown
+   finished" flag (set on every path `cleanupWorkspace` returns from), and both conditions withhold
+   the name from the prune.
 
 And it **snapshots before it forgets**: a best-effort `jj -R <path> status` ahead of each
 `jj workspace forget`, ignored on failure, because `forget` discards anything jj never snapshotted
