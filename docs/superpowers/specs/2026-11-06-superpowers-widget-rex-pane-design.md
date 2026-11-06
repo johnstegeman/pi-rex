@@ -97,10 +97,12 @@ in-TUI widget.
 ### 1. Ownership: the pane is the registry
 
 Before doing anything else, a pi process asks Rex whether **this window** already contains a
-block labelled `superpowers-widget`. Found means it is not the owner: it issues no `bd` query,
-creates nothing, and draws nothing. That single check covers all three duplicate cases the
-human named — subagent children (which run in the parent's own window by construction), extra
-splits in the same tab, and a second workflow started elsewhere in the tab.
+block labelled `superpowers-widget`, and asks again before every frame it publishes. Found means
+it is not the owner: it issues no `bd` query, creates nothing, and draws nothing. That single
+check covers all three duplicate cases the human named — subagent children (which run in the
+parent's own window by construction), extra splits in the same tab, and a second workflow
+started elsewhere in the tab. The first check is read-only: it makes no layer, because the pane
+is born on the first frame there is something to show (§5), not at pi startup.
 
 There is no lockfile and no stale-lock recovery, because the lock *is* the thing being locked.
 When the pane's program exits, the block is gone and the next process may claim. The check runs
@@ -108,12 +110,18 @@ on the same triggers as a render, so a pane lost to a crash is re-created on the
 rather than waiting for a restart.
 
 Creation is check-then-create-then-verify, and the check is never trusted to stay true: **the
-owner re-asserts on every trigger.** Before each render it re-reads `session.view`; if its own
+owner re-asserts before every render.** Before each frame it re-reads `session.view`; if its own
 block is gone, it re-claims (the pane died, and a fresh one is warranted); if a labelled block
-that is not its own exists too, it closes its own and goes silent. No ordering assumption about
-block ids is needed: a two-process interleaving resolves on the next trigger, which is the
-moment both processes are provably looking, instead of at creation, which is the one moment
-they are racing.
+that is not its own exists too, it closes its own and goes silent.
+
+Creation is the one moment two processes are provably racing — both found nothing, so both
+created — and it is therefore the one place that needs an ordering rule: the verification read
+sees both panes, and the **larger block id** closes its own layer and goes silent while the
+smaller one keeps the tab. Rex's ids carry a ULID/UUIDv7 prefix, so lexical order is creation
+order and the two processes agree on who gives way without a further round trip; both
+directions are tested. Every later check is the other rule — *assert* — where both processes
+are provably looking, so a foreign labelled block in our own window simply wins and no ordering
+is needed at all.
 
 Each owner also gets its own state directory (`window-<uuid>/<pid>/`), so even a transient
 duplicate cannot make two panes watch one frame file and print it twice.
@@ -237,7 +245,7 @@ on must not stop because the report cannot be shown. This is the one place this 
 the repo's hard-fail posture, and it is deliberate: hard-fail is for dependencies the work needs,
 not for a dashboard.
 
-### 9. Tests
+### 8. Tests
 
 - **Renderer** (`pane/widget-pane.mjs`): frame in, exact clear/home/print bytes out against a
   fake stdout; defensive width clamp; `close` exits; a dead `pid` ends the pane honestly;
@@ -247,8 +255,8 @@ not for a dashboard.
   `focus: false`, `command`, `exit.on_completion`); the two-point calibration solve; teardown
   writes `close: true`.
 - **Dedupe interleaving**: two processes racing to claim end with one pane — one creates while
-  the other verifies, and the loser is silenced on the next trigger even when the loser's block
-  id sorts first.
+  the other verifies, and the larger block id (the loser, whichever order the two verify in)
+  closes its own layer and is silenced.
 - **Runtime resolver**: a node-shaped and a bun-compiled `process.execPath` produce the two argv
   shapes.
 - **Calibration**: an affine rows/fraction map with a non-zero constant lands on exactly ten
@@ -259,7 +267,7 @@ not for a dashboard.
   widget, controller, contention-gate and widget/formula-coupling test, plus a new
   `maxLines: 10` case proving pinned rows survive the smaller cut.
 
-### 10. What is left to the builder
+### 9. What is left to the builder
 
 - Exact default bounds and how they feel at common window sizes; whether the layer should be
   lowered while a pi TUI has focus (not asked for — default is in front).

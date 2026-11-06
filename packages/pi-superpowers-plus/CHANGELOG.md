@@ -107,7 +107,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   fallback are deleted: the active workflow step is drawn in **one floating pane per Rex tab**,
   top right, ten rows including the header, and nothing appears in any pi TUI — not the root
   session, not an extra split, not a subagent child. The pane is claimed once per Rex *window*
-  through `rex whoami --json` and `session.layer`/`session.view` (`pi-superpowers-plus/pane/`), the
+  through `rex whoami --json` and `session.new_layer`/`session.view` (`pi-superpowers-plus/pane/`), the
   owner renders the lines with `ctx.ui.theme` and writes them to `frame.json`, and the pane reports
   its own size back in `geometry.json` under `$TMPDIR/pi-rex/widgets/window-<uuid>/<pid>/`. The
   triggers, the `bd` queries, the multi-worktree guard, the contention gate, the coalescer and the
