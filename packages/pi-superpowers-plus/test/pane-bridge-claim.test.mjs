@@ -9,9 +9,12 @@
 //
 // The fake is a transport, not a decision: every reply below is a body the real `rex api call`
 // prints, and every assertion is about the ids the bridge returns and the bytes it sent.
-import assert from "node:assert/strict";
+import nodeAssert from "node:assert/strict";
 import { createPaneBridge } from "../pane/pane-bridge.mjs";
 import { PANE_BOUNDS } from "../pane/pane-layout.mjs";
+import { countAssertions } from "./assertions.mjs";
+
+const { assert, assertions } = countAssertions(nodeAssert);
 
 const SESSION = "session:s";
 const WINDOW = "window:w1";
@@ -256,6 +259,46 @@ function bridge(fake, overrides = {}) {
   assert.equal(fake.count("session.close_layer"), 1);
 }
 
+// ---------- a stand-down whose layer is already gone is closed, not warned about ----------
+{
+  // The pane died and a foreign block took the tab, so `session.close_layer` answers not-found -
+  // which is the state the stand-down was trying to reach. The pane is off the tab, which is all
+  // a stand-down asks for, and it must not spend the process's one warning saying otherwise.
+  const fake = fakeRex({
+    "session.view": [
+      ok(oneWindow([])),
+      ok(oneWindow([block("block:b1")])),
+      ok(oneWindow([block("block:b1"), block("block:b2")])),
+    ],
+    "session.new_layer": newLayer("layer:mine", "block:b1"),
+    "session.close_layer": failed("not found: layer:mine"),
+  });
+  const { paneBridge, warnings } = bridge(fake);
+  assert.deepEqual(await paneBridge.claim(), { role: "owner", blockId: "block:b1", layerId: "layer:mine" });
+  assert.deepEqual(await paneBridge.assert(), { role: "silent" });
+  assert.equal(fake.count("session.close_layer"), 1, "the close is still attempted");
+  assert.deepEqual(warnings, [], "a layer that is already gone is closed, not a warning");
+}
+
+// ---------- a stand-down whose close really failed still says so, once ----------
+{
+  const fake = fakeRex({
+    "session.view": [
+      ok(oneWindow([])),
+      ok(oneWindow([block("block:b1")])),
+      ok(oneWindow([block("block:b1"), block("block:b2")])),
+    ],
+    "session.new_layer": newLayer("layer:mine", "block:b1"),
+    "session.close_layer": failed("internal: the session is wedged"),
+  });
+  const { paneBridge, warnings } = bridge(fake);
+  assert.deepEqual(await paneBridge.claim(), { role: "owner", blockId: "block:b1", layerId: "layer:mine" });
+  assert.deepEqual(await paneBridge.assert(), { role: "silent" });
+  assert.equal(warnings.length, 1, "one line, because that pane is still on the tab");
+  assert.match(warnings[0], /could not be closed/);
+  assert.match(warnings[0], /wedged/);
+}
+
 // ---------- the view cannot be read: warn once, draw nothing, never create ----------
 {
   // Without an answer from Rex there is no way to know whether a widget is already up, and a
@@ -355,4 +398,4 @@ for (const body of [{}, { error: "internal: the session view broke" }, { windows
   assert.equal(warnings.length, 1);
 }
 
-console.log("pane-bridge-claim: all assertions passed");
+console.log(`pane-bridge-claim: ${assertions()} assertions passed`);

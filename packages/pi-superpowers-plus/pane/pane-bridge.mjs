@@ -50,18 +50,13 @@
 // resize that never reports is a failed calibration, never an endless wait.
 import { mkdirSync, watch } from "node:fs";
 import { tmpdir as systemTempDir } from "node:os";
-import { PANE_BOUNDS, PANE_ROWS, solveHeightFraction } from "./pane-layout.mjs";
+import { MAX_HEIGHT, PANE_BOUNDS, PANE_ROWS, solveHeightFraction } from "./pane-layout.mjs";
 import { FRAME_VERSION, readGeometry, stateDir, writeFrame } from "./pane-protocol.mjs";
 
 const REX = "rex";
 // At api_revision 11 this is the only flavor a pane can be: a terminal, drawn by a program we
 // start with `options.command`. There is no custom-UI block.
 const FLAVOR = "com.superlogical.terminal.shell";
-
-// The tallest height a layer is asked to take while measuring. Solved heights are clamped by
-// pane-layout's own band; a probe that shouted for the full window would flash a widget over
-// the tab for as long as the measurement takes.
-const MAX_PROBE_HEIGHT = 0.95;
 
 /** How long a calibration resize may take to report its new size before it counts as failed. */
 const GEOMETRY_TIMEOUT = 2000;
@@ -75,6 +70,17 @@ function isObject(value) {
 
 function text(value) {
   return typeof value === "string" && value !== "" ? value : undefined;
+}
+
+/**
+ * True when a failed close says the layer was already gone.
+ *
+ * Rex answers a close of a layer it no longer has with a not-found error, and that is the
+ * ordinary state of a stand-down: our pane died, a foreign block took the tab, and the layer we
+ * meant to take down is off the screen already. That is the one thing a stand-down asks for.
+ */
+function isAlreadyGone(reason) {
+  return /not[ _-]?found|does not exist|no such (?:layer|block)/i.test(String(reason ?? ""));
 }
 
 /** One error, as the single line a user should see. */
@@ -274,7 +280,12 @@ export function createPaneBridge(settings = {}) {
     own = null;
     if (layerId === undefined) return;
     const closed = await closeLayer(layerId);
-    if (!closed.closed) warnOnce(`the widget's layer ${layerId} could not be closed: ${closed.reason}`);
+    // A layer that is already gone is closed as far as this process is concerned, so it never
+    // spends the process's one warning: "our pane died and something else took the tab" is not
+    // a failure worth a word.
+    if (!closed.closed && !isAlreadyGone(closed.reason)) {
+      warnOnce(`the widget's layer ${layerId} could not be closed: ${closed.reason}`);
+    }
   }
 
   /** One `session.new_layer` request in the caller's own window, unfocused, with a real command. */
@@ -444,7 +455,15 @@ export function createPaneBridge(settings = {}) {
 
   /** One geometry report: release anyone waiting for it, then let the owner re-render at it. */
   function reportGeometry() {
-    const geometry = readGeometry(statePath);
+    let geometry;
+    try {
+      geometry = readGeometry(statePath);
+    } catch (error) {
+      // An unreadable geometry file (a broken state directory, not a missing one) is reported
+      // once and then left alone: a throw here would land in the host process's fs.watch.
+      warnOnce(`the widget's size could not be read: ${messageOf(error)}`);
+      return;
+    }
     // Nothing readable: a half-written file, or one the pane has not finished moving into place.
     // There is no size to report yet, so nobody is waiting for this.
     if (geometry === null) return;
@@ -500,9 +519,19 @@ export function createPaneBridge(settings = {}) {
     for (const waiter of [...waiters]) release(waiter, null);
   }
 
-  /** How many columns the pane last reported, or null before it reports anything. */
+  /**
+   * How many columns the pane last reported, or null before it reports anything.
+   *
+   * A geometry file that cannot be read is no width at all - the caller then renders at the
+   * fallback width and the pane clamps it - so a broken state directory never throws into the
+   * render path from here. The one warning for that directory is reportGeometry's.
+   */
   function width() {
-    return countOf(readGeometry(statePath)?.cols) ?? null;
+    try {
+      return countOf(readGeometry(statePath)?.cols) ?? null;
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -555,7 +584,10 @@ export function createPaneBridge(settings = {}) {
       JSON.stringify({ session_id: sessionId, layer_id: layerId, bounds: [bounds[0], bounds[1], bounds[2], to] }),
     ]);
     if (!reply.ok) return false;
-    height = to;
+    // Only while we still hold that layer: a stand-down or a re-created pane during the request
+    // means `height` now describes a layer this process no longer has, and a later calibration
+    // would probe from it.
+    if (own?.layerId === layerId) height = to;
     return true;
   }
 
@@ -565,7 +597,7 @@ export function createPaneBridge(settings = {}) {
    */
   function probeHeight() {
     const room = 1 - Number(bounds[1] ?? 0);
-    return Math.min(MAX_PROBE_HEIGHT, room, height * 2);
+    return Math.min(MAX_HEIGHT, room, height * 2);
   }
 
   /**

@@ -13,13 +13,16 @@
 // The fake `rex` is a transport whose replies are bodies the real `rex api call` prints. The
 // "pane" side is played by writing geometry.json, because a fresh geometry report on every
 // SIGWINCH is exactly what paces a calibration.
-import assert from "node:assert/strict";
+import nodeAssert from "node:assert/strict";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPaneBridge } from "../pane/pane-bridge.mjs";
 import { PANE_BOUNDS, PANE_ROWS } from "../pane/pane-layout.mjs";
 import { FRAME_VERSION, readFrame, stateDir, writeGeometry } from "../pane/pane-protocol.mjs";
+import { countAssertions } from "./assertions.mjs";
+
+const { assert, assertions } = countAssertions(nodeAssert);
 
 const SESSION = "session:s";
 const WINDOW = "window:w1";
@@ -83,10 +86,21 @@ function fakeRex(hooks = {}) {
     /**
      * From now on `method` answers with exactly these replies, the last one repeating - how a
      * scenario says "the view now holds a foreign widget" without racing its own queue.
+     *
+     * An empty list would silence the route with a queue of `[undefined]`, whose first answer is
+     * a reply the bridge cannot read - a failure three assertions away from its cause.
      */
-    answers: (method, ...replies) => routes.set(method, replies),
+    answers: (method, ...replies) => {
+      if (replies.length === 0) throw new Error(`answers(${method}) needs at least one reply`);
+      routes.set(method, replies);
+    },
   };
 }
+
+// The fake refuses to silence a route with an empty queue: `answers("session.view")` would leave
+// `[undefined]` there, and the first read would then fail as "not a JSON object" three assertions
+// away from the call that caused it.
+assert.throws(() => fakeRex().answers("session.view"), /at least one reply/, "an empty answers() is a clear error");
 
 /** The pane's part of a resize: one fresh geometry report per SIGWINCH, one seq at a time. */
 function paneReports(dir, rowsAt) {
@@ -268,9 +282,75 @@ try {
     assert.equal(fake.count("session.close_layer"), 1, "the stand-down closed our layer");
 
     // The report the calibration was waiting for still lands, on a pane that is no longer ours.
+    // It is the report that must release the parked pass: a missed fs.watch event would let the
+    // 2s geometry timeout end it instead, and the case would pass without proving anything.
+    const reportedAt = Date.now();
     writeGeometry(dir, { seq: 2, cols: 44, rows: AFFINE(0.7) });
     await calibrating; // must resolve, not reject on a layer id that no longer exists
+    const releasedAfter = Date.now() - reportedAt;
+    assert.ok(releasedAfter < 1000, `the pane's report released the parked calibration (${releasedAfter}ms)`);
     assert.equal(fake.count("session.resize_layer"), 1, "a pane we no longer own is not resized again");
+  }
+
+  // ---------- a probe's reply that lands after a stand-down does not move the next pane's height ----------
+  // `height` is what the next calibration probes from, and a `rex api call` takes long enough
+  // that the re-render which stands this process down can happen inside it. The reply of a
+  // resize of a layer we no longer own must leave `height` alone, or the pane this process
+  // re-claims is measured from the dead pane's height (0.7) instead of the bounds it was really
+  // created at (0.35).
+  {
+    const dir = stateDir(ROOT, WINDOW, 111);
+    const fake = fakeRex({ "session.resize_layer": paneReports(dir, AFFINE) });
+    // The first resize reply is held open until the stand-down has happened.
+    let releaseProbe = () => {};
+    const held = new Promise((resolve) => {
+      releaseProbe = resolve;
+    });
+    const exec = async (cmd, args) => {
+      const reply = await fake.exec(cmd, args);
+      if (args[4] === "session.resize_layer" && fake.count("session.resize_layer") === 1) await held;
+      return reply;
+    };
+    const warnings = [];
+    const paneBridge = createPaneBridge({
+      exec,
+      sessionId: SESSION,
+      windowId: WINDOW,
+      pid: 111,
+      tmpdir: ROOT,
+      warn: (message) => warnings.push(message),
+      command: COMMAND,
+      cwd: CWD,
+    });
+
+    await paneBridge.claim();
+    writeGeometry(dir, { seq: 1, cols: 44, rows: AFFINE(PANE_BOUNDS[3]) });
+    const calibrating = paneBridge.calibrate();
+    await waitFor(() => fake.count("session.resize_layer") === 1, "the probe resize request");
+
+    // A foreign widget takes the tab while that reply is still on its way.
+    fake.answers("session.view", ok(oneWindow([block(BLOCK), block("block:b2")])));
+    assert.deepEqual(await paneBridge.assert(), { role: "silent" });
+    releaseProbe();
+    assert.equal(await calibrating, null, "the pass ends where it stood down instead of resizing again");
+
+    // The tab is free again: this process re-claims, and calibrates the pane it just made.
+    fake.answers(
+      "session.view",
+      ok(oneWindow([block("block:shell", "shell")])),
+      ok(oneWindow([block(BLOCK), block("block:shell", "shell")])),
+    );
+    assert.deepEqual(await paneBridge.claim(), { role: "owner", blockId: BLOCK, layerId: LAYER });
+    writeGeometry(dir, { seq: 3, cols: 44, rows: AFFINE(PANE_BOUNDS[3]) });
+    await paneBridge.calibrate();
+
+    assert.equal(
+      fake.body("session.resize_layer", 1).bounds[3],
+      0.7,
+      "the fresh pane is probed from its own 0.35 (2 x 0.35), not from the dead pane's 0.7",
+    );
+    assert.deepEqual(warnings, []);
+    await paneBridge.close();
   }
 
   // ---------- an unwritable state directory: one warning, then silence, and never a throw ----------
@@ -307,7 +387,13 @@ try {
     assert.equal(warnings.length, 1);
     assert.match(warnings[0], /state directory/);
     assert.match(warnings[0], /not-a-directory/);
-    assert.equal(readFrame(stateDir(notADirectory, WINDOW, 106)), null, "nothing was written anywhere");
+
+    // Still one line after a later publish: the writes that follow the warning are silent
+    // no-ops, not one warning per trigger.
+    paneBridge.publish(["after the warning"]);
+    paneBridge.clear();
+    assert.equal(warnings.length, 1, "a later publish adds no second warning");
+    assert.equal(fake.count("session.new_layer"), 0, "and never makes a pane over the bad directory");
   }
 
   // ---------- a bridge that never owned a pane says no goodbye, and makes no directory ----------
@@ -348,6 +434,11 @@ try {
     assert.equal(reports[0].cols, 52, "the geometry that triggered the re-render");
     assert.equal(paneBridge.width(), 52);
 
+    // The re-render that report triggered renders for the width the pane just reported, and the
+    // frame it writes says so: cols is the width the lines were drawn for, not the old one.
+    paneBridge.publish(["x", "y"]);
+    assert.equal(readFrame(dir).cols, 52, "the frame after the report is rendered for the new width");
+
     await paneBridge.close();
   }
 
@@ -370,7 +461,7 @@ try {
     await paneBridge.close();
   }
 
-  console.log("pane-bridge-publish: all assertions passed");
+  console.log(`pane-bridge-publish: ${assertions()} assertions passed`);
 } finally {
   rmSync(ROOT, { recursive: true, force: true });
 }
