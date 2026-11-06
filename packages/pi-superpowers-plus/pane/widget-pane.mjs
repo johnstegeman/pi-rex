@@ -11,8 +11,9 @@
 // crash), and `exit.on_completion` only closes the block when this program actually exits - so a
 // slow timer checks the last frame's pid and ends the pane with an honest last line.
 //
-// Plain ESM with nothing outside node: and the package's own pure renderer, because the block
-// runs it with whatever interpreter the owner resolved (see pane-runtime.mjs).
+// Plain ESM with nothing outside node: and this package's own pane modules - the state protocol,
+// the layout arithmetic and the cell width - because the block runs it with whatever interpreter
+// the owner resolved (see pane-runtime.mjs).
 import { watch } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { PANE_FALLBACK_COLS } from "./pane-layout.mjs";

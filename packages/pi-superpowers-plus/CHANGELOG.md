@@ -105,7 +105,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The in-TUI molecule widget is gone — it is a Rex floating pane now (breaking).**
   `ui.setWidget("beads-mol", …)`, the widget factory that fed it and the "no Rex, no widget"
   fallback are deleted: the active workflow step is drawn in **one floating pane per Rex tab**,
-  top right, ten rows including the header, and nothing appears in any pi TUI — not the root
+  top right, ten rows including the header, created on the first frame there is something to show
+  rather than at pi startup, and nothing appears in any pi TUI — not the root
   session, not an extra split, not a subagent child. The pane is claimed once per Rex *window*
   through `rex whoami --json` and `session.new_layer`/`session.view` (`pi-superpowers-plus/pane/`), the
   owner renders the lines with `ctx.ui.theme` and writes them to `frame.json`, and the pane reports
