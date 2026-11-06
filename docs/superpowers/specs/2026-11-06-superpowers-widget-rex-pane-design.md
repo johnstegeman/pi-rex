@@ -222,8 +222,13 @@ pane (a whole agent process to draw ten lines).
   owner.
 - **Closed** on `session_shutdown` (the owner writes `close: true`), and self-closed by the
   renderer if the owner dies without saying goodbye.
-- **Never reclaimed.** As with pi-subagents' panes, a pane left behind by a hard kill is the
-  human's to close; the block ids are deliberately not persisted.
+- **Never reclaimed across processes.** The block ids are deliberately not persisted, so no later
+  pi process "reclaims" a pane it did not create: one left behind by a hard kill is the human's to
+  close, exactly as with pi-subagents' panes. That is not in tension with §1's rule that a lost
+  pane is re-created by the tab's processes — that re-creation is *within* a live session and it
+  is the label check that does it: the owner re-reads `session.view` on the same triggers as a
+  render, finds no block labelled `superpowers-widget` in its own window, and makes a fresh pane.
+  Nothing is remembered between processes; a process finds its pane by asking, or it makes one.
 
 ### 6. What the owner keeps
 
