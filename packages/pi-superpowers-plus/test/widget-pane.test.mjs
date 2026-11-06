@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -222,6 +222,16 @@ await withStateDir(async (dir) => {
     await waitFor(() => (io.out === `${CLEAR}0123456789` ? true : null), "pane-width clamp paint");
     assert.equal(io.out, `${CLEAR}0123456789`);
 
+    // ---------- in-process: a frame taller than the pane keeps its first rows ----------
+    // The header is the row the widget cannot lose. A terminal given more lines than it has rows
+    // scrolls to fit them, which pushes the header out of the pane - so the tail is dropped here.
+    io.rows = 3;
+    io.out = "";
+    frame(dir, 6, 40, ["header", "row 1", "row 2", "row 3", "row 4"]);
+    await waitFor(() => (io.out.includes("row 2") ? true : null), "rows-clamped paint");
+    assert.equal(io.out, `${CLEAR}header\nrow 1\nrow 2`, "only the pane's first rows are painted");
+    io.rows = 12;
+
     // ---------- in-process: SIGWINCH rewrites geometry (the owner learns the real size) ----------
     const before = readGeometry(dir).seq;
     io.columns = 44;
@@ -258,6 +268,26 @@ await withStateDir(async (dir) => {
     await waitFor(() => (io.exited !== null ? true : null), "close exit without a lines key");
     assert.equal(io.exited, 0);
     assert.equal(io.out, "", "a close frame paints nothing");
+  } finally {
+    pane.stop();
+  }
+});
+
+// ---------- in-process: an unusable state directory ends the pane quietly ----------
+// The directory can be gone, full, or not a directory at all. Reporting that as a Node stack trace
+// would paint it inside the user's pane, which is worse than a widget that is simply not there.
+await withStateDir(async (dir) => {
+  const notADirectory = join(dir, "not-a-directory");
+  writeFileSync(notADirectory, "");
+  const io = fakeIo(40, 12);
+  const pane = main(["--state", notADirectory, "--poll", "50"], io);
+  try {
+    assert.equal(io.exited, 0, "a pane with nowhere to write exits 0");
+    assert.equal(
+      io.out,
+      `${SESSION_ENDED}: no state directory at ${notADirectory}\n`,
+      "one honest line, not a stack trace",
+    );
   } finally {
     pane.stop();
   }

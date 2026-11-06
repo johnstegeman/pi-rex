@@ -15,12 +15,13 @@
 // runs it with whatever interpreter the owner resolved (see pane-runtime.mjs).
 import { watch } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { displayWidth } from "../extensions/beads-molecule-widget.mjs";
+import { PANE_FALLBACK_COLS } from "./pane-layout.mjs";
 import { FRAME_VERSION, readFrame, writeGeometry } from "./pane-protocol.mjs";
+import { displayWidth } from "./text-width.mjs";
 
-// The pane asked for its size and it was lost: a narrow, short fallback rather than a wide one,
-// so a miscount wastes space instead of wrapping lines over each other.
-const DEFAULT_COLS = 40;
+// The width the pane paints at when it cannot count its terminal: the same number the owner
+// renders to before this program has reported a size, so neither side guesses differently.
+const DEFAULT_COLS = PANE_FALLBACK_COLS;
 const DEFAULT_ROWS = 12;
 // The design's answer, not a knob to rediscover: a stale widget is worth noticing within a few
 // seconds, and one liveness check per five seconds costs nothing.
@@ -116,7 +117,13 @@ export function main(argv, io) {
 
   /** A resize is the one event that tells the owner the pane's real size changed. */
   function onResize() {
-    if (!ended) reportGeometry();
+    if (ended) return;
+    try {
+      reportGeometry();
+    } catch {
+      // A size the owner never hears about is the next report's business: a throw from a signal
+      // handler would end the pane with a stack trace painted over the tab.
+    }
   }
 
   const stop = () => {
@@ -158,7 +165,10 @@ export function main(argv, io) {
     // a shrink the in-flight frame is still rendered for the old, wider size, and printing it
     // would wrap the terminal instead of clamping it. In steady state the two agree.
     const width = Math.min(count(frame.cols) ?? cols(), cols());
-    io.stdout.write(`${CLEAR_HOME}${frame.lines.map((line) => clampLine(line, width)).join("\n")}`);
+    // The pane keeps the FIRST rows lines: the header is the row the widget cannot lose, and a
+    // terminal that scrolls to fit an over-long frame would push it out of the pane.
+    const shown = frame.lines.slice(0, rows()).map((line) => clampLine(line, width));
+    io.stdout.write(`${CLEAR_HOME}${shown.join("\n")}`);
   };
 
   const checkOwner = () => {
@@ -173,7 +183,15 @@ export function main(argv, io) {
     }
   };
 
-  reportGeometry();
+  try {
+    reportGeometry();
+  } catch {
+    // The state directory is unusable (gone, full, not ours). A stack trace over the user's tab
+    // is worse than a missing widget: one short line, and exit quietly so the block goes with it.
+    io.stdout.write(`${SESSION_ENDED}: no state directory at ${dir}\n`);
+    quit(0);
+    return { stop };
+  }
   watcher = watch(dir, (_event, filename) => {
     // Only the frame matters; the protocol's interim `.tmp` names are noise.
     if (filename && filename !== "frame.json") return;
