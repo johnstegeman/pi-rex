@@ -5,20 +5,27 @@
 //
 //   `rex whoami --json` -> the tab this process is in      (the widget's dedupe key: one per tab)
 //   `jj workspace root` -> the workspace the molecule lives in (unchanged; the molecule's scope)
-//   the pane bridge     -> claim, assert, publish, close, calibrate
+//   the pane bridge     -> assert, publish, close, calibrate
 //   the controller      -> the bd queries, the coalescer, the per-turn backstop
 //
 // Several pi processes share a Rex window - the root session, extra splits, and every subagent
-// child - and all of them load this extension, so only the process whose `claim()` came back
-// `owner` binds the controller; every other one draws nothing at all. There is deliberately no
-// non-Rex fallback: pi-rex is Rex-only, so a branch for "Rex is not here" would be a branch nothing
-// can ever run. A failed probe therefore warns once and binds nothing, and never throws into the
-// session - the widget is a status surface, and the work it reports on must not stop for it.
+// child - and all of them load this extension. So ownership is not decided once and kept: the
+// controller's surface re-asserts it before every frame it publishes. That is what makes the
+// widget the frame that was drawn last - a pane lost to a crash is re-created by the next frame,
+// a process that stood down draws nothing until the tab is free again, and the process that takes
+// the tab when its owner exits is whichever one draws next. Nothing is claimed at pi startup:
+// the pane is born on the first frame there is something to show, not before it.
+//
+// There is deliberately no non-Rex fallback: pi-rex is Rex-only, so a branch for "Rex is not
+// here" would be a branch nothing can ever run. A failed probe therefore warns once and binds
+// nothing, and never throws into the session - the widget is a status surface, and the work it
+// reports on must not stop for it.
 import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createPaneBridge } from "../pane/pane-bridge.mjs";
+import { PANE_FALLBACK_COLS } from "../pane/pane-layout.mjs";
 import { stateDir } from "../pane/pane-protocol.mjs";
 import { resolveRenderArgv } from "../pane/pane-runtime.mjs";
 import { workspaceKey } from "./beads-molecule-widget.mjs";
@@ -34,6 +41,8 @@ type SessionContext = { ui?: { theme?: WidgetTheme }; cwd?: string };
 type ExecResult = { code?: number; stdout?: string; stderr?: string };
 /** What `rex whoami --json` names: the tab (window) this process is in, and its session. */
 type WindowIdentity = { sessionId: string; windowId: string };
+/** An ownership answer: `owner` (with the pane's ids) or `silent`. */
+type Ownership = { role: string; blockId?: string; layerId?: string };
 /** What the controller draws into: the pane, measured and written. */
 type Surface = {
   width(): number | null;
@@ -42,9 +51,9 @@ type Surface = {
 };
 /** The pane bridge: the surface, plus the ownership, calibration and teardown facts around it. */
 type PaneBridge = Surface & {
-  claim(): Promise<{ role: string }>;
-  assert(): Promise<{ role: string }>;
-  calibrate(): Promise<void>;
+  assert(): Promise<Ownership>;
+  mayOwn(): Promise<boolean>;
+  calibrate(): Promise<number | null>;
   close(): Promise<void>;
 };
 /** The controller, as this file uses it. */
@@ -55,6 +64,12 @@ type Controller = {
   render(): void;
 };
 
+/** The rows a geometry report names, or null: the values in that file arrive as text as well. */
+function rowsOf(geometry: unknown): number | null {
+  const n = Number((geometry as { rows?: unknown } | null)?.rows);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
 export default function (pi: ExtensionAPI) {
   let cachedKey: string | null = null;
   let cachedKeyCwd: string | null = null;
@@ -62,15 +77,25 @@ export default function (pi: ExtensionAPI) {
   /** The tab's identity, once `rex whoami` has named one. */
   let identity: WindowIdentity | null = null;
   let warnedNoWindow = false;
-  /** The pane this process drives, made once: a claim is never fired twice. */
+  /** The tab's pane, made once: the frame feed, the ownership check and the teardown all go through it. */
   let pane: PaneBridge | null = null;
-  /** Whether this process owns the tab's widget pane (the only case that draws anything). */
+  /** Whether the last ownership check said this process owns the tab's widget - the only case that draws. */
   let ownsPane = false;
-  /** The session's controller: made with the pane, because its colours are `ctx.ui.theme`. */
+  /** The layer that check named: a re-created pane is a new layer, and a new height to solve. */
+  let ownedLayer: string | null = null;
+  /** The session's controller: made when this process first has a tab, with that session's theme. */
   let controller: Controller | null = null;
   let bound = false;
-  /** The one calibration pass: a second would resize on every report, its own resizes included. */
-  let calibrated = false;
+  /** The layer of the last height calibration, the rows it settled at, and whether a pass is in flight. */
+  let calibratedLayer: string | null = null;
+  let calibratedRows: number | null = null;
+  let calibrating = false;
+  /**
+   * The surface's one in-flight chain. `publish` re-asserts ownership before it writes, and two
+   * renders interleaving there could both find no pane and both create one: the bridge has no
+   * single-flight guard of its own.
+   */
+  let chain: Promise<void> = Promise.resolve();
 
   // The widget is event-driven: it queries `bd` only when superpowers or beads actually does
   // something, never on pi startup. `superpowers:phase` fires from set_phase when a superpowers
@@ -148,15 +173,90 @@ export default function (pi: ExtensionAPI) {
     return cachedKey;
   }
 
+  /** Serialize one surface task: the ownership check and the frame behind it are one step. */
+  function enqueue(task: () => Promise<void>): Promise<void> {
+    // A task that fails must not wedge the chain: the next frame is still worth drawing.
+    chain = chain.then(task, task);
+    return chain;
+  }
+
   /**
-   * The controller, made once - after the claim - with the pane as its surface and the colours of
-   * the session that claimed it.
+   * Re-derive ownership from the pane, right now.
    *
-   * It is made after `claim()` because the pane's ownership decides whether there is anything to
-   * draw into at all, and with `ctx.ui.theme` because the pane receives finished ANSI: the theme
-   * is the pi theme itself, not a copy that can drift.
+   * This is the one place a pane is born, re-created or stood down from: `assert()` reads the
+   * tab's view, keeps the pane of ours it finds there, claims a tab that has none, and gives the
+   * tab up when a labelled block that is not ours is in it. Every frame this process draws is
+   * behind it.
    */
-  function makeController(theme: WidgetTheme | undefined, surface: Surface): Controller {
+  async function reassert(): Promise<boolean> {
+    if (pane === null) return false;
+    const answer = await pane.assert();
+    ownsPane = answer.role === "owner";
+    ownedLayer = ownsPane ? (answer.layerId ?? null) : null;
+    return ownsPane;
+  }
+
+  /**
+   * What the controller draws into: the pane, behind the ownership check.
+   *
+   * `width()` is the pane's own reported width, or the width the renderer falls back to before it
+   * has one - a frame has to be rendered at SOME width, and the pane clamps whatever it is given
+   * to its own columns, so a fresh pane's first frame is never wider than the pane itself.
+   */
+  const surface: Surface = {
+    width: () => pane?.width() ?? PANE_FALLBACK_COLS,
+    publish(lines) {
+      void enqueue(async () => {
+        if (!(await reassert())) return; // another process owns this tab: draw nothing at all
+        pane?.publish(lines);
+      });
+    },
+    clear() {
+      // A blank widget is no reason to make a pane: a process that owns none has nothing to
+      // blank, and the tab stays free for whoever draws in it next.
+      if (!ownsPane) return;
+      void enqueue(async () => {
+        if (!(await reassert())) return;
+        pane?.clear();
+      });
+    },
+  };
+
+  /**
+   * Solve the pane's height for the widget's ten rows.
+   *
+   * Not the one-shot it looks like: a pane re-created by `assert()` is a new layer at the default
+   * bounds, and a report saying the pane is no longer ten rows tall means the window moved under
+   * it - both warrant a fresh solve. Still two `resize_layer` calls per pass, and one pass at a
+   * time, because a pass resizes and then waits for the report its own resize produces.
+   */
+  function calibratePane(rows: number | null) {
+    if (!bound || !ownsPane || pane === null || calibrating) return;
+    if (!(pane.width() > 0)) return; // nothing measured yet: the next report brings this back here
+    const layerId = ownedLayer;
+    if (layerId === null) return;
+    // A layer is solved once, and a pass reports its own resizes: the rows a pass SETTLED at are what
+    // tells those reports apart from a window that moved under the widget.
+    if (layerId === calibratedLayer && (rows === null || rows === calibratedRows)) return;
+    calibrating = true;
+    calibratedLayer = layerId;
+    const settle = (settledRows: number | null) => {
+      calibrating = false;
+      // A pass that could not solve anything still knows where the pane was: recording that keeps a
+      // Rex that refuses bounds from being re-asked on every report for the rest of the session.
+      calibratedRows = settledRows ?? rows;
+    };
+    void pane.calibrate().then(settle, () => settle(null));
+  }
+
+  /**
+   * The controller, made once - when this process first has a tab to draw in - with the surface
+   * above and the colours of the session that got there first.
+   *
+   * The pane receives finished ANSI, so the theme has to be the pi theme itself rather than a copy
+   * of it: `ctx.ui.theme` is the session's own, and the widget is drawn in it.
+   */
+  function makeController(theme: WidgetTheme | undefined): Controller {
     if (controller === null) {
       controller = createMoleculeWidgetController({
         exec: (cmd, args, opts) => pi.exec(cmd, args, opts),
@@ -170,72 +270,53 @@ export default function (pi: ExtensionAPI) {
   }
 
   /**
-   * Claim the tab's widget pane once, then bind the controller to it.
-   *
-   * The claim happens exactly once per process - the bridge has no single-flight guard, so two
-   * overlapping claims could clobber the layer ids it owns - and only this function's first call
-   * makes it. A later turn that finds no scope yet comes back here with `bound` still false, but by
-   * then `pane` exists and only the bind is left.
+   * The tab's pane bridge, made once. It claims nothing and creates nothing: the first frame this
+   * process publishes is what makes a layer, so a tab with no superpowers workflow in it never
+   * grows an empty floating box.
    */
-  async function openPane(
-    tab: WindowIdentity,
-    cwd: string,
-    key: string,
-    initialRefresh: boolean,
-    ctx?: SessionContext,
-  ) {
-    if (pane === null) {
-      const temp = tmpdir();
-      const pid = process.pid;
-      pane = createPaneBridge({
-        exec: (cmd, args) => pi.exec(cmd, args, { cwd }),
-        sessionId: tab.sessionId,
-        windowId: tab.windowId,
-        // The owner's REAL pid: the pane watches it, so a widget whose owner died goes away.
-        pid,
-        tmpdir: temp,
-        cwd,
-        warn: (...args: unknown[]) => console.warn(...args),
-        // The renderer argv. `--state` is this owner's frame directory - one per (window, pid), so
-        // no pane ever reads another's - and `--cols`/`--rows` are deliberately absent: pinning them
-        // would make the pane's own SIGWINCH a no-op.
-        command: [...resolveRenderArgv(process.execPath, RENDERER), "--state", stateDir(temp, tab.windowId, pid)],
-        // The pane reports its size as it starts, usually before the first refresh could paint:
-        // that report is what makes the first paint happen, at the pane's real width.
-        onGeometry: () => {
-          controller?.render();
-          calibratePane();
-        },
-      });
-      ownsPane = (await pane.claim()).role === "owner";
-    }
-    if (!ownsPane) return; // another process owns this tab's widget: draw nothing at all
-    // The controller's surface IS the pane: every frame it renders is written to the frame file the
-    // pane reads, and the first render inside bindSession paints at whatever width the pane has
-    // already reported (nothing, if its report has not landed yet - the onGeometry above repaints).
-    makeController(ctx?.ui?.theme, pane).bindSession({ cwd, workspaceKey: key, initialRefresh });
-    bound = true;
-    calibratePane();
+  function makePane(tab: WindowIdentity, cwd: string) {
+    if (pane !== null) return;
+    const temp = tmpdir();
+    const pid = process.pid;
+    pane = createPaneBridge({
+      exec: (cmd, args) => pi.exec(cmd, args, { cwd }),
+      sessionId: tab.sessionId,
+      windowId: tab.windowId,
+      // The owner's REAL pid: the pane watches it, so a widget whose owner died goes away.
+      pid,
+      tmpdir: temp,
+      cwd,
+      warn: (...args: unknown[]) => console.warn(...args),
+      // The renderer argv. `--state` is this owner's frame directory - one per (window, pid), so
+      // no pane ever reads another's - and `--cols`/`--rows` are deliberately absent: pinning them
+      // would make the pane's own SIGWINCH a no-op.
+      command: [...resolveRenderArgv(process.execPath, RENDERER), "--state", stateDir(temp, tab.windowId, pid)],
+      // The pane reports its size as it starts, usually before the first frame could paint at it:
+      // that report is what makes the first paint happen, at the pane's real width - and what
+      // paces a calibration when the window moves under the widget.
+      onGeometry: (geometry: unknown) => {
+        controller?.render();
+        calibratePane(rowsOf(geometry));
+      },
+    });
   }
 
   /**
-   * Solve the pane's height for the widget's ten rows, once.
+   * Bind the controller to this session's tab and workspace, and draw the first frame.
    *
-   * The solve needs a first measurement, so it is attempted when the owner binds and again when the
-   * pane's first report lands, whichever comes second. It runs once: a second pass would resize on
-   * every report, its own resizes included.
+   * Only a process that MAY own the tab's widget gets here: a widget already in the tab belongs to
+   * another process, and a process that will not draw is not going to spend `bd` queries finding
+   * out what it would have drawn.
    */
-  function calibratePane() {
-    if (calibrated || !bound || pane === null) return;
-    if (!(pane.width() > 0)) return; // nothing measured yet: the next report brings this back here
-    calibrated = true;
-    void pane.calibrate();
+  function bindSession(cwd: string, key: string, initialRefresh: boolean, ctx?: SessionContext) {
+    makeController(ctx?.ui?.theme).bindSession({ cwd, workspaceKey: key, initialRefresh });
+    bound = true;
   }
 
   pi.on("session_start", async (_event: unknown, ctx: SessionContext) => {
     const cwd = ctx?.cwd ?? process.cwd();
-    // Only the ONE process that owns the tab's widget queries beads, and only a Rex tab has a
-    // widget: without its identity there is no pane to own and no in-TUI surface to fall back to.
+    // Only a Rex tab has a widget: without its identity there is no pane to own and no in-TUI
+    // surface to fall back to.
     const tab = await resolveWindow();
     if (tab === null) {
       warnNoWindow();
@@ -247,7 +328,11 @@ export default function (pi: ExtensionAPI) {
     // deliberately left in place.)
     const key = await resolveWorkspaceKey(cwd);
     if (key === null) return; // no scope yet: bind nothing rather than to a guessed root
-    await openPane(tab, cwd, key, false, ctx);
+    makePane(tab, cwd);
+    // Nothing is claimed here: the pane is born on the first frame there is something to show.
+    // What this decides is only whether there is a controller to draw at all, and a widget that is
+    // already in this tab is another process's - which must cost this one no `bd` query.
+    if (await pane?.mayOwn()) bindSession(cwd, key, false, ctx);
   });
 
   pi.on("agent_start", async (_event: unknown, ctx: SessionContext) => {
@@ -258,32 +343,47 @@ export default function (pi: ExtensionAPI) {
     const cwd = ctx?.cwd ?? process.cwd();
     const key = await resolveWorkspaceKey(cwd);
     if (key === null) return; // keep the last good frame; never re-scope to a guess
+    makePane(identity, cwd);
     if (!bound) {
-      // `session_start` found no scope (jj not ready, or that cwd had no workspace): the first
-      // good probe is what claims the pane and binds.
-      await openPane(identity, cwd, key, true, ctx);
+      // `session_start` found the tab taken, or found no scope at all. The tab may be free by now
+      // - the owner's pane leaves with its program - so it is asked again, and the first frame
+      // this process publishes is what takes it.
+      if (await pane?.mayOwn()) bindSession(cwd, key, true, ctx);
       return;
     }
-    if (pane === null) return;
-    // Before querying: a pane lost to a crash is re-claimed here, and a widget another process now
-    // owns is left to it - a non-owner has no reason to poll bd for a pane it does not drive.
-    if ((await pane.assert()).role !== "owner") return;
+    // The turn boundary is the recovery backstop: a pane this process OWNS is re-checked even
+    // when no beads event fired, so one lost to a crash comes back without waiting for a trigger.
+    // A process that owns nothing is left to the publish path, which re-asserts before every
+    // frame - and that path makes no pane until there is a frame to show.
+    if (ownsPane) {
+      await enqueue(async () => {
+        await reassert();
+      });
+    }
     controller?.setCwd(cwd, { workspaceKey: key });
   });
 
   pi.on("session_shutdown", async () => {
-    // Say goodbye first, so the pane leaves the tab with a clean exit rather than lingering until
-    // its five-second owner-poll notices this process is gone.
+    // Drain whatever frame is in flight first: a publish that landed after the goodbye would
+    // repaint a pane that is already on its way out.
+    await chain;
+    // Say goodbye, so the pane leaves the tab with a clean exit rather than lingering until its
+    // five-second owner-poll notices this process is gone.
     const closing = pane;
     pane = null;
     ownsPane = false;
+    ownedLayer = null;
     await closing?.close();
     controller?.unbindSession();
     bound = false;
-    // Nothing about this session's pane survives: a later session in this process resolves its own
-    // tab, binds a controller of its own (with that session's theme) and calibrates a fresh pane.
+    // Nothing about this session survives: a later session in this process resolves its own tab,
+    // binds a controller of its own (with that session's theme) and calibrates a fresh pane - and
+    // it may warn about a missing window again, because that is a new session's news.
     identity = null;
     controller = null;
-    calibrated = false;
+    calibratedLayer = null;
+    calibratedRows = null;
+    calibrating = false;
+    warnedNoWindow = false;
   });
 }

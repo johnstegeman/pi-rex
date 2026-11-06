@@ -11,7 +11,11 @@
 // and both create. The check runs again before every render (`assert()`), so a pane lost to a
 // crash comes back on the next trigger and a duplicate stands down on the next trigger.
 //
-// Two rules, each for a different moment:
+// Three rules, each for a different moment:
+//   mayOwn           the read-only half of the question, asked before a process binds anything:
+//                    a widget already in this window is another process's, and a process that
+//                    will not draw has no business spending `bd` queries on it. Creates nothing,
+//                    so the pane is born on the first frame there is something to show.
 //   create + verify  both processes have created, so neither can see the whole story and a
 //                    tie-break is needed: the larger block id closes its own layer and goes
 //                    silent, which leaves exactly one pane whichever order they verify in.
