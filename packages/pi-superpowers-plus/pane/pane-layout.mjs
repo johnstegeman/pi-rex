@@ -27,7 +27,11 @@ export const PANE_ROWS = 10;
 export const PANE_FALLBACK_COLS = 40;
 
 const MIN_HEIGHT = 0.05;
-const MAX_HEIGHT = 0.95;
+/**
+ * The tallest fraction any solved or probed height may take: the band's ceiling, exported so the
+ * owner's calibration probe and the solver agree about it instead of each carrying a 0.95.
+ */
+export const MAX_HEIGHT = 0.95;
 
 /**
  * The height fraction that gives `target` rows on the line through two measurements, each

@@ -131,7 +131,11 @@ export function main(argv, io) {
     if (ended) return;
     ended = true;
     watcher?.close();
-    io.clearInterval(poll);
+    // A pane that never got as far as its poll timer (an unusable state directory quits first)
+    // has no interval to release: clearing a timer that was never made is not a no-op to every
+    // implementation of clearInterval.
+    if (poll !== null) io.clearInterval(poll);
+    poll = null;
     process.removeListener("SIGWINCH", onResize);
   };
 
@@ -147,7 +151,15 @@ export function main(argv, io) {
    */
   const paint = () => {
     if (ended) return;
-    const frame = readFrame(dir);
+    let frame;
+    try {
+      frame = readFrame(dir);
+    } catch {
+      // A frame file that cannot be read - a state directory somebody broke, not a missing one -
+      // is not a frame to paint. Dropping this event beats ending the pane with a stack trace
+      // painted over the tab, and the owner's own read reports the directory.
+      return;
+    }
     // A frame written by a different version of this package is not something this program can
     // honestly paint; the pid poll still ends a pane left behind by an older owner.
     if (!frame || frame.version !== FRAME_VERSION) return;

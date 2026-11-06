@@ -45,14 +45,34 @@ function writeAtomic(dir, name, value) {
   }
 }
 
+function isPlainObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * One state file, as the object it holds, or null when there is no state yet.
+ *
+ * Null means "nothing to read": a missing directory or file (ENOENT), a file that does not
+ * parse (a half-written or foreign file), and a value that is not an object at all (`123`,
+ * `null` and `[]` all parse). Every other read error (EACCES, EISDIR, ENOTDIR, an I/O error)
+ * is rethrown: it is a real problem with the state directory, not an absence of state, and
+ * the caller is the one that can say so out loud.
+ */
 function readJson(dir, name) {
+  let body;
   try {
-    return JSON.parse(readFileSync(join(dir, name), "utf8"));
+    body = readFileSync(join(dir, name), "utf8");
+  } catch (err) {
+    if (err?.code === "ENOENT") return null;
+    throw err;
+  }
+  let value;
+  try {
+    value = JSON.parse(body);
   } catch {
-    // Missing directory, missing file, or a file we cannot parse: the caller has no
-    // state yet, which is a normal condition and never an error in the workflow.
     return null;
   }
+  return isPlainObject(value) ? value : null;
 }
 
 /** Frame shape: `{ version, seq, cols, pid, close, lines: string[] }`. */

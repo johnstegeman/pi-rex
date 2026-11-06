@@ -6,16 +6,19 @@
 //
 // Every spawned case runs with `--poll 50` and a hard timeout, so a pane that hangs fails
 // loudly here instead of parking the suite.
-import assert from "node:assert/strict";
+import nodeAssert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FRAME_VERSION, readGeometry, writeFrame } from "../pane/pane-protocol.mjs";
 import { resolveRenderArgv } from "../pane/pane-runtime.mjs";
 import { main } from "../pane/widget-pane.mjs";
+import { countAssertions } from "./assertions.mjs";
+
+const { assert, assertions } = countAssertions(nodeAssert);
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PROGRAM = join(HERE, "..", "pane", "widget-pane.mjs");
@@ -255,6 +258,25 @@ await withStateDir(async (dir) => {
   }
 });
 
+// ---------- in-process: an unreadable frame file is skipped, not a crash ----------
+// A pane-protocol read now rethrows a real error (EACCES, EISDIR, ENOTDIR) so the owner can warn
+// about it. The pane has no one to warn: its only honest move is to paint nothing and stay up.
+await withStateDir(async (dir) => {
+  mkdirSync(join(dir, "frame.json"), { recursive: true });
+  const io = fakeIo(40, 12);
+  let pane;
+  assert.doesNotThrow(() => {
+    pane = main(["--state", dir, "--poll", "50"], io);
+  }, "an unreadable frame does not throw out of the program");
+  try {
+    await waitFor(() => readGeometry(dir) !== null, "geometry.json on start");
+    assert.equal(io.out, "", "nothing is painted from a frame it cannot read");
+    assert.equal(io.exited, null, "and the pane stays up for the next frame");
+  } finally {
+    pane.stop();
+  }
+});
+
 // ---------- in-process: a close frame needs no body ----------
 // `close` is a peer of a paint, not a sub-case of one: a goodbye frame carries nothing to show,
 // and gating the flag behind the lines it never has would leave the pane up for as long as the
@@ -280,9 +302,14 @@ await withStateDir(async (dir) => {
   const notADirectory = join(dir, "not-a-directory");
   writeFileSync(notADirectory, "");
   const io = fakeIo(40, 12);
+  // This pane quits before its poll timer exists, and a stop() that releases a timer it never
+  // made is an error to a clearInterval that does not tolerate null.
+  const cleared = [];
+  io.clearInterval = (timer) => cleared.push(timer);
   const pane = main(["--state", notADirectory, "--poll", "50"], io);
   try {
     assert.equal(io.exited, 0, "a pane with nowhere to write exits 0");
+    assert.deepEqual(cleared, [], "the poll timer it never made is never cleared");
     assert.equal(
       io.out,
       `${SESSION_ENDED}: no state directory at ${notADirectory}\n`,
@@ -293,4 +320,4 @@ await withStateDir(async (dir) => {
   }
 });
 
-console.log("widget-pane: all assertions passed");
+console.log(`widget-pane: ${assertions()} assertions passed`);
