@@ -6,7 +6,7 @@ Follow this order. An explicit human preference beats the observed layout.
 
 2. **A sibling of `main`, under the wrapper** — `<wrapper>/<dir>`, where `<wrapper>` is the path `SKILL.md` Step 0 prints as `WRAPPER`. This is the wrapper layout, and what `jws` builds for a human: one directory per workspace, all under the wrapper whose `.jj` holds the shared store.
 
-3. **Anywhere jj accepts, if the human asked for it.** jj will happily create a workspace outside the wrapper, but the surrounding tooling assumes wrapper-relative: `bd` keeps `.beads` at the wrapper, and the human's djo hooks and the `copy-ignored` payload are per-wrapper. Confirm before doing it.
+3. **Anywhere jj accepts, if the human asked for it.** jj will happily create a workspace outside the wrapper, but the surrounding tooling assumes wrapper-relative: `bd` keeps `.beads` at the wrapper, and the `copy-ignored` payload is sourced from the wrapper's `main`. Confirm before doing it.
 
 ## Wrapper-relative, and why
 
@@ -24,7 +24,7 @@ Run `add` from `main`, or from any other full workspace. The block carries the w
 
 ```bash
 WRAPPER=/path/step-0-printed   # ← substitute the path SKILL.md Step 0 printed
-cd "$WRAPPER/main" && jj workspace add --colocate "$WRAPPER/<dir>" --name=<name>
+cd "$WRAPPER/main" && jj workspace add "$WRAPPER/<dir>" --name=<name>
 ```
 
 `<dir>` is the workspace name with `/` flattened to `-`; `<name>` is the raw name the bookmark will carry. `jj workspace add` does not create parent directories, so `feat/x` must not reach it as a path.
