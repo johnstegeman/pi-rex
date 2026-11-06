@@ -417,8 +417,12 @@ export interface NotificationDetails {
 }
 
 export interface EnvInfo {
-  isGitRepo: boolean;
-  branch: string;
+  /** Whether `cwd` sits inside a jj workspace. */
+  isJjWorkspace: boolean;
+  /** Change id at `@`, short form. Empty when there is no workspace. */
+  changeId: string;
+  /** Bookmarks on `@`, space-separated. Empty when none (or no workspace). */
+  bookmarks: string;
   platform: string;
 }
 

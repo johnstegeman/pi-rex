@@ -81,9 +81,7 @@ describe("toolDescriptionMode", () => {
     // applySettings only applies keys that are PRESENT, so a subagents.json
     // without `workspaceIsolation` leaves the module singleton wherever the
     // previous test left it. Reset it so each setup()'s settings decide, and
-    // so the "default" assertions below really test the default. Both switches:
-    // one setting drives both until the worktree half is retired.
-    setWorkspaceIsolationEnabled(true);
+    // so the "default" assertions below really test the default.
     setWorkspaceIsolationEnabled(true);
     process.chdir(prevCwd);
     if (prevAgentDir == null) delete process.env.PI_CODING_AGENT_DIR;
@@ -132,7 +130,7 @@ describe("toolDescriptionMode", () => {
       "run_in_background",
       "resume",
       "steer_subagent",
-      'isolation: "worktree"',
+      'isolation: "workspace"',
       ".pi/agents/",
       "self-contained",
     ]) {
@@ -155,7 +153,7 @@ describe("toolDescriptionMode", () => {
       "run_in_background",
       "resume",
       "steer_subagent",
-      "worktree",
+      "workspace",
       ".pi/agents/",
       "self-contained",
       "model",
@@ -217,15 +215,15 @@ describe("toolDescriptionMode", () => {
     expect(desc).not.toContain("schedule");
   });
 
-  it("{{isolationGuideline}} expands to the isolation bullet when worktrees are on (default)", () => {
+  it("{{isolationGuideline}} expands to the isolation bullet when workspace isolation is on (default)", () => {
     const tools = setup({ toolDescriptionMode: "custom" }, () => {
       writeFileSync(join(tmpDir, ".pi", "agent-tool-description.md"), "RULES:{{isolationGuideline}}\nEND");
     });
     const desc: string = tools.get("Agent").description;
-    expect(desc).toContain('RULES:\n- Use isolation: "worktree"');
+    expect(desc).toContain('RULES:\n- Use isolation: "workspace"');
   });
 
-  it("{{isolationGuideline}} expands to the empty string when worktree isolation is disabled", () => {
+  it("{{isolationGuideline}} expands to the empty string when workspace isolation is disabled", () => {
     const tools = setup({ toolDescriptionMode: "custom", worktreeIsolation: false }, () => {
       writeFileSync(join(tmpDir, ".pi", "agent-tool-description.md"), "RULES:{{isolationGuideline}}\nEND");
     });
@@ -314,7 +312,7 @@ describe("toolDescriptionMode", () => {
     it("advertises `isolation` in schema and prose by default", () => {
       const tools = setup();
       expect(props(tools)).toContain("isolation");
-      expect(tools.get("Agent").description).toContain('Use isolation: "worktree"');
+      expect(tools.get("Agent").description).toContain('Use isolation: "workspace"');
     });
 
     it("drops both when worktree isolation is disabled", () => {
@@ -328,7 +326,7 @@ describe("toolDescriptionMode", () => {
 
     it("drops the compact description's bullet too", () => {
       const enabled = setup({ toolDescriptionMode: "compact" });
-      expect(enabled.get("Agent").description).toContain('isolation: "worktree"');
+      expect(enabled.get("Agent").description).toContain('isolation: "workspace"');
     });
 
     it("compact mode says nothing about isolation when disabled", () => {

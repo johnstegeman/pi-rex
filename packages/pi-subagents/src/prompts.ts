@@ -11,11 +11,11 @@ export interface PromptExtras {
   /** Preloaded skill contents to inject. */
   skillBlocks?: { name: string; content: string }[];
   /**
-   * Parent directory the worktree copy was created from. Set only for
-   * `isolation: "worktree"` spawns — triggers the block that tells the agent
+   * Directory the jj workspace copy was created from. Set only for
+   * `isolation: "workspace"` spawns — triggers the block that tells the agent
    * to stay in the copy.
    */
-  worktreeBase?: string;
+  workspaceBase?: string;
   /**
    * Set only for a workflow's own children, and only when they have no
    * `StructuredOutput` tool to answer through.
@@ -63,18 +63,22 @@ export function buildAgentPrompt(
 
   const envBlock = `# Environment
 Working directory: ${cwd}
-${env.isGitRepo ? `Git repository: yes\nBranch: ${env.branch}` : "Not a git repository"}
+${
+    env.isJjWorkspace
+      ? `jj workspace: yes\nChange: ${env.changeId || "unknown"}  Bookmark: ${env.bookmarks || "none"}`
+      : "Not a jj workspace"
+  }
 Platform: ${env.platform}`;
 
-  // A worktree agent is told its cwd twice: by the env block above (the copy)
+  // An isolated agent is told its cwd twice: by the env block above (the copy)
   // and by whatever names the main checkout — the inherited parent prompt in
   // append mode, or the task prompt in either mode. It follows the latter and
   // works in the shared tree (#187), so resolve the contradiction explicitly.
-  const worktreeBlock = extras?.worktreeBase
-    ? `\n\n<worktree_isolation>
-Your working directory is an isolated git worktree copy of ${extras.worktreeBase}.
-Work only inside it — never in ${extras.worktreeBase}, even if other instructions name that path as your working directory.
-</worktree_isolation>`
+  const workspaceBlock = extras?.workspaceBase
+    ? `\n\n<workspace_isolation>
+Your working directory is an isolated jj workspace copy of ${extras.workspaceBase}.
+Work only inside it — never in ${extras.workspaceBase}, even if other instructions name that path as your working directory.
+</workspace_isolation>`
     : "";
 
   // The script, not a person, reads what this child returns — see
@@ -123,7 +127,7 @@ You are operating as a sub-agent invoked to handle a specific task.
     // placed verbatim (no wrapper tag) so it forms an identical byte prefix
     // with the parent session, maximising KV cache hits. The <active_agent>
     // tag and env block vary per call and are placed after the cached prefix.
-    return identity + "\n\n" + bridge + "\n\n" + activeAgentTag + envBlock + worktreeBlock + workflowBlock + customSection + extrasSuffix;
+    return identity + "\n\n" + bridge + "\n\n" + activeAgentTag + envBlock + workspaceBlock + workflowBlock + customSection + extrasSuffix;
   }
 
   // "replace" mode — env header + the config's full system prompt
@@ -132,7 +136,7 @@ You have been invoked to handle a specific task autonomously.
 
 ${envBlock}`;
 
-  return activeAgentTag + replaceHeader + worktreeBlock + workflowBlock + "\n\n" + config.systemPrompt + extrasSuffix;
+  return activeAgentTag + replaceHeader + workspaceBlock + workflowBlock + "\n\n" + config.systemPrompt + extrasSuffix;
 }
 
 /** Fallback base prompt when parent system prompt is unavailable in append mode. */

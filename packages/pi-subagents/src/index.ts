@@ -1677,11 +1677,11 @@ export default function (pi: ExtensionAPI) {
   // With no per-result note by design, the model would have every reason to go
   // on reporting a `pi-agent-*` branch that was never created.
   const isolationGuideline = isWorkspaceIsolationEnabled()
-    ? `\n- Use isolation: "worktree" to give the agent its own git worktree (safe parallel file modifications); leave it unset, or pass "off", for none. The worktree is removed when the agent finishes; if it made changes, they are committed to a branch and the branch is named in the result.`
+    ? `\n- Use isolation: "workspace" to give the agent its own jj workspace (safe parallel file modifications); leave it unset, or pass "off", for none. The workspace is removed when the agent finishes; if it made changes, they are bookmarked and the bookmark is named in the result.`
     : "";
 
   const isolationCompactGuideline = isWorkspaceIsolationEnabled()
-    ? `\n- isolation: "worktree" gives the agent its own git worktree (removed on completion); changes land on a branch named in the result.`
+    ? `\n- isolation: "workspace" gives the agent its own jj workspace (removed on completion); changes land on a bookmark named in the result.`
     : "";
 
   // Compact Agent tool description (#91, `toolDescriptionMode: "compact"`) —
@@ -3880,7 +3880,7 @@ memory: <"user" (global), "project" (per-project), or "local" (gitignored per-pr
       // session — the #231 pathology (models fill the fields they are shown)
       // one layer up. Built per invocation, so this read is live.
       isWorkspaceIsolationEnabled()
-        ? `\nisolation: <"worktree" to run in isolated git worktree; "off" to refuse one even when the caller asks. Omit for normal>`
+        ? `\nisolation: <"workspace" to run in an isolated jj workspace; "off" to refuse one even when the caller asks. Omit for normal>`
         : ""
     }
 ---
@@ -3895,7 +3895,7 @@ Guidelines for choosing settings:
 - Use prompt_mode: replace for fully custom agents with their own personality/instructions
 - Set inherit_context: true if the agent needs to know what was discussed in the parent conversation
 - Set isolated: true if the agent should NOT have access to MCP servers or other extensions
-- Set output_transcript: false to skip writing this agent's transcript; this alone doesn't keep the run off disk (persist_session, isolation: worktree commits, and memory still write) — set those too if that's the goal
+- Set output_transcript: false to skip writing this agent's transcript; this alone doesn't keep the run off disk (persist_session, isolation: workspace bookmarking, and memory still write) — set those too if that's the goal
 - Only include frontmatter fields that differ from defaults — omit fields where the default is fine
 
 Write the file using the write tool. Only write the file, nothing else.`;

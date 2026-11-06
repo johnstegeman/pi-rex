@@ -650,7 +650,7 @@ async function systemPromptFor(
   };
   const env = await detectEnv(options.pi, inputs.cwd);
   const extras: PromptExtras = {};
-  if (options.worktreeBase) extras.worktreeBase = options.worktreeBase;
+  if (options.worktreeBase) extras.workspaceBase = options.worktreeBase;
   if (options.workflow && options.structuredOutput === undefined) extras.workflowChild = true;
   // Persistent memory rides in the prompt on both paths: it is a file the agent
   // is told about, not something pi can be handed by flag.
