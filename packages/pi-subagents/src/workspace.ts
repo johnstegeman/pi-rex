@@ -61,9 +61,15 @@ export function isWorkspaceIsolationEnabled(): boolean {
 }
 
 export interface WorkspaceCleanupResult {
-  /** Whether the agent left work behind. */
+  /**
+   * Whether the agent left work behind. Also `true` when teardown failed before it
+   * could name that work: the caller must look rather than assume nothing happened.
+   */
   hasChanges: boolean;
-  /** Bookmark carrying that work, if any. */
+  /**
+   * Bookmark carrying that work. Absent only on the failed-teardown path, where the
+   * workspace directory is kept and `path` points at it.
+   */
   bookmark?: string;
   /** The agent's changes, oldest first. */
   changeIds?: string[];
@@ -164,6 +170,8 @@ async function placeBookmark(
  * - If no changes: forget the workspace and delete its directory.
  * - If changes exist: describe the tip, bookmark the root of the chain, then
  *   forget and delete.
+ * - If that fails before the bookmark is placed: keep the directory and report
+ *   `hasChanges: true` without a bookmark — the work is still only in that copy.
  *
  * Every command addresses the workspace explicitly with `jj -R <path>`: the
  * child process and its cwd are gone by the time this runs.
@@ -178,6 +186,14 @@ export async function cleanupWorkspace(
     return { hasChanges: false };
   }
 
+  // Teardown must never delete an agent's work and then report "nothing to keep".
+  // So the outcome is tracked as it is earned: `hasWork` once the diff says there
+  // is something, `bookmark` only after jj holds a durable name for it. A failure
+  // before the bookmark leaves the directory alone — it is the only copy left.
+  let hasWork = false;
+  let changeIds: string[] = [];
+  let bookmark: string | undefined;
+
   try {
     // Snapshot first. The agent's last edits may never have been seen by jj,
     // and `jj workspace forget` discards anything unsnapshotted.
@@ -191,8 +207,9 @@ export async function cleanupWorkspace(
       ["-R", workspace.path, "diff", "-r", `${workspace.baseChange}..@`, "--summary"],
       10000,
     );
+    hasWork = diff !== "";
 
-    if (diff) {
+    if (hasWork) {
       const description = await jj(
         pi,
         cwd,
@@ -214,7 +231,7 @@ export async function cleanupWorkspace(
       // jj logs newest first; the caller wants the stack oldest first, and the
       // bookmark belongs on the root: `jj rebase -r <root>` carries every
       // descendant, while the tip's diff alone would drop the earlier work.
-      const changeIds = (
+      changeIds = (
         await jj(
           pi,
           cwd,
@@ -227,21 +244,40 @@ export async function cleanupWorkspace(
         .filter(Boolean)
         .reverse();
 
-      const bookmark = await placeBookmark(pi, cwd, workspace.path, workspace.bookmark, changeIds[0]);
-      await forgetWorkspace(pi, cwd, workspace);
-      return { hasChanges: true, bookmark, changeIds, path: workspace.path };
+      // A non-empty diff with an empty change list is a contradiction jj should
+      // never produce; stopping here keeps it from becoming a `bookmark set -r
+      // undefined` that the failure path would read as "no work".
+      if (changeIds.length === 0) {
+        throw new Error(
+          `jj reported changes in ${workspace.path} but listed no change for ${workspace.baseChange}..@`,
+        );
+      }
+
+      bookmark = await placeBookmark(pi, cwd, workspace.path, workspace.bookmark, changeIds[0]);
     }
 
     await forgetWorkspace(pi, cwd, workspace);
-    return { hasChanges: false };
+    return hasWork ? { hasChanges: true, bookmark, changeIds, path: workspace.path } : { hasChanges: false };
   } catch {
-    // Best effort cleanup on error
+    if (hasWork && !bookmark) {
+      // The work is not in the repo store under a name: keep the directory and say
+      // so. `jj workspace forget` would discard anything still unsnapshotted, and
+      // the directory is the only copy left.
+      return {
+        hasChanges: true,
+        changeIds: changeIds.length > 0 ? changeIds : undefined,
+        path: workspace.path,
+      };
+    }
+
+    // No work seen (the snapshot itself failed), or the bookmark is already in the
+    // repo store: cleanup is safe, so it stays best effort.
     try {
       await forgetWorkspace(pi, cwd, workspace);
     } catch {
       /* ignore */
     }
-    return { hasChanges: false };
+    return hasWork ? { hasChanges: true, bookmark, changeIds, path: workspace.path } : { hasChanges: false };
   }
 }
 
@@ -266,7 +302,7 @@ export async function forgetWorkspace(
 }
 
 /** The workspace names this module generates — matched only to find leftovers. */
-const AGENT_WORKSPACE = /^pi-agent-[A-Za-z0-9-]+-[0-9a-f]{8}$/;
+const AGENT_WORKSPACE = /^pi-agent-.+-[0-9a-f]{8}$/;
 
 /**
  * Forget workspaces this manager created, plus agent-named ones whose directory
