@@ -571,12 +571,13 @@ function resolveRows(steps, keys) {
   return rows;
 }
 
-/** Keep ≤ justUnder slots, closed rows last; tail `+N more` counts the overflow. */
-function fitRows(rows) {
-  const noTailSlots = MAX_LINES - 1; // content rows without a tail line
+/** Keep ≤ maxLines-1 content rows when the view fits; on overflow it reserves the last line
+ * for the `+N more` tail, so only maxLines-2 rows fit. Closed rows come last. */
+function fitRows(rows, maxLines = MAX_LINES) {
+  const noTailSlots = maxLines - 1; // content rows without a tail line
   if (rows.length <= noTailSlots) return { kept: rows, more: 0 };
-  // Over flow: reserve the last line for "+N more", so only MAX_LINES-2 fit.
-  const budget = MAX_LINES - 2;
+  // Over flow: reserve the last line for "+N more", so only maxLines-2 fit.
+  const budget = maxLines - 2;
   const pinned = rows.filter((r) => r.pinned);
   const others = rows.filter((r) => !r.pinned);
   const open = others.filter((r) => !r.closed);
@@ -593,8 +594,14 @@ function fitRows(rows) {
   return { kept, more: rows.length - kept.length };
 }
 
-/** Render the molecule widget: header + one phase-specific view. Returns [] when there's nothing to draw. */
-export function moleculeWidgetLines(state, width, theme) {
+/**
+ * Render the molecule widget: header + one phase-specific view. Returns [] when there's
+ * nothing to draw. `options.maxLines` caps EVERY rendered line — header and the
+ * `+N more…` tail included — so a caller drawing into a fixed-height box (the Rex
+ * pane's ten lines) can size the view to it. Defaults to MAX_LINES.
+ */
+export function moleculeWidgetLines(state, width, theme, options = {}) {
+  const maxLines = options.maxLines ?? MAX_LINES;
   const fg = themeOf(theme);
   if (!state || !Array.isArray(state.steps) || state.steps.length === 0 || !(width > 0)) return [];
 
@@ -735,7 +742,7 @@ export function moleculeWidgetLines(state, width, theme) {
   // step keeps its top placement above the checklist).
   if (!gateCurrent && awaitingLine) rows.push(awaitingLine);
 
-  const { kept, more } = fitRows(rows);
+  const { kept, more } = fitRows(rows, maxLines);
   const lines = [header, ...kept.map((r) => r.text)];
   if (more > 0) lines.push(fg("muted", truncToWidth(`\u2514\u2500\u2500 +${more} more\u2026`, width)));
   return lines.filter(Boolean);

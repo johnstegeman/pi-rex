@@ -1133,6 +1133,53 @@ for (const line of manyLines) assert.ok(displayWidth(line) <= 300);
 // width truncation still enforced at narrow width
 for (const line of moleculeWidgetLines(implState, 30)) assert.ok(displayWidth(line) <= 30);
 
+// ---------- maxLines option: the pane fits its own height ----------
+// `maxLines` caps EVERY rendered line (header and `+N more…` tail included); the
+// 15-line default is unchanged, so the pi TUI keeps drawing what it drew before.
+{
+  const implementing = (kids) => ({
+    molecule_id: "m1",
+    molecule_title: "superpowers-workflow",
+    current_step: null,
+    steps: [
+      {
+        id: "m1.1",
+        title: "Implement the thing",
+        labels: ["step:implement"],
+        issue_type: "task",
+        status: "open",
+        step_status: "ready",
+        is_current: false,
+        created_at: "2026-01-01T00:00:00Z",
+      },
+      ...Array.from({ length: kids }, (_, i) => ({
+        id: `m1.1.${i + 1}`,
+        title: `Task ${i + 1}: thing`,
+        labels: [],
+        issue_type: "task",
+        status: "open",
+        step_status: "ready",
+        is_current: i === 6,
+        created_at: `2026-01-02T00:00:0${i}Z`,
+      })),
+    ],
+  });
+
+  // 11 rows against a 10-line cap: the header and the tail each take a line, so
+  // 8 rows fit and 3 are hidden.
+  const capped = moleculeWidgetLines(implementing(10), 60, null, { maxLines: 10 });
+  assert.equal(capped.length, 10, `10-line cap, got ${capped.length}`);
+  assert.match(capped.at(-1), /\+3 more/, `tail counts what it hid: ${capped.at(-1)}`);
+  assert.ok(
+    capped.some((l) => l.includes("Task 7: thing")),
+    "pinned current task survives the 10-line cap",
+  );
+
+  // Default stays 15: 21 rows overflow into a full 15-line view.
+  assert.equal(moleculeWidgetLines(implementing(20), 60, null).length, 15);
+  assert.equal(moleculeWidgetLines(implementing(20), 60, null, { maxLines: 15 }).length, 15);
+}
+
 // ---------- Finding 7: bead ids on step rows ----------
 // stepRow rows (brainstorming formula steps) append the bead id after the title
 {
