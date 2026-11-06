@@ -1,0 +1,401 @@
+// The pane is the registry. Several pi processes share one Rex window - the root session, extra
+// splits, and every subagent, each a real pi process loading this extension - so exactly one of
+// them may own the widget, and the others must draw nothing at all.
+//
+// Ownership is therefore asked of Rex itself: does THIS window already hold a block labelled
+// `superpowers-widget`? Found means silent. Nothing found means create one, then re-read the view,
+// because two processes can both find nothing and both create. The check runs again before every
+// render, so a raced duplicate, a vanished pane and a foreign pane all converge on the next trigger.
+//
+// The fake is a transport, not a decision: every reply below is a body the real `rex api call`
+// prints, and every assertion is about the ids the bridge returns and the bytes it sent.
+import nodeAssert from "node:assert/strict";
+import { createPaneBridge } from "../pane/pane-bridge.mjs";
+import { PANE_BOUNDS } from "../pane/pane-layout.mjs";
+import { countAssertions } from "./assertions.mjs";
+
+const { assert, assertions } = countAssertions(nodeAssert);
+
+const SESSION = "session:s";
+const WINDOW = "window:w1";
+const LABEL = "superpowers-widget";
+// The renderer argv arrives from the caller; the bridge never resolves it, so a placeholder is
+// the whole of what this test has to know about it.
+const COMMAND = ["/opt/m/pi/1.5.0/pi/pi", "/p/pane/widget-pane.mjs"];
+const CWD = "/ws/pi-rex";
+
+const ok = (body) => ({ code: 0, stdout: JSON.stringify(body), stderr: "" });
+const failed = (message) => ({ code: 1, stdout: "", stderr: `Error: ${message}` });
+
+const block = (blockId, label = LABEL) => ({ block_id: blockId, label, flavor: "com.superlogical.terminal.shell" });
+const layer = (blocks, layerId = "layer:l1") => ({ layer_id: layerId, kind: "floating", blocks });
+const viewOf = (windows) => ({ revision: 7, session_id: SESSION, windows });
+const oneWindow = (blocks, windowId = WINDOW, layerId = "layer:l1") =>
+  viewOf([{ window_id: windowId, layers: [layer(blocks, layerId)] }]);
+const newLayer = (layerId, blockId) => ok({ layer_id: layerId, block_ids: [blockId], revision: 8 });
+
+/**
+ * A fake `rex`: `routes` maps an API method to the body it answers with, one per call in array
+ * form, the last repeating. A method with no route is a failure, so an unexpected call is visible
+ * rather than silently answered. `calls` records `[cmd, ...args]` so a test can assert on the exact
+ * invocation - including the JSON body the bridge built.
+ */
+function fakeRex(routes) {
+  const queues = new Map(Object.entries(routes).map(([method, replies]) => [method, [replies].flat()]));
+  const calls = [];
+  const exec = async (cmd, args) => {
+    calls.push([cmd, ...args]);
+    const queue = queues.get(args[4]);
+    if (queue === undefined) return failed(`unknown method ${args[4]}`);
+    // The last reply repeats: a scenario that reads the view more times than it listed is
+    // still answered, rather than quietly failing for a reason the test did not intend.
+    const reply = queue.length > 1 ? queue.shift() : queue[0];
+    if (reply instanceof Error) throw reply;
+    return reply;
+  };
+  return {
+    exec,
+    calls,
+    /** How many calls asked for `method`. */
+    count: (method) => calls.filter((call) => call.includes(method)).length,
+    /** The parsed body of the nth (0-based) call to `method`. */
+    body: (method, n = 0) => JSON.parse(calls.filter((call) => call.includes(method))[n].at(-1)),
+  };
+}
+
+function bridge(fake, overrides = {}) {
+  const warnings = [];
+  const paneBridge = createPaneBridge({
+    exec: fake.exec,
+    sessionId: SESSION,
+    windowId: WINDOW,
+    pid: 101,
+    tmpdir: "/tmp/bridge-test",
+    warn: (message) => warnings.push(message),
+    command: COMMAND,
+    cwd: CWD,
+    ...overrides,
+  });
+  return { paneBridge, warnings };
+}
+
+// ---------- a labelled block in this window: silent, and nothing is created ----------
+{
+  // The `result` envelope an older/other caller wraps the body in; the bare body the CLI prints
+  // is exercised below. Either shape has to read the same.
+  const fake = fakeRex({ "session.view": ok({ result: oneWindow([block("block:b1"), block("block:b2", "shell")]) }) });
+  const { paneBridge, warnings } = bridge(fake);
+  assert.deepEqual(await paneBridge.claim(), { role: "silent" });
+  // One read, no create, no close: the check is the whole answer.
+  assert.equal(fake.count("session.new_layer"), 0);
+  assert.equal(fake.count("session.close_layer"), 0);
+  assert.equal(fake.calls.length, 1);
+  assert.deepEqual(fake.calls[0], ["rex", "api", "call", "-s", SESSION, "session.view"]);
+  // Silence is the designed answer, not a failure to report.
+  assert.deepEqual(warnings, []);
+}
+
+// ---------- no labelled block anywhere: one create, then verify ----------
+{
+  const fake = fakeRex({
+    "session.view": [ok(oneWindow([block("block:b1", "shell")])), ok(oneWindow([block("block:b9")]))],
+    "session.new_layer": newLayer("layer:mine", "block:b9"),
+  });
+  const { paneBridge, warnings } = bridge(fake);
+  assert.deepEqual(await paneBridge.claim(), { role: "owner", blockId: "block:b9", layerId: "layer:mine" });
+
+  // Created once, and verified by a second read - the create's own word is not enough.
+  assert.equal(fake.count("session.new_layer"), 1);
+  assert.equal(fake.count("session.view"), 2);
+
+  // The request is the pane: this window, these bounds, unfocused, one labelled terminal whose
+  // command is the renderer argv exactly as the caller gave it.
+  assert.deepEqual(fake.body("session.new_layer"), {
+    session_id: SESSION,
+    window_id: WINDOW,
+    bounds: PANE_BOUNDS,
+    focus: false,
+    layout: {
+      block: {
+        flavor: "com.superlogical.terminal.shell",
+        label: LABEL,
+        options: { command: COMMAND, cwd: CWD, exit: { on_completion: true } },
+      },
+    },
+  });
+  assert.deepEqual(fake.calls[1].slice(0, 6), ["rex", "api", "call", "-s", SESSION, "session.new_layer"]);
+  // A pane created on the first ask is the ordinary path: nothing to report.
+  assert.deepEqual(warnings, []);
+}
+
+// ---------- a labelled block in ANOTHER window is not ours to respect ----------
+{
+  // The dedupe key is the tab, not the session: pi-rex's tab has several windows, and a widget
+  // in a neighbour is a pane the user put there.
+  const fake = fakeRex({
+    "session.view": [
+      ok(
+        viewOf([
+          { window_id: "window:w2", layers: [layer([block("block:b1")], "layer:other")] },
+          { window_id: WINDOW, layers: [layer([block("block:b2", "shell")])] },
+        ]),
+      ),
+      ok(oneWindow([block("block:b9")])),
+    ],
+    "session.new_layer": newLayer("layer:mine", "block:b9"),
+  });
+  const { paneBridge } = bridge(fake);
+  assert.deepEqual(await paneBridge.claim(), { role: "owner", blockId: "block:b9", layerId: "layer:mine" });
+  assert.equal(fake.count("session.new_layer"), 1);
+  assert.equal(fake.body("session.new_layer").window_id, WINDOW);
+}
+
+// ---------- a raced double-create: the larger block id gives way ----------
+{
+  // Both processes found nothing and both created. The verification read sees both, and the
+  // tie-break is the id: the larger one closes its own layer and reports silence.
+  const fake = fakeRex({
+    "session.view": [ok(oneWindow([])), ok(oneWindow([block("block:b1"), block("block:b9")]))],
+    "session.new_layer": newLayer("layer:mine", "block:b9"),
+    "session.close_layer": ok({ revision: 9 }),
+  });
+  const { paneBridge, warnings } = bridge(fake);
+  assert.deepEqual(await paneBridge.claim(), { role: "silent" });
+  assert.equal(fake.count("session.close_layer"), 1);
+  assert.deepEqual(fake.body("session.close_layer"), { session_id: SESSION, layer_id: "layer:mine" });
+  // Losing a race is ordinary: the other process's widget is on screen.
+  assert.deepEqual(warnings, []);
+}
+
+// ---------- the smaller id keeps its pane, and leaves the loser to close itself ----------
+{
+  const fake = fakeRex({
+    "session.view": [ok(oneWindow([])), ok(oneWindow([block("block:b1"), block("block:b9")]))],
+    "session.new_layer": newLayer("layer:mine", "block:b1"),
+  });
+  const { paneBridge } = bridge(fake);
+  assert.deepEqual(await paneBridge.claim(), { role: "owner", blockId: "block:b1", layerId: "layer:mine" });
+  assert.equal(fake.count("session.close_layer"), 0);
+}
+
+// ---------- mayOwn(): the read-only question, asked before anything is created ----------
+{
+  // A widget already in this window belongs to another process: this one may not own the tab,
+  // and must not spend a `bd` query on it. The answer costs one view read and nothing else.
+  const taken = fakeRex({ "session.view": ok(oneWindow([block("block:b1")])) });
+  const takenBridge = bridge(taken, { pid: 102 });
+  assert.equal(await takenBridge.paneBridge.mayOwn(), false, "a labelled block here is somebody else's widget");
+  assert.equal(taken.count("session.new_layer"), 0, "asking may never create a pane");
+  assert.equal(taken.count("session.close_layer"), 0);
+  assert.deepEqual(takenBridge.warnings, []);
+
+  // No widget anywhere: this process may own the tab - and still nothing is created, because
+  // the pane is born on the first frame there is something to show, not before it.
+  const free = fakeRex({ "session.view": ok(oneWindow([block("block:b1", "shell")])) });
+  const freeBridge = bridge(free, { pid: 103 });
+  assert.equal(await freeBridge.paneBridge.mayOwn(), true, "an empty tab is this process to take");
+  assert.equal(free.count("session.new_layer"), 0, "mayOwn is a question, not a claim");
+  assert.equal(free.count("session.view"), 1);
+
+  // A view that cannot be read is no evidence either way: claim nothing, create nothing.
+  const broken = fakeRex({ "session.view": failed("the server is not answering") });
+  const brokenBridge = bridge(broken, { pid: 104 });
+  assert.equal(await brokenBridge.paneBridge.mayOwn(), false, "an unreadable view is not an empty one");
+  assert.equal(broken.count("session.new_layer"), 0);
+}
+
+// ---------- assert(): own pane vanished -> claim again ----------
+{
+  // The pane was closed (or its renderer exited) while this process kept running. The next render
+  // re-claims, so a lost pane comes back on the next turn instead of at the next pi start.
+  const fake = fakeRex({
+    "session.view": [
+      ok(oneWindow([])),
+      ok(oneWindow([block("block:b1")])),
+      ok(oneWindow([])),
+      ok(oneWindow([block("block:b2")])),
+    ],
+    "session.new_layer": [newLayer("layer:mine", "block:b1"), newLayer("layer:again", "block:b2")],
+  });
+  const { paneBridge } = bridge(fake);
+  assert.deepEqual(await paneBridge.claim(), { role: "owner", blockId: "block:b1", layerId: "layer:mine" });
+  assert.deepEqual(await paneBridge.assert(), { role: "owner", blockId: "block:b2", layerId: "layer:again" });
+  assert.equal(fake.count("session.new_layer"), 2);
+  assert.equal(fake.count("session.view"), 4);
+}
+
+// ---------- assert(): own pane alive and alone -> still the owner, nothing created ----------
+{
+  const fake = fakeRex({
+    "session.view": [ok(oneWindow([])), ok(oneWindow([block("block:b1")])), ok(oneWindow([block("block:b1")]))],
+    "session.new_layer": newLayer("layer:mine", "block:b1"),
+  });
+  const { paneBridge } = bridge(fake);
+  assert.deepEqual(await paneBridge.claim(), { role: "owner", blockId: "block:b1", layerId: "layer:mine" });
+  assert.deepEqual(await paneBridge.assert(), { role: "owner", blockId: "block:b1", layerId: "layer:mine" });
+  assert.equal(fake.count("session.new_layer"), 1);
+}
+
+// ---------- assert(): a foreign labelled block appeared -> close own, go silent ----------
+{
+  // The moment both processes are provably looking, the check no longer needs an ordering
+  // assumption: whoever sees a foreign widget in its own window stands down.
+  const fake = fakeRex({
+    "session.view": [
+      ok(oneWindow([])),
+      ok(oneWindow([block("block:b1")])),
+      ok(oneWindow([block("block:b1"), block("block:b2")])),
+    ],
+    "session.new_layer": newLayer("layer:mine", "block:b1"),
+  });
+  const { paneBridge } = bridge(fake);
+  assert.deepEqual(await paneBridge.claim(), { role: "owner", blockId: "block:b1", layerId: "layer:mine" });
+  assert.deepEqual(await paneBridge.assert(), { role: "silent" });
+  assert.deepEqual(fake.body("session.close_layer"), { session_id: SESSION, layer_id: "layer:mine" });
+
+  // And it stays silent while the foreign widget is there, without creating anything.
+  assert.deepEqual(await paneBridge.assert(), { role: "silent" });
+  assert.equal(fake.count("session.new_layer"), 1);
+  assert.equal(fake.count("session.close_layer"), 1);
+}
+
+// ---------- a stand-down whose layer is already gone is closed, not warned about ----------
+{
+  // The pane died and a foreign block took the tab, so `session.close_layer` answers not-found -
+  // which is the state the stand-down was trying to reach. The pane is off the tab, which is all
+  // a stand-down asks for, and it must not spend the process's one warning saying otherwise.
+  const fake = fakeRex({
+    "session.view": [
+      ok(oneWindow([])),
+      ok(oneWindow([block("block:b1")])),
+      ok(oneWindow([block("block:b1"), block("block:b2")])),
+    ],
+    "session.new_layer": newLayer("layer:mine", "block:b1"),
+    "session.close_layer": failed("not found: layer:mine"),
+  });
+  const { paneBridge, warnings } = bridge(fake);
+  assert.deepEqual(await paneBridge.claim(), { role: "owner", blockId: "block:b1", layerId: "layer:mine" });
+  assert.deepEqual(await paneBridge.assert(), { role: "silent" });
+  assert.equal(fake.count("session.close_layer"), 1, "the close is still attempted");
+  assert.deepEqual(warnings, [], "a layer that is already gone is closed, not a warning");
+}
+
+// ---------- a stand-down whose close really failed still says so, once ----------
+{
+  const fake = fakeRex({
+    "session.view": [
+      ok(oneWindow([])),
+      ok(oneWindow([block("block:b1")])),
+      ok(oneWindow([block("block:b1"), block("block:b2")])),
+    ],
+    "session.new_layer": newLayer("layer:mine", "block:b1"),
+    "session.close_layer": failed("internal: the session is wedged"),
+  });
+  const { paneBridge, warnings } = bridge(fake);
+  assert.deepEqual(await paneBridge.claim(), { role: "owner", blockId: "block:b1", layerId: "layer:mine" });
+  assert.deepEqual(await paneBridge.assert(), { role: "silent" });
+  assert.equal(warnings.length, 1, "one line, because that pane is still on the tab");
+  assert.match(warnings[0], /could not be closed/);
+  assert.match(warnings[0], /wedged/);
+}
+
+// ---------- the view cannot be read: warn once, draw nothing, never create ----------
+{
+  // Without an answer from Rex there is no way to know whether a widget is already up, and a
+  // guessed duplicate is worse than no widget.
+  const fake = fakeRex({ "session.view": failed("the server is not answering") });
+  const { paneBridge, warnings } = bridge(fake);
+  assert.deepEqual(await paneBridge.claim(), { role: "silent" });
+  assert.deepEqual(await paneBridge.claim(), { role: "silent" });
+  assert.equal(fake.count("session.new_layer"), 0);
+  // One clear warning per process, not one per render.
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /view of session:s could not be read/);
+  assert.match(warnings[0], /the server is not answering/);
+}
+
+// ---------- a create that Rex refuses: warn once, and never retried in a loop ----------
+{
+  const fake = fakeRex({ "session.view": ok(oneWindow([])), "session.new_layer": failed("bad_request: layout") });
+  const { paneBridge, warnings } = bridge(fake);
+  assert.deepEqual(await paneBridge.claim(), { role: "silent" });
+  assert.deepEqual(await paneBridge.assert(), { role: "silent" });
+  // A pane that cannot be made is not attempted again on every trigger.
+  assert.equal(fake.count("session.new_layer"), 1);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /bad_request: layout/);
+}
+
+// ---------- a pane that vanished before verification: closed again, never re-created ----------
+{
+  // The renderer exited the instant it started (a bad interpreter, say). Re-creating it on every
+  // render would flash a pane per turn, so this process gives up after the one attempt - and it
+  // closes the layer it made first, because no process will ever hold an id for it again.
+  const fake = fakeRex({
+    "session.view": [ok(oneWindow([])), ok(oneWindow([]))],
+    "session.new_layer": newLayer("layer:mine", "block:b1"),
+    "session.close_layer": ok({ revision: 9 }),
+  });
+  const { paneBridge, warnings } = bridge(fake);
+  assert.deepEqual(await paneBridge.claim(), { role: "silent" });
+  assert.deepEqual(await paneBridge.assert(), { role: "silent" });
+  assert.equal(fake.count("session.new_layer"), 1);
+  assert.deepEqual(fake.body("session.close_layer"), { session_id: SESSION, layer_id: "layer:mine" });
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /gone from window:w1/);
+  assert.match(warnings[0], /closed again/);
+}
+
+// ---------- a body that is no view at all: read as unreadable, never as an empty window ----------
+// `rex api call` can print an error body and still exit 0. Reading that as "nothing is in this
+// window" would create a second pane over the live owner's, which is the one duplicate this module
+// exists to prevent.
+for (const body of [{}, { error: "internal: the session view broke" }, { windows: null }]) {
+  const fake = fakeRex({ "session.view": ok(body) });
+  const { paneBridge, warnings } = bridge(fake);
+  assert.deepEqual(await paneBridge.claim(), { role: "silent" });
+  assert.deepEqual(await paneBridge.assert(), { role: "silent" });
+  assert.equal(fake.count("session.new_layer"), 0);
+  assert.equal(fake.count("session.close_layer"), 0);
+  // One warning per process, not one per render, and it says why nothing was drawn.
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /view of session:s carried no windows/);
+}
+
+// ---------- a create that named a layer but no block: closed, never stranded ----------
+{
+  // The reply can carry a layer with a null `block_ids`. The renderer is already running in it and
+  // no id can ever verify or watch it, so it is closed rather than left floating over the tab with
+  // nobody holding an id for it.
+  const fake = fakeRex({
+    "session.view": ok(oneWindow([])),
+    "session.new_layer": ok({ layer_id: "layer:mine", block_ids: null, revision: 8 }),
+    "session.close_layer": ok({ revision: 9 }),
+  });
+  const { paneBridge, warnings } = bridge(fake);
+  assert.deepEqual(await paneBridge.claim(), { role: "silent" });
+  assert.deepEqual(fake.body("session.close_layer"), { session_id: SESSION, layer_id: "layer:mine" });
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /without a block id/);
+}
+
+// ---------- a hostile exec seam: a rejection is a failed call, not a throw ----------
+{
+  const fake = fakeRex({ "session.view": new Error("spawn rex ENOENT") });
+  const { paneBridge, warnings } = bridge(fake);
+  assert.deepEqual(await paneBridge.claim(), { role: "silent" });
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /ENOENT/);
+}
+
+// ---------- no renderer command: refuse to create rather than float a shell ----------
+{
+  // A block whose options carry no command starts an interactive shell over the user's tab.
+  const fake = fakeRex({ "session.view": ok(oneWindow([])) });
+  const { paneBridge, warnings } = bridge(fake, { command: undefined });
+  assert.deepEqual(await paneBridge.claim(), { role: "silent" });
+  assert.equal(fake.count("session.new_layer"), 0);
+  assert.equal(warnings.length, 1);
+}
+
+console.log(`pane-bridge-claim: ${assertions()} assertions passed`);

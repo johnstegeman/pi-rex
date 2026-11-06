@@ -1,15 +1,59 @@
 // Adapter wiring test for the pi-facing seam in beads-molecule-widget.ts.
-// Node strips the TS types; the adapter's only pi import is `import type`, erased.
-// The scope probe is `jj workspace root` — never git — and a failed probe binds nothing
-// (the old `cwd` fallback is gone), so the widget can never scope itself to a root bd
-// does not read.
+// Node strips the TS types; the adapter's only pi imports are `import type`, erased.
+//
+// The widget is a Rex floating pane now, so what this test watches is what leaves the adapter:
+// `rex whoami --json` names the tab, the first frame the widget has something to draw is what
+// makes the pane, and the controller is bound to a surface that re-asserts ownership before every
+// frame. Nothing may ever reach `ui.setWidget` - this fake makes that call fatal - and a failed
+// `whoami` must warn once and bind nothing rather than throw into the session.
+//
+// Ownership is per frame, not per process, so the cases below walk a process through the whole
+// life of a tab: born on the first frame, stood down when a labelled block that is not ours
+// appears, re-created when ours disappears, and taken back when the tab is free again.
+//
+// The `rex` half is a fake transport whose replies are the bodies the real `rex api call` prints.
+// Where the real renderer answers through the filesystem, this fake does too: a
+// `session.resize_layer` rewrites geometry.json with the row count that height really gives, so a
+// calibration pass completes inside the test instead of waiting out its two-second report timeout.
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import widget from "../extensions/beads-molecule-widget.ts";
+import { isAbsolute, join } from "node:path";
+import { displayWidth } from "../extensions/beads-molecule-widget.mjs";
+import widget, { createTaskChain } from "../extensions/beads-molecule-widget.ts";
+import { PANE_BOUNDS, PANE_ROWS } from "../pane/pane-layout.mjs";
+import { readFrame, readGeometry, stateDir, windowSlug, writeGeometry } from "../pane/pane-protocol.mjs";
+
+const LABEL = "superpowers-widget";
+
+// A colour code costs the pane no cells, and the pane clamps a line by its displayed width with the
+// escapes left aside - so the width check here measures the plain twin of each line.
+// biome-ignore lint/suspicious/noControlCharactersInRegex: an ANSI escape is a control character by definition
+const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
+const plain = (line) => line.replace(ANSI, "");
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+/** Poll until `check()` holds: most of this file waits on an fs.watch event, which never pends. */
+async function waitFor(check, what) {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    if (check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.fail(`timed out waiting for ${what}`);
+}
+
+/** Wait until `count()` stops growing: one refresh is several bd calls, not one. */
+async function settles(count) {
+  let last = count();
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const now = count();
+    if (now === last) return;
+    last = now;
+  }
+  assert.fail("a bd refresh never settled");
+}
 
 // A `git` ahead on PATH that touches a marker and fails: the adapter must never spawn it.
 const SHIM_DIR = mkdtempSync(join(tmpdir(), "widget-shim-"));
@@ -17,6 +61,11 @@ const GIT_MARKER = join(SHIM_DIR, "git-ran");
 writeFileSync(join(SHIM_DIR, "git"), `#!/bin/sh\ntouch ${JSON.stringify(GIT_MARKER)}\nexit 1\n`);
 chmodSync(join(SHIM_DIR, "git"), 0o755);
 process.env.PATH = `${SHIM_DIR}:${process.env.PATH}`;
+
+// The adapter warns through console.warn; one tap keeps every scenario's warning counted, and a
+// scenario that ends green leaves the array empty.
+let warnSink = [];
+console.warn = (...args) => warnSink.push(args.map((arg) => String(arg)).join(" "));
 
 const RAW = JSON.stringify([
   {
@@ -40,126 +89,671 @@ const RAW = JSON.stringify([
   },
 ]);
 
-/** A fake pi whose `jj workspace root` probe answers `jjRoot` (null = no jj workspace). */
-function makeFakePi({ jjRoot = "/repo" } = {}) {
+/** The rows the fake pane gets at a layer height: affine with a constant, as a snapped rect is. */
+const rowsAt = (height) => Math.round(2 + 40 * Number(height));
+/** Ten rows is `rowsAt`'s answer at a 0.2-high layer: the height a calibration solves for. */
+assert.equal(rowsAt(0.2), PANE_ROWS);
+
+/**
+ * One fake pi, one Rex window, one state directory.
+ *
+ * `whoami` is the body `rex whoami --json` prints (null = the call fails); `jjRoot` is what
+ * `jj workspace root` answers (null = not a jj workspace); `foreignWidget` puts a labelled block
+ * belonging to somebody else in the tab; `molecules` is what `bd` answers ([] = no workflow here).
+ */
+function makeHarness({ window, whoami, jjRoot = "/repo", foreignWidget = false, molecules = RAW }) {
   const handlers = {};
   const subs = {};
   const offCounts = {};
   const execCalls = [];
-  const frames = [];
-  const state = { jjRoot };
-  const ui = { setWidget: (id, frame) => frames.push({ id, frame }) };
+  const execOpts = [];
+  const warnings = [];
+  const dir = stateDir(tmpdir(), window, process.pid);
+  const state = { jjRoot, whoami, foreignWidget, molecules, created: null, creates: 0, geometrySeq: 0 };
+
+  const ok = (body) => ({ code: 0, stdout: JSON.stringify(body), stderr: "" });
+
+  /** Our tab's blocks: the widget finds a labelled block only once the bridge created one. */
+  function blocks() {
+    const found = [{ block_id: "block:shell", label: "shell" }];
+    if (state.foreignWidget) found.push({ block_id: "block:foreign", label: LABEL });
+    else if (state.created) found.push({ block_id: state.created.blockId, label: LABEL });
+    return found;
+  }
+
   const pi = {
-    on: (ev, fn) => {
-      if (!handlers[ev]) handlers[ev] = [];
-      handlers[ev].push(fn);
+    on: (event, handler) => {
+      if (!handlers[event]) handlers[event] = [];
+      handlers[event].push(handler);
     },
     events: {
-      on: (name, cb) => {
+      on: (name, callback) => {
         if (!subs[name]) subs[name] = [];
-        subs[name].push(cb);
+        subs[name].push(callback);
         return () => {
           offCounts[name] = (offCounts[name] ?? 0) + 1;
         };
       },
     },
-    exec: async (cmd, args) => {
+    exec: async (cmd, args, opts) => {
       execCalls.push([cmd, ...args]);
+      execOpts.push({ cmd, opts });
       if (cmd === "git") throw new Error("the widget must probe jj, not git");
       if (cmd === "jj") {
         if (state.jjRoot === null) return { code: 1, stdout: "", stderr: "Error: not a jj workspace" };
         return { code: 0, stdout: `${state.jjRoot}\n`, stderr: "" };
       }
-      return { code: 0, stdout: RAW, stderr: "" };
+      if (cmd === "rex") {
+        if (args[0] === "whoami") {
+          if (state.whoami === null) return { code: 1, stdout: "", stderr: "Error: nothing here answers" };
+          if (typeof state.whoami === "string") return { code: 0, stdout: state.whoami, stderr: "" };
+          return ok(state.whoami);
+        }
+        const method = args[4];
+        const body = typeof args[5] === "string" ? JSON.parse(args[5]) : {};
+        if (method === "session.view") {
+          const layers = [{ layer_id: state.created?.layerId ?? "layer:main", kind: "floating", blocks: blocks() }];
+          return ok({ revision: 1, session_id: "session:s", windows: [{ window_id: window, layers }] });
+        }
+        if (method === "session.new_layer") {
+          // Every pane is a fresh layer with fresh ids, as a re-created one really is.
+          state.creates += 1;
+          state.created = { layerId: `layer:mine-${state.creates}`, blockId: `block:mine-${state.creates}` };
+          return ok({ layer_id: state.created.layerId, block_ids: [state.created.blockId], revision: 2 });
+        }
+        if (method === "session.close_layer") {
+          state.created = null;
+          return ok({ revision: 3 });
+        }
+        if (method === "session.resize_layer") {
+          // A resize is a SIGWINCH in the real pane: it reports the new size and nothing else.
+          state.geometrySeq += 1;
+          writeGeometry(dir, { seq: state.geometrySeq, cols: 60, rows: rowsAt(body.bounds[3]) });
+          return ok({ revision: 4 });
+        }
+        return { code: 1, stdout: "", stderr: `Error: unknown method ${method}` };
+      }
+      if (cmd === "bd") return { code: 0, stdout: state.molecules, stderr: "" };
+      return { code: 1, stdout: "", stderr: `Error: unexpected command ${cmd}` };
     },
   };
-  return { pi, handlers, subs, offCounts, execCalls, frames, state, ui };
+
+  return {
+    pi,
+    handlers,
+    subs,
+    offCounts,
+    execCalls,
+    warnings,
+    state,
+    dir,
+    /** The pi context for a turn: no TUI widget may ever be set through this ui. */
+    ui: (theme = null) => ({
+      theme,
+      setWidget: () => {
+        throw new Error("the adapter must never set a TUI widget");
+      },
+    }),
+    start: (ctx) => handlers.session_start[0]({}, ctx),
+    agentStart: (ctx) => handlers.agent_start[0]({}, ctx),
+    shutdown: () => handlers.session_shutdown[0](),
+    calls: (cmd) => execCalls.filter((call) => call[0] === cmd),
+    /** The options each `cmd` invocation was given, in order. */
+    opts: (cmd) => execOpts.filter((entry) => entry.cmd === cmd).map((entry) => entry.opts),
+    methods: (method) => execCalls.filter((call) => call.includes(method)),
+    frame: () => readFrame(dir),
+    /** A geometry report, as the pane writes one on start or on SIGWINCH. */
+    report: (cols, rows) => {
+      state.geometrySeq += 1;
+      writeGeometry(dir, { seq: state.geometrySeq, cols, rows });
+    },
+    cleanup: () => rmSync(join(tmpdir(), "pi-rex", "widgets", windowSlug(window)), { recursive: true, force: true }),
+  };
 }
 
-const bdCalls = (execCalls) => execCalls.filter((c) => c[0] === "bd");
-const gitCalls = (execCalls) => execCalls.filter((c) => c[0] === "git");
+// ---------- `rex whoami` cannot name the tab: one warning, no pane, nothing bound ----------
+for (const [caseName, whoami] of [
+  ["a failed probe", null],
+  ["a reply that is not JSON", "{ not json"],
+  ["a reply that names no window", { session_id: "session:s" }],
+]) {
+  const h = makeHarness({ window: `window:adapter-${whoami === null ? "fail" : "shape"}`, whoami });
+  warnSink = h.warnings;
+  widget(h.pi);
 
-// ---------- subscribes to both change sources ----------
-{
-  const { pi, handlers, subs, execCalls, ui } = makeFakePi();
-  widget(pi);
-  // Subscriptions are installed when a session is bound (the controller's
-  // subscribeChanges is only invoked from bindSession).
-  await handlers.session_start[0]({}, { cwd: "/repo", ui });
-  assert.deepEqual(execCalls[0], ["jj", "workspace", "root"], "the scope probe is `jj workspace root`");
-  assert.equal(subs["beads:changed"]?.length, 1, "subscribes to beads:changed");
-  assert.equal(subs["superpowers:phase"]?.length, 1, "subscribes to superpowers:phase");
+  // Neither startup nor a turn may throw into the session...
+  await h.start({ cwd: "/repo", ui: h.ui() });
+  await h.agentStart({ cwd: "/repo", ui: h.ui() });
+  await h.agentStart({ cwd: "/repo", ui: h.ui() });
+  await tick();
+
+  // One line for the whole run of failures, and one probe per boundary rather than per turn: the
+  // tab is asked again every turn, but a human is told once.
+  assert.equal(h.warnings.length, 1, `${caseName}: exactly one warning, however many turns fail`);
+  assert.match(h.warnings[0], /widget/, `${caseName}: the warning names the widget`);
+  assert.equal(h.calls("rex").length, 3, `${caseName}: one probe at startup and one per turn, never a loop`);
+  assert.equal(h.subs["beads:changed"], undefined, `${caseName}: nothing is bound`);
+  assert.equal(h.subs["superpowers:phase"], undefined, `${caseName}: nothing is bound`);
+  assert.equal(h.calls("bd").length, 0, `${caseName}: an unbindable widget never queries bd`);
+  assert.equal(h.methods("session.view").length, 0, `${caseName}: a tab it cannot name is never asked about`);
+  assert.equal(h.methods("session.new_layer").length, 0, `${caseName}: no pane is made in a tab it cannot name`);
+  h.cleanup();
 }
 
-// ---------- a failed scope probe binds nothing (the cwd fallback is gone) ----------
+// ---------- a whoami that failed once is asked again at the next turn, and binds ----------
+// R1: a transient `rex whoami` failure must not switch the widget off for the session. The tab is
+// re-probed at every turn boundary while it is unnamed, and the first probe that works binds the
+// widget exactly as a startup probe would have.
 {
-  const { pi, handlers, subs, execCalls, frames, state, ui } = makeFakePi({ jjRoot: null });
-  widget(pi);
-  await handlers.session_start[0]({}, { cwd: "/repo", ui });
+  const h = makeHarness({ window: "window:adapter-recover", whoami: null });
+  warnSink = h.warnings;
+  widget(h.pi);
+  await h.start({ cwd: "/repo", ui: h.ui() });
+  await h.agentStart({ cwd: "/repo", ui: h.ui() });
   await tick();
-  assert.equal(gitCalls(execCalls).length, 0, "the probe asks jj, never git");
-  assert.equal(subs["beads:changed"], undefined, "no bind when jj cannot name the workspace root");
-  assert.equal(subs["superpowers:phase"], undefined, "no bind when jj cannot name the workspace root");
-  assert.equal(bdCalls(execCalls).length, 0, "an unbound widget never queries bd");
-  assert.equal(frames.length, 0, "an unbound widget renders no frame");
+  assert.equal(h.calls("rex").filter((call) => call.includes("whoami")).length, 2, "the failing turn probed again");
+  assert.equal(h.warnings.length, 1, "and said its one line about it");
+  assert.equal(h.subs["superpowers:phase"], undefined, "nothing is bound while the tab is unnamed");
 
-  // A later trigger with a good probe binds normally.
-  state.jjRoot = "/repo";
-  await handlers.agent_start[0]({}, { cwd: "/repo", ui });
-  await tick();
-  await tick();
-  assert.equal(subs["beads:changed"]?.length, 1, "a later successful probe binds");
-  assert.equal(subs["superpowers:phase"]?.length, 1, "a later successful probe binds");
-  assert.ok(bdCalls(execCalls).length >= 1, "the bound widget refreshes");
+  // Rex answers now: the next turn finds the tab, binds, and refreshes.
+  h.state.whoami = { session_id: "session:s", window_id: "window:adapter-recover" };
+  await h.agentStart({ cwd: "/repo", ui: h.ui() });
+  await waitFor(() => h.subs["superpowers:phase"]?.length === 1, "the recovered turn to bind the widget");
+  assert.equal(
+    h.calls("rex").filter((call) => call.includes("whoami")).length,
+    3,
+    "the recovering turn asks for the tab once, not twice",
+  );
+  assert.equal(h.warnings.length, 1, "and warns about nothing");
+  assert.equal(h.subs["beads:changed"]?.length, 1, "both event sources are wired after the recovery");
 
-  // ...and a later probe that fails keeps the last good frame instead of re-scoping.
-  const framesBefore = frames.length;
-  assert.ok(framesBefore > 0, "the bound widget rendered a frame");
-  state.jjRoot = null;
-  await handlers.agent_start[0]({}, { cwd: "/repo/other", ui });
-  await tick();
-  await tick();
-  assert.equal(frames.length, framesBefore, "a failed re-probe never drops or re-renders the bound frame");
+  // The first frame it draws is what makes the pane, as at any other birth.
+  h.subs["superpowers:phase"][0]({ phase: "development" });
+  await waitFor(() => h.methods("session.new_layer").length === 1, "the recovered widget's first pane");
+  await waitFor(() => (h.frame()?.lines?.length ?? 0) > 0, "the first frame");
+  assert.equal(h.frame().pid, process.pid);
+  h.cleanup();
 }
 
-// ---------- non-empty phase refreshes ----------
+// ---------- nothing is created at startup; the first frame is what makes the pane ----------
 {
-  // A fresh controller is used for each phase case: the coalescer fires the
-  // first change immediately, so a shared instance would mask a later event.
-  const { pi, handlers, subs, execCalls, ui } = makeFakePi();
-  widget(pi);
-  await handlers.session_start[0]({}, { cwd: "/repo", ui });
+  const h = makeHarness({
+    window: "window:adapter-owner",
+    whoami: { session_id: "session:s", window_id: "window:adapter-owner" },
+  });
+  warnSink = h.warnings;
+  widget(h.pi);
+  const theme = { fg: (_color, text) => `\u001b[38;5;99m${text}\u001b[0m` };
+  await h.start({ cwd: "/repo", ui: h.ui(theme) });
   await tick();
-  execCalls.length = 0; // drop the session_start jj probe
 
-  subs["superpowers:phase"][0]({ phase: "development" });
+  // The tab's identity is the first thing asked for, and the scope is still the jj workspace.
+  assert.deepEqual(h.execCalls[0], ["rex", "whoami", "--json"], "the tab's identity is asked for first");
+  // A wedged Rex server must not park `session_start`: the probe has a deadline.
+  assert.deepEqual(h.opts("rex")[0], { timeout: 2000 }, "the identity probe is given a two-second deadline");
+  assert.ok(
+    h.calls("jj").some((call) => call.join(" ") === "jj workspace root"),
+    "the molecule scope is still `jj workspace root`",
+  );
+  assert.equal(h.calls("git").length, 0, "the widget never probes git");
+
+  // THE fix: pi startup creates no layer at all. Every Rex tab in a jj workspace used to grow an
+  // empty floating box here, whether or not a superpowers workflow ever ran in it.
+  assert.equal(h.methods("session.new_layer").length, 0, "nothing is created at session_start");
+  assert.equal(h.frame(), null, "and nothing is painted");
+  assert.equal(h.calls("bd").length, 0, "and nothing is queried: the widget is event-driven");
+
+  // Bound, though: the tab holds no widget, so this process is the one that may draw in it.
+  assert.equal(h.subs["beads:changed"]?.length, 1, "beads:changed drives the widget");
+  assert.equal(h.subs["superpowers:phase"]?.length, 1, "superpowers:phase drives the widget");
+
+  // The first frame the widget has something to draw is what makes the pane - and it is rendered
+  // at the width the renderer falls back to, because the pane has not reported its own yet.
+  h.subs["superpowers:phase"][0]({ phase: "development" });
+  await waitFor(() => h.methods("session.new_layer").length === 1, "the first frame to make the pane");
+  await waitFor(() => (h.frame()?.lines?.length ?? 0) > 0, "the first frame");
+
+  // One pane, in this tab, unfocused, a labelled terminal that leaves with its renderer.
+  const request = JSON.parse(h.methods("session.new_layer")[0].at(-1));
+  assert.equal(request.window_id, "window:adapter-owner", "the pane belongs to this tab");
+  assert.equal(request.focus, false, "the widget never steals focus");
+  assert.deepEqual(request.bounds, PANE_BOUNDS, "the pane sits where the design puts it");
+  assert.equal(request.layout.block.label, LABEL, "the dedupe label");
+  assert.equal(request.layout.block.flavor, "com.superlogical.terminal.shell");
+  assert.deepEqual(request.layout.block.options.exit, { on_completion: true }, "the pane leaves with its renderer");
+
+  // The renderer argv: an ABSOLUTE script (a relative one is not a module specifier under pi's own
+  // runtime), the one state directory this owner writes, and never --cols/--rows, which would pin
+  // the geometry and make the pane's SIGWINCH a no-op.
+  const command = request.layout.block.options.command;
+  assert.ok(Array.isArray(command) && command.length >= 2, "the block is given a command");
+  const stateFlag = command.indexOf("--state");
+  assert.ok(stateFlag > 0, "the renderer is told where this owner's frames live");
+  assert.equal(command[stateFlag + 1], h.dir, "one state directory per (window, pid)");
+  assert.ok(!command.includes("--cols") && !command.includes("--rows"), "the pane's own size is never pinned");
+  const script = command.find((arg) => String(arg).endsWith("widget-pane.mjs"));
+  assert.ok(script !== undefined, "the argv names the renderer");
+  assert.ok(isAbsolute(script) && existsSync(script), `the renderer path is absolute and real: ${script}`);
+
+  // The first frame really did come from the controller: the real pid, the pi theme's colours, and
+  // lines cut to the fallback width rather than to some unmeasured pane's.
+  const first = h.frame();
+  assert.equal(first.pid, process.pid, "the frame carries the real owner pid");
+  assert.equal(first.cols, null, "no width has been reported yet, so the frame names none");
+  assert.ok(
+    first.lines.some((line) => line.includes("\u001b[38;5;99m")),
+    "the lines carry ctx.ui.theme's colours",
+  );
+  assert.ok(
+    first.lines.every((line) => displayWidth(plain(line)) <= 39),
+    "the first frame is rendered to the renderer's own fallback width",
+  );
+
+  // The pane reports its size: the owner repaints at it, one column short of the pane's.
+  h.report(60, rowsAt(PANE_BOUNDS[3]));
+  await waitFor(() => h.frame()?.cols === 60, "the repaint at the pane's real width");
+  const painted = h.frame();
+  assert.ok(
+    painted.lines.every((line) => displayWidth(plain(line)) <= 59),
+    "the pane keeps its last column free",
+  );
+
+  // Calibration is wired: the report is a height to solve, and the solve is two resizes.
+  await waitFor(() => h.methods("session.resize_layer").length >= 2, "the pane to be calibrated");
+  assert.equal(h.methods("session.resize_layer").length, 2, "measure, probe, solve - never a search");
+  assert.equal(JSON.parse(h.methods("session.resize_layer")[0].at(-1)).bounds[3], 0.7, "the probe height");
+  assert.equal(JSON.parse(h.methods("session.resize_layer")[1].at(-1)).bounds[3], 0.2, "the solved height");
   await tick();
-  await tick();
-  assert.ok(bdCalls(execCalls).length >= 1, `non-empty phase triggers a refresh; got ${JSON.stringify(execCalls)}`);
+  assert.equal(h.methods("session.resize_layer").length, 2, "the solve's own report does not start another pass");
+
+  // A later window resize re-solves the height: calibration is not the one-shot it looks like.
+  h.report(60, 8);
+  await waitFor(() => h.methods("session.resize_layer").length >= 4, "the resize to be re-solved");
+  assert.equal(h.methods("session.resize_layer").length, 4, "one pass per report that leaves the ten rows");
+
+  // Shutdown says goodbye to the pane, takes the layer down, and unbinds the controller.
+  await h.shutdown();
+  const goodbye = h.frame();
+  assert.equal(goodbye.close, true, "the pane is told to close");
+  assert.equal(h.methods("session.close_layer").length, 1, "the layer comes down");
+  assert.equal(h.offCounts["beads:changed"], 1, "beads:changed unsubscribed on shutdown");
+  assert.equal(h.offCounts["superpowers:phase"], 1, "superpowers:phase unsubscribed on shutdown");
+  assert.deepEqual(h.warnings, [], "an owning session ends without a word");
+  h.cleanup();
 }
 
-// ---------- empty phase does not refresh ----------
+// ---------- an empty `superpowers:phase` is the session-boundary clear: no query ----------
+// set_phase emits `{ phase: "" }` when a workflow ends. Reading that as "something changed" would
+// spend a `bd` query on the end of a session that has nothing left to show.
 {
-  const { pi, handlers, subs, execCalls, ui } = makeFakePi();
-  widget(pi);
-  await handlers.session_start[0]({}, { cwd: "/repo", ui });
+  const h = makeHarness({
+    window: "window:adapter-empty-phase",
+    whoami: { session_id: "session:s", window_id: "window:adapter-empty-phase" },
+  });
+  warnSink = h.warnings;
+  widget(h.pi);
+  await h.start({ cwd: "/repo", ui: h.ui() });
   await tick();
-  execCalls.length = 0; // drop the session_start jj probe
+  assert.equal(h.calls("bd").length, 0, "startup queries nothing");
 
-  subs["superpowers:phase"][0]({ phase: "" });
-  await tick();
-  await tick();
-  assert.equal(bdCalls(execCalls).length, 0, "empty phase must not trigger a refresh");
+  h.subs["superpowers:phase"][0]({ phase: "" });
+  await settles(() => h.calls("bd").length);
+  assert.equal(h.calls("bd").length, 0, "an empty phase triggers no query");
+  assert.equal(h.methods("session.new_layer").length, 0, "and no pane is made for it");
+  assert.deepEqual(h.warnings, [], "and nothing is warned about");
+
+  // A non-empty phase in the same session still drives the widget: the guard is the empty case.
+  h.subs["superpowers:phase"][0]({ phase: "brainstorming" });
+  await waitFor(() => h.calls("bd").length > 0, "a real phase to query");
+  h.cleanup();
 }
 
-// ---------- session_shutdown unsubscribes both listeners ----------
+// ---------- a state directory that cannot be made: one warning, and the session carries on ----------
+// The bridge's own case covers the filesystem; this one proves the WIRING absorbs it - the adapter
+// warns once through console.warn, publishes nothing, throws into no handler, and keeps working.
 {
-  const { pi, handlers, offCounts, ui } = makeFakePi();
-  widget(pi);
-  await handlers.session_start[0]({}, { cwd: "/repo", ui });
-  handlers.session_shutdown[0]();
-  assert.equal(offCounts["beads:changed"], 1, "beads:changed unsubscribed on shutdown");
-  assert.equal(offCounts["superpowers:phase"], 1, "superpowers:phase unsubscribed on shutdown");
+  const window = "window:adapter-unwritable";
+  const h = makeHarness({ window, whoami: { session_id: "session:s", window_id: window } });
+  warnSink = h.warnings;
+  // A regular file where this window's directory belongs: the per-pid directory under it can never
+  // be made, for every user including root.
+  mkdirSync(join(tmpdir(), "pi-rex", "widgets"), { recursive: true });
+  writeFileSync(join(tmpdir(), "pi-rex", "widgets", windowSlug(window)), "");
+
+  widget(h.pi);
+  await h.start({ cwd: "/repo", ui: h.ui() });
+  await tick();
+
+  h.subs["superpowers:phase"][0]({ phase: "development" });
+  await settles(() => h.calls("bd").length);
+  // Not `h.frame()`: there is no directory to read, and the point is that none was ever made.
+  assert.equal(existsSync(h.dir), false, "no per-pid directory, so nothing could be painted");
+  assert.equal(h.methods("session.new_layer").length, 0, "no pane is made over an unusable directory");
+  const stateWarnings = h.warnings.filter((line) => /state directory/.test(line));
+  assert.equal(stateWarnings.length, 1, `one line about it, not one per publish: ${h.warnings}`);
+  assert.match(stateWarnings[0], new RegExp(windowSlug(window)));
+
+  // The session is unharmed: the workflow's own queries still ran, and a second trigger still
+  // walks the whole publish path over the unusable directory without throwing or warning again.
+  assert.ok(h.calls("bd").length > 0, "the widget still does its queries: it reports, it does not gate");
+  h.subs["beads:changed"][0]();
+  await settles(() => h.calls("bd").length);
+  assert.equal(h.warnings.filter((line) => /state directory/.test(line)).length, 1, "and stays at one line");
+  await h.shutdown(); // shutdown over a directory that was never made must not throw either
+  assert.equal(h.warnings.filter((line) => /state directory/.test(line)).length, 1, "still that one line");
+  h.cleanup();
+}
+
+// ---------- a vanished pane is re-created, and re-calibrated, on the next publish ----------
+// The renderer can die while this process keeps running (a bad resize, a killed program). The pane
+// is gone from the tab and the next frame re-claims it - and the fresh layer is solved again,
+// because it is a layer at the default bounds, not the one that was calibrated.
+{
+  const h = makeHarness({
+    window: "window:adapter-revive",
+    whoami: { session_id: "session:s", window_id: "window:adapter-revive" },
+  });
+  warnSink = h.warnings;
+  widget(h.pi);
+  await h.start({ cwd: "/repo", ui: h.ui() });
+  h.subs["beads:changed"][0]();
+  await waitFor(() => h.methods("session.new_layer").length === 1, "the first pane");
+  h.report(60, rowsAt(PANE_BOUNDS[3]));
+  await waitFor(() => h.methods("session.resize_layer").length === 2, "the first calibration");
+  const firstLayer = JSON.parse(h.methods("session.new_layer")[0].at(-1)).layer_id ?? "layer:mine-1";
+
+  // The pane is gone: no labelled block in the tab any more. (The controller coalesces changes
+  // into a ten-second window, so a second step is driven by the turn boundary, which refreshes.)
+  h.state.created = null;
+  await h.agentStart({ cwd: "/repo", ui: h.ui() });
+  await waitFor(() => h.methods("session.new_layer").length === 2, "the pane to be re-created");
+
+  const secondLayer = h.state.created.layerId;
+  assert.notEqual(secondLayer, firstLayer, "the re-created pane is a new layer");
+  // The fresh pane's first report is byte-identical to the last one the bridge recorded, so the
+  // owner's own dedupe drops it and `onGeometry` never fires: the solve has to come from the file
+  // the layer's geometry is actually written to, not from the event.
+  writeGeometry(h.dir, readGeometry(h.dir));
+  await waitFor(() => h.methods("session.resize_layer").length === 4, "the new layer to be solved too");
+  assert.equal(
+    JSON.parse(h.methods("session.resize_layer")[2].at(-1)).layer_id,
+    secondLayer,
+    "the second pass resizes the pane that exists now",
+  );
+  assert.deepEqual(h.warnings, []);
+  await h.shutdown();
+  h.cleanup();
+}
+
+// ---------- a report that landed before ownership is still solved ----------
+// The renderer is spawned by the create, so nothing orders its first geometry report against the
+// verification read that tells this process the layer is its own: the report is on disk before
+// there is an owner to hear it, and no event will ever fire for it. The solve is kicked from the
+// file on the first publish, which is what the plan's "two resize_layer calls" requires.
+{
+  const h = makeHarness({
+    window: "window:adapter-preplaced",
+    whoami: { session_id: "session:s", window_id: "window:adapter-preplaced" },
+  });
+  warnSink = h.warnings;
+  widget(h.pi);
+  await h.start({ cwd: "/repo", ui: h.ui() });
+  // Written while no pane, and no watch, exists yet.
+  h.report(60, rowsAt(PANE_BOUNDS[3]));
+
+  h.subs["beads:changed"][0]();
+  await waitFor(() => h.methods("session.new_layer").length === 1, "the first pane");
+  await waitFor(() => h.methods("session.resize_layer").length === 2, "the pre-existing report to be solved");
+  assert.equal(JSON.parse(h.methods("session.resize_layer")[0].at(-1)).bounds[3], 0.7, "the probe height");
+  assert.equal(JSON.parse(h.methods("session.resize_layer")[1].at(-1)).bounds[3], 0.2, "the solved height");
+  // And the frame was rendered to the width that report named, not to the fallback.
+  assert.equal(h.frame()?.cols, 60, "the frame is rendered to the reported width");
+  assert.ok(
+    h.frame().lines.every((line) => displayWidth(plain(line)) <= 59),
+    "the pane keeps its last column free",
+  );
+  assert.deepEqual(h.warnings, []);
+  await h.shutdown();
+  h.cleanup();
+}
+
+// ---------- a drag-resize costs one ownership check, not one per repaint ----------
+// Every SIGWINCH repaints the widget, and some of those repaints are the calibration's own resizes.
+// A `session.view` subprocess per repaint would make the widget cost the tab more than the status it
+// shows, so an `owner` verdict from the last few hundred milliseconds is reused. A stood-down
+// process's verdict is not `owner`, so it still asks every time (the case below).
+{
+  const h = makeHarness({
+    window: "window:adapter-drag",
+    whoami: { session_id: "session:s", window_id: "window:adapter-drag" },
+  });
+  warnSink = h.warnings;
+  widget(h.pi);
+  await h.start({ cwd: "/repo", ui: h.ui() });
+  h.subs["beads:changed"][0]();
+  await waitFor(() => h.methods("session.new_layer").length === 1, "the first pane");
+  h.report(60, rowsAt(PANE_BOUNDS[3]));
+  await waitFor(() => h.methods("session.resize_layer").length === 2, "the first calibration");
+
+  const views = h.methods("session.view").length;
+  // Four repaints, each awaited so the watcher cannot fold them into one event, all at the rows the
+  // pass settled on so no calibration starts.
+  for (const cols of [50, 48, 46, 43]) {
+    h.report(cols, PANE_ROWS);
+    await waitFor(() => h.frame()?.cols === cols, `a repaint at ${cols} columns`);
+  }
+  const asked = h.methods("session.view").length - views;
+  assert.ok(asked < 4, `a burst of 4 repaints asks Rex ${asked} times, not once per repaint`);
+  assert.deepEqual(h.warnings, []);
+  await h.shutdown();
+  h.cleanup();
+}
+
+// ---------- a stood-down process publishes nothing, and takes the tab back when it is free ----------
+// The interesting half of Important 1: a process that LOST the tab is not finished with it. Its
+// controller stays bound, every frame it renders re-asserts ownership, and the first frame after
+// the foreign pane leaves is what puts the widget back - for this process, without a restart.
+{
+  const h = makeHarness({
+    window: "window:adapter-standdown",
+    whoami: { session_id: "session:s", window_id: "window:adapter-standdown" },
+  });
+  warnSink = h.warnings;
+  widget(h.pi);
+  await h.start({ cwd: "/repo", ui: h.ui() });
+  h.subs["beads:changed"][0]();
+  await waitFor(() => (h.frame()?.lines?.length ?? 0) > 0, "our first frame");
+
+  // Another process's widget appears in the tab: this one closes its own layer and draws nothing.
+  h.state.foreignWidget = true;
+  const before = h.frame();
+  await h.agentStart({ cwd: "/repo", ui: h.ui() });
+  await waitFor(() => h.methods("session.close_layer").length === 1, "the stand-down");
+  await settles(() => h.calls("bd").length);
+  assert.deepEqual(h.frame(), before, "a stood-down process publishes no frame at all");
+  assert.equal(h.methods("session.new_layer").length, 1, "and makes no second pane");
+  assert.deepEqual(h.warnings, [], "standing down is silent");
+
+  // The grace window that saves a drag-resize its `rex` subprocess never applies here: only an
+  // `owner` verdict is reused, so a stood-down process asks Rex again before every frame it decides
+  // not to draw - the tab may be free, and it is the one that has to notice.
+  const views = h.methods("session.view").length;
+  await h.agentStart({ cwd: "/repo", ui: h.ui() });
+  await settles(() => h.calls("bd").length);
+  assert.ok(h.methods("session.view").length > views, "a stood-down process re-checks before every frame");
+  assert.deepEqual(h.frame(), before, "and still writes nothing");
+
+  // The foreign pane exits with its program: the next frame takes the tab back. That frame comes
+  // from the controller's own render, so it is `publish` re-asserting that does the adopting.
+  h.state.foreignWidget = false;
+  await h.agentStart({ cwd: "/repo", ui: h.ui() });
+  await waitFor(() => h.methods("session.new_layer").length === 2, "the tab to be taken back");
+  await waitFor(() => h.frame() !== null && h.frame().lines.length > 0, "the widget to come back");
+  assert.deepEqual(h.warnings, []);
+  await h.shutdown();
+  h.cleanup();
+}
+
+// ---------- a process that started silent adopts the tab at the next turn ----------
+// `session_start` found the tab taken, so it bound nothing - and spent no `bd` query on a widget it
+// could not draw. The turn boundary asks again, and the first frame that follows is what claims.
+{
+  const h = makeHarness({
+    window: "window:adapter-adopt",
+    whoami: { session_id: "session:s", window_id: "window:adapter-adopt" },
+    foreignWidget: true,
+  });
+  warnSink = h.warnings;
+  widget(h.pi);
+  await h.start({ cwd: "/repo", ui: h.ui() });
+  await h.agentStart({ cwd: "/repo", ui: h.ui() });
+  await tick();
+  assert.equal(h.subs["beads:changed"], undefined, "a tab somebody else owns binds nothing");
+  assert.equal(h.calls("bd").length, 0, "and never queries bd");
+  assert.equal(h.methods("session.new_layer").length, 0, "and creates nothing");
+
+  // The foreign pane's program exits: the block is gone, and this process may claim.
+  h.state.foreignWidget = false;
+  await h.agentStart({ cwd: "/repo", ui: h.ui() });
+  await waitFor(() => h.methods("session.new_layer").length === 1, "the adopted pane");
+  assert.equal(h.subs["beads:changed"]?.length, 1, "the controller is bound now");
+  assert.deepEqual(h.warnings, []);
+  await h.shutdown();
+  h.cleanup();
+}
+
+// ---------- no workflow in the workspace: the tab grows no pane at all ----------
+// "Shows only while a superpowers workflow is active" is a promise about the tab, not about pi
+// startup: a trigger that finds no molecule must not leave an empty floating box behind.
+{
+  const h = makeHarness({
+    window: "window:adapter-idle",
+    whoami: { session_id: "session:s", window_id: "window:adapter-idle" },
+    molecules: "[]",
+  });
+  warnSink = h.warnings;
+  widget(h.pi);
+  await h.start({ cwd: "/repo", ui: h.ui() });
+  h.subs["beads:changed"][0]();
+  h.subs["superpowers:phase"][0]({ phase: "brainstorming" });
+  await waitFor(() => h.calls("bd").length > 0, "the refresh to run");
+  await settles(() => h.calls("bd").length);
+  await tick();
+
+  assert.equal(h.methods("session.new_layer").length, 0, "no molecule, no pane");
+  assert.equal(h.frame(), null, "and no frame");
+  assert.deepEqual(h.warnings, []);
+  await h.shutdown();
+  h.cleanup();
+}
+
+// ---------- a new session in the same process claims its own pane ----------
+{
+  const h = makeHarness({
+    window: "window:adapter-restart",
+    whoami: { session_id: "session:s", window_id: "window:adapter-restart" },
+  });
+  warnSink = h.warnings;
+  widget(h.pi);
+  await h.start({ cwd: "/repo", ui: h.ui() });
+  h.subs["beads:changed"][0]();
+  await waitFor(() => h.methods("session.new_layer").length === 1, "the first session's pane");
+  await h.shutdown();
+  await h.start({ cwd: "/repo", ui: h.ui() });
+  await tick();
+  assert.equal(
+    h.calls("rex").filter((call) => call.includes("whoami")).length,
+    2,
+    "the new session resolves its own tab",
+  );
+  h.subs["beads:changed"][1]();
+  await waitFor(() => h.methods("session.new_layer").length === 2, "and claims a pane of its own");
+  assert.equal(h.subs["beads:changed"]?.length, 2, "and binds again");
+  await h.shutdown();
+  assert.deepEqual(h.warnings, [], "a restart is as quiet as the first session");
+  h.cleanup();
+}
+
+// ---------- another process already owns the tab's widget: draw nothing at all ----------
+{
+  const h = makeHarness({
+    window: "window:adapter-foreign",
+    whoami: { session_id: "session:s", window_id: "window:adapter-foreign" },
+    foreignWidget: true,
+  });
+  warnSink = h.warnings;
+  widget(h.pi);
+  await h.start({ cwd: "/repo", ui: h.ui() });
+  await h.agentStart({ cwd: "/repo", ui: h.ui() });
+  await tick();
+
+  assert.equal(h.methods("session.new_layer").length, 0, "a widget the tab already holds is left alone");
+  assert.equal(h.subs["beads:changed"], undefined, "a non-owner binds nothing");
+  assert.equal(h.subs["superpowers:phase"], undefined, "a non-owner binds nothing");
+  assert.equal(h.calls("bd").length, 0, "a non-owner queries nothing");
+  assert.deepEqual(h.warnings, [], "standing down is silent");
+  h.cleanup();
+}
+
+// ---------- no jj scope at startup: the first good probe binds, and the first frame claims ----------
+{
+  const h = makeHarness({
+    window: "window:adapter-late",
+    whoami: { session_id: "session:s", window_id: "window:adapter-late" },
+    jjRoot: null,
+  });
+  warnSink = h.warnings;
+  widget(h.pi);
+  await h.start({ cwd: "/repo", ui: h.ui() });
+  await tick();
+  assert.equal(h.subs["beads:changed"], undefined, "no scope, nothing bound");
+  assert.equal(h.methods("session.new_layer").length, 0, "no scope, no pane");
+  assert.equal(h.methods("session.view").length, 0, "and the tab is not even asked about");
+
+  // The first good probe binds the controller, whose first frame is the one that makes the pane.
+  h.state.jjRoot = "/repo";
+  await h.agentStart({ cwd: "/repo", ui: h.ui() });
+  await waitFor(() => h.calls("bd").length >= 1, "the late bind to refresh");
+  await settles(() => h.calls("bd").length);
+  assert.equal(h.methods("session.new_layer").length, 1, "the first frame makes the pane");
+  assert.equal(h.subs["beads:changed"]?.length, 1, "and binds the controller");
+
+  // A later probe that fails keeps the last frame instead of re-scoping or re-claiming.
+  const queried = h.calls("bd").length;
+  h.state.jjRoot = null;
+  await h.agentStart({ cwd: "/repo/other", ui: h.ui() });
+  await tick();
+  await tick();
+  assert.equal(h.calls("bd").length, queried, "a failed re-probe queries nothing");
+  assert.equal(h.methods("session.new_layer").length, 1, "and never claims a second pane");
+  await h.shutdown();
+  h.cleanup();
+}
+
+// ---------- the surface queue absorbs a throwing task ----------
+// Nothing in the surface throws today, and the posture is that nothing may: a task that did throw
+// must neither wedge the frames behind it nor reject the promise `session_shutdown` drains.
+{
+  const queue = createTaskChain();
+  const ran = [];
+  const first = queue.enqueue(async () => {
+    ran.push("first");
+    throw new Error("a surface task blew up");
+  });
+  queue.enqueue(async () => {
+    ran.push("second");
+  });
+
+  await first; // resolves: the chain swallows the failure rather than passing it on
+  await queue.idle;
+  assert.deepEqual(ran, ["first", "second"], "a throwing task does not stop the ones queued behind it");
+
+  // And a queue that has already swallowed one still works.
+  queue.enqueue(async () => {
+    ran.push("third");
+  });
+  await queue.idle;
+  assert.deepEqual(ran, ["first", "second", "third"], "the queue is reusable after a failure");
 }
 
 assert.ok(!existsSync(GIT_MARKER), "the adapter must never spawn git (the PATH shim ran)");

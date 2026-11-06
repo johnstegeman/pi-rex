@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { displayWidth, moleculeWidgetLines, parseMoleculeCurrent } from "../extensions/beads-molecule-widget.mjs";
 import { createMoleculeWidgetController, resolveBdTimeout } from "../extensions/beads-molecule-widget-controller.mjs";
+import { PANE_ROWS } from "../pane/pane-layout.mjs";
 
 // The `step:<key>` label `bd mol pour` stamps for a fixture title; the widget resolves
 // its phase-view rows by that label, not by the human-readable title.
@@ -76,20 +78,29 @@ const RAW_IDLE = (id) =>
     },
   ]);
 
-function makeFakeUi() {
-  const calls = [];
-  const ui = {
-    theme: undefined,
-    setWidget(id, widget, opts) {
-      calls.push({ id, widget, opts });
+// The surface is the widget's only output: the pane bridge implements it, and its
+// width() is null until the pane reports the geometry it actually got. The event log
+// keeps order, so a case can prove both what the widget would have shown and that a
+// clear (not a stale frame) came last.
+function makeSurface({ width = 200 } = {}) {
+  const events = [];
+  const surface = {
+    cols: width,
+    width: () => surface.cols,
+    publish: (lines) => events.push({ kind: "publish", lines }),
+    clear: () => events.push({ kind: "clear" }),
+    get published() {
+      return events.filter((e) => e.kind === "publish").map((e) => e.lines);
     },
-    lastLines(width = 200) {
-      const last = [...calls].reverse().find((c) => c.id === "beads-mol");
-      if (!last || last.widget === undefined) return null;
-      return last.widget({}, ui.theme).render(width);
+    get cleared() {
+      return events.filter((e) => e.kind === "clear").length;
+    },
+    lastLines() {
+      const last = events.at(-1);
+      return last?.kind === "publish" ? last.lines : null;
     },
   };
-  return ui;
+  return surface;
 }
 
 function makeFakeSubscribe() {
@@ -120,21 +131,22 @@ function makeClock(start = 1_000_000) {
 
 // ---------- bindSession: subscribes once, refreshes and renders ----------
 {
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   const { state, subscribeChanges } = makeFakeSubscribe();
   const calls = [];
   const controller = createMoleculeWidgetController({
+    surface,
     exec: async (cmd, args) => {
       calls.push([cmd, ...args]);
       return { code: 0, stdout: RAW_A, stderr: "" };
     },
     subscribeChanges,
   });
-  controller.bindSession({ ui, cwd: "/repo" });
+  controller.bindSession({ cwd: "/repo" });
   await tick();
   assert.equal(typeof state.onChange, "function", "subscribes to changes on bind");
   assert.deepEqual(calls.at(-1), ["bd", "mol", "current", "--json"], "no-id inference on first bind");
-  const lines = ui.lastLines();
+  const lines = surface.lastLines();
   assert.ok(
     lines?.some((l) => l.includes("Play back understanding")),
     `rendered frame: ${lines}`,
@@ -143,13 +155,14 @@ function makeClock(start = 1_000_000) {
 
 // ---------- race: overlapping refreshes are last-write-wins ----------
 {
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   const resolvers = [];
   const controller = createMoleculeWidgetController({
+    surface,
     exec: (_cmd, args) => new Promise((resolve) => resolvers.push({ args, resolve })),
     subscribeChanges: () => () => {},
   });
-  controller.bindSession({ ui, cwd: "/repo" }); // refresh #1
+  controller.bindSession({ cwd: "/repo" }); // refresh #1
   const second = controller.refresh(); // refresh #2
   assert.equal(resolvers.length, 2, "two overlapping refreshes issued");
   resolvers[1].resolve({ code: 0, stdout: RAW_B, stderr: "" }); // newest resolves first
@@ -157,7 +170,7 @@ function makeClock(start = 1_000_000) {
   resolvers[0].resolve({ code: 0, stdout: RAW_A, stderr: "" }); // older resolves late
   await tick();
   controller.render();
-  const lines = ui.lastLines();
+  const lines = surface.lastLines();
   assert.ok(
     lines.some((l) => l.includes("User approves the full description")),
     `newest frame wins: ${lines}`,
@@ -177,15 +190,16 @@ function makeClock(start = 1_000_000) {
       if (t === scheduled) scheduled = null;
     },
   };
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   const { state, subscribeChanges } = makeFakeSubscribe();
   const resolvers = [];
   const controller = createMoleculeWidgetController({
+    surface,
     exec: () => new Promise((resolve) => resolvers.push({ resolve })),
     subscribeChanges,
     timers,
   });
-  controller.bindSession({ ui, cwd: "/repo" }); // refresh #1 in flight
+  controller.bindSession({ cwd: "/repo" }); // refresh #1 in flight
   state.onChange(); // open a coalescer timer (leading edge fires refresh #2)
   assert.ok(scheduled, "coalescer timer pending");
 
@@ -195,19 +209,22 @@ function makeClock(start = 1_000_000) {
 
   resolvers[0].resolve({ code: 0, stdout: RAW_A, stderr: "" }); // stale resolve after teardown
   await tick();
+  assert.equal(surface.published.length, 0, "the stale in-flight frame is never published after unbind");
+  assert.equal(surface.cleared, 1, "the discarded refresh's render clears rather than painting");
 
-  const ui2 = makeFakeUi();
-  controller.bindSession({ ui: ui2, cwd: "/repo" }); // refresh #3 stays pending
+  controller.bindSession({ cwd: "/repo" }); // refresh #3 stays pending
   controller.render();
-  assert.equal(ui2.lastLines(), null, "stale in-flight frame is discarded after unbind");
+  assert.equal(surface.cleared, 2, "a post-unbind render clears rather than painting");
+  assert.equal(surface.lastLines(), null, "stale in-flight frame is discarded after unbind");
 }
 
 // ---------- error matrix ----------
 {
   const warns = [];
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   let call = 0;
   const controller = createMoleculeWidgetController({
+    surface,
     exec: async () => {
       call += 1;
       return call === 1
@@ -217,16 +234,16 @@ function makeClock(start = 1_000_000) {
     subscribeChanges: () => () => {},
     warn: (...a) => warns.push(a),
   });
-  controller.bindSession({ ui, cwd: "/repo" }); // seeds a frame
+  controller.bindSession({ cwd: "/repo" }); // seeds a frame
   await tick();
-  const seeded = ui.lastLines();
+  const seeded = surface.lastLines();
   assert.ok(
     seeded?.some((l) => l.includes("Play back understanding")),
     `frame seeded before transient failure: ${seeded}`,
   );
   await controller.refresh(); // transient non-zero error
   controller.render();
-  const after = ui.lastLines();
+  const after = surface.lastLines();
   assert.ok(
     after?.some((l) => l.includes("Play back understanding")),
     `transient failure keeps the prior frame: ${after}`,
@@ -235,9 +252,10 @@ function makeClock(start = 1_000_000) {
 }
 {
   const warns = [];
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   let call = 0;
   const controller = createMoleculeWidgetController({
+    surface,
     exec: async () => {
       call += 1;
       return call === 1
@@ -247,59 +265,62 @@ function makeClock(start = 1_000_000) {
     subscribeChanges: () => () => {},
     warn: (...a) => warns.push(a),
   });
-  controller.bindSession({ ui, cwd: "/repo" }); // seeds a frame
+  controller.bindSession({ cwd: "/repo" }); // seeds a frame
   await tick();
   assert.ok(
-    ui.lastLines()?.some((l) => l.includes("Play back understanding")),
+    surface.lastLines()?.some((l) => l.includes("Play back understanding")),
     "frame seeded before clean not-found",
   );
   await controller.refresh(); // clean not-found
   controller.render();
-  assert.equal(ui.lastLines(), null, "clean not-found clears the frame");
+  assert.equal(surface.lastLines(), null, "clean not-found clears the frame");
   assert.equal(warns.length, 0, "clean not-found clears silently");
 }
 {
   const warns = [];
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   const controller = createMoleculeWidgetController({
+    surface,
     exec: async () => {
       throw new Error("boom");
     },
     subscribeChanges: () => () => {},
     warn: (...a) => warns.push(a),
   });
-  controller.bindSession({ ui, cwd: "/repo" });
+  controller.bindSession({ cwd: "/repo" });
   await tick();
   assert.equal(warns.length, 1, "exec throw warns and is non-fatal");
 }
 {
   const warns = [];
-  const ui = makeFakeUi();
-  ui.setWidget = () => {
-    throw new Error("no ui");
+  const surface = makeSurface();
+  surface.publish = () => {
+    throw new Error("no pane");
   };
   const controller = createMoleculeWidgetController({
+    surface,
     exec: async () => ({ code: 0, stdout: RAW_A, stderr: "" }),
     subscribeChanges: () => () => {},
     warn: (...a) => warns.push(a),
   });
-  controller.bindSession({ ui, cwd: "/repo" });
+  controller.bindSession({ cwd: "/repo" });
   await tick();
   assert.equal(warns.length, 1, "render throw warns and is non-fatal");
 }
 
 // ---------- setCwd: agent_start per-turn refresh against the new cwd ----------
 {
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   const calls = [];
   const controller = createMoleculeWidgetController({
+    surface,
     exec: async (cmd, args, opts) => {
       calls.push({ cmd, args, cwd: opts?.cwd });
       return { code: 0, stdout: RAW_A, stderr: "" };
     },
     subscribeChanges: () => () => {},
   });
-  controller.bindSession({ ui, cwd: "/repo-old" });
+  controller.bindSession({ cwd: "/repo-old" });
   await tick();
   calls.length = 0;
   controller.setCwd("/repo-new");
@@ -307,20 +328,21 @@ function makeClock(start = 1_000_000) {
   controller.render();
   assert.equal(calls.at(-1)?.cwd, "/repo-new", "setCwd refreshes against the new cwd");
   assert.ok(
-    ui.lastLines()?.some((l) => l.includes("Play back understanding")),
+    surface.lastLines()?.some((l) => l.includes("Play back understanding")),
     "setCwd renders the refreshed frame",
   );
 }
 
 // ---------- race (non-zero-code path): stale clean not-found is discarded ----------
 {
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   const resolvers = [];
   const controller = createMoleculeWidgetController({
+    surface,
     exec: (_cmd, args) => new Promise((resolve) => resolvers.push({ args, resolve })),
     subscribeChanges: () => () => {},
   });
-  controller.bindSession({ ui, cwd: "/repo" }); // refresh #1 (older)
+  controller.bindSession({ cwd: "/repo" }); // refresh #1 (older)
   const second = controller.refresh(); // refresh #2 (newer)
   assert.equal(resolvers.length, 2, "two overlapping refreshes issued");
   resolvers[1].resolve({ code: 0, stdout: RAW_B, stderr: "" }); // newest resolves first
@@ -328,7 +350,7 @@ function makeClock(start = 1_000_000) {
   resolvers[0].resolve({ code: 1, stdout: "no active molecule", stderr: "" }); // stale clear resolves late
   await tick();
   controller.render();
-  const lines = ui.lastLines();
+  const lines = surface.lastLines();
   assert.ok(
     lines.some((l) => l.includes("User approves the full description")),
     `newest frame wins: ${lines}`,
@@ -347,9 +369,10 @@ function makeClock(start = 1_000_000) {
     },
     clearTimeout: () => {},
   };
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   const subs = makeFakeSubscribe();
   const controller = createMoleculeWidgetController({
+    surface,
     exec: async () => ({ code: 0, stdout: RAW_A, stderr: "" }),
     subscribeChanges: (onChange) => {
       subscribeCount += 1;
@@ -358,12 +381,12 @@ function makeClock(start = 1_000_000) {
     timers,
   });
   controller.triggerChange(); // before bind: safe no-op
-  controller.bindSession({ ui, cwd: "/repo" });
+  controller.bindSession({ cwd: "/repo" });
   await tick();
   assert.equal(subscribeCount, 1, "subscribes once on first bind");
   subs.state.onChange(); // leading edge opens a coalescer window
   assert.equal(scheduled, 1, "a change opens a coalescer window");
-  controller.bindSession({ ui, cwd: "/repo" }); // second bind must not rebuild
+  controller.bindSession({ cwd: "/repo" }); // second bind must not rebuild
   await tick();
   assert.equal(subscribeCount, 1, "second bind does not double-subscribe");
   subs.state.onChange();
@@ -377,10 +400,11 @@ function makeClock(start = 1_000_000) {
 
 // ---------- startup: bindSession/setCwd without a query; first event paints ----------
 {
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   const calls = [];
   const { state, subscribeChanges } = makeFakeSubscribe();
   const controller = createMoleculeWidgetController({
+    surface,
     exec: async (cmd, args, opts) => {
       calls.push({ cmd, args, cwd: opts?.cwd });
       return { code: 0, stdout: RAW_A, stderr: "" };
@@ -388,10 +412,10 @@ function makeClock(start = 1_000_000) {
     subscribeChanges,
   });
 
-  controller.bindSession({ ui, cwd: "/repo", initialRefresh: false });
+  controller.bindSession({ cwd: "/repo", initialRefresh: false });
   await tick();
   assert.equal(calls.length, 0, "bindSession without initialRefresh issues no bd query");
-  assert.equal(ui.lastLines(), null, "nothing painted before an event");
+  assert.equal(surface.lastLines(), null, "nothing painted before an event");
   assert.equal(typeof state.onChange, "function", "still subscribes to changes");
 
   controller.setCwd("/repo-2", { refresh: false });
@@ -403,7 +427,7 @@ function makeClock(start = 1_000_000) {
   assert.equal(calls.length, 1, "the first change issues exactly one bd query");
   assert.equal(calls.at(-1)?.cwd, "/repo-2", "refresh uses the latest cwd");
   assert.ok(
-    ui.lastLines()?.some((l) => l.includes("Play back understanding")),
+    surface.lastLines()?.some((l) => l.includes("Play back understanding")),
     "the first change paints the frame",
   );
 
@@ -430,9 +454,10 @@ const roots = (entries) => JSON.stringify(entries.map((e) => ({ issue_type: "mol
 
 // ---------- workspace: one root -> by-id query ----------
 {
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   const calls = [];
   const controller = createMoleculeWidgetController({
+    surface,
     exec: async (cmd, args) => {
       calls.push([cmd, ...args]);
       if (args[0] === "list")
@@ -441,20 +466,21 @@ const roots = (entries) => JSON.stringify(entries.map((e) => ({ issue_type: "mol
     },
     subscribeChanges: () => () => {},
   });
-  controller.bindSession({ ui, cwd: "/repo", workspaceKey: "k1" });
+  controller.bindSession({ cwd: "/repo", workspaceKey: "k1" });
   await tick();
   assert.deepEqual(calls[0], ["bd", "list", "--type", "molecule", "--label", "ws:k1", "--json"]);
   assert.deepEqual(calls[1], ["bd", "mol", "current", "bd-mol-A", "--json"]);
   assert.ok(
-    ui.lastLines()?.some((l) => l.includes("Play back understanding")),
-    `rendered: ${ui.lastLines()}`,
+    surface.lastLines()?.some((l) => l.includes("Play back understanding")),
+    `rendered: ${surface.lastLines()}`,
   );
 }
 
 // ---------- workspace: several roots -> active beats finished ----------
 {
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   const controller = createMoleculeWidgetController({
+    surface,
     exec: async (cmd, args) => {
       if (args[0] === "list")
         return {
@@ -470,48 +496,51 @@ const roots = (entries) => JSON.stringify(entries.map((e) => ({ issue_type: "mol
     },
     subscribeChanges: () => () => {},
   });
-  controller.bindSession({ ui, cwd: "/repo", workspaceKey: "k1" });
+  controller.bindSession({ cwd: "/repo", workspaceKey: "k1" });
   await tick();
   assert.ok(
-    ui.lastLines()?.some((l) => l.includes("User approves the full description")),
-    `active wins: ${ui.lastLines()}`,
+    surface.lastLines()?.some((l) => l.includes("User approves the full description")),
+    `active wins: ${surface.lastLines()}`,
   );
 }
 
 // ---------- workspace: no roots + one global candidate -> adopt ----------
 {
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   const controller = createMoleculeWidgetController({
+    surface,
     exec: async (cmd, args) => {
       if (args[0] === "list") return { code: 0, stdout: "[]", stderr: "" };
       return { code: 0, stdout: RAW_A, stderr: "" };
     },
     subscribeChanges: () => () => {},
   });
-  controller.bindSession({ ui, cwd: "/repo", workspaceKey: "k1" });
+  controller.bindSession({ cwd: "/repo", workspaceKey: "k1" });
   await tick();
-  assert.ok(ui.lastLines()?.some((l) => l.includes("Play back understanding")));
+  assert.ok(surface.lastLines()?.some((l) => l.includes("Play back understanding")));
 }
 
 // ---------- workspace: no roots + two global candidates -> clear ----------
 {
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   const two = JSON.stringify([...JSON.parse(RAW_A), ...JSON.parse(RAW_B)]);
   const controller = createMoleculeWidgetController({
+    surface,
     exec: async (cmd, args) =>
       args[0] === "list" ? { code: 0, stdout: "[]", stderr: "" } : { code: 0, stdout: two, stderr: "" },
     subscribeChanges: () => () => {},
   });
-  controller.bindSession({ ui, cwd: "/repo", workspaceKey: "k1" });
+  controller.bindSession({ cwd: "/repo", workspaceKey: "k1" });
   await tick();
-  assert.equal(ui.lastLines(), null, "ambiguous global fallback clears rather than guessing");
+  assert.equal(surface.lastLines(), null, "ambiguous global fallback clears rather than guessing");
 }
 
 // ---------- workspace: 0 roots but another worktree's ws:-stamped molecule -> clear (guard) ----------
 {
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   const calls = [];
   const controller = createMoleculeWidgetController({
+    surface,
     exec: async (cmd, args) => {
       calls.push([cmd, ...args]);
       if (args[0] === "list") {
@@ -523,7 +552,7 @@ const roots = (entries) => JSON.stringify(entries.map((e) => ({ issue_type: "mol
     },
     subscribeChanges: () => () => {},
   });
-  controller.bindSession({ ui, cwd: "/repo", workspaceKey: "k1" });
+  controller.bindSession({ cwd: "/repo", workspaceKey: "k1" });
   await tick();
   assert.deepEqual(
     calls[1],
@@ -534,15 +563,16 @@ const roots = (entries) => JSON.stringify(entries.map((e) => ({ issue_type: "mol
     !calls.some((c) => c[0] === "bd" && c[1] === "mol" && c[2] === "current" && c[3] === "--json"),
     "guard short-circuits before the unscoped global query",
   );
-  assert.equal(ui.lastLines(), null, "an idle worktree never adopts another worktree's molecule");
+  assert.equal(surface.lastLines(), null, "an idle worktree never adopts another worktree's molecule");
 }
 
 // ---------- workspace: transient per-root error keeps the prior frame and warns ----------
 {
   const warns = [];
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   let rootCall = 0;
   const controller = createMoleculeWidgetController({
+    surface,
     exec: async (cmd, args) => {
       if (args[0] === "list")
         return {
@@ -560,16 +590,16 @@ const roots = (entries) => JSON.stringify(entries.map((e) => ({ issue_type: "mol
     subscribeChanges: () => () => {},
     warn: (...a) => warns.push(a),
   });
-  controller.bindSession({ ui, cwd: "/repo", workspaceKey: "k1" });
+  controller.bindSession({ cwd: "/repo", workspaceKey: "k1" });
   await tick();
   assert.ok(
-    ui.lastLines()?.some((l) => l.includes("finished")),
-    `finished frame seeded (lock released): ${ui.lastLines()}`,
+    surface.lastLines()?.some((l) => l.includes("finished")),
+    `finished frame seeded (lock released): ${surface.lastLines()}`,
   );
   await controller.refresh(); // every per-root query now fails transiently
   controller.render();
   assert.ok(
-    ui.lastLines()?.some((l) => l.includes("finished")),
+    surface.lastLines()?.some((l) => l.includes("finished")),
     "transient per-root error keeps the prior frame",
   );
   assert.ok(
@@ -580,13 +610,14 @@ const roots = (entries) => JSON.stringify(entries.map((e) => ({ issue_type: "mol
 
 // ---------- race: superseded multi-step workspace refresh is discarded ----------
 {
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   const resolvers = [];
   const controller = createMoleculeWidgetController({
+    surface,
     exec: (_cmd, args) => new Promise((resolve) => resolvers.push({ args, resolve })),
     subscribeChanges: () => () => {},
   });
-  controller.bindSession({ ui, cwd: "/repo", workspaceKey: "k1" }); // refresh #1 -> list
+  controller.bindSession({ cwd: "/repo", workspaceKey: "k1" }); // refresh #1 -> list
   await tick();
   resolvers[0].resolve({
     code: 0,
@@ -606,7 +637,7 @@ const roots = (entries) => JSON.stringify(entries.map((e) => ({ issue_type: "mol
   resolvers[1].resolve({ code: 0, stdout: RAW_A, stderr: "" }); // stale refresh #1 resolves late
   await tick();
   controller.render();
-  const lines = ui.lastLines();
+  const lines = surface.lastLines();
   assert.ok(
     lines.some((l) => l.includes("User approves the full description")),
     `newest workspace frame wins: ${lines}`,
@@ -616,9 +647,10 @@ const roots = (entries) => JSON.stringify(entries.map((e) => ({ issue_type: "mol
 
 // ---------- workspace: lock held -> list skipped ----------
 {
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   const calls = [];
   const controller = createMoleculeWidgetController({
+    surface,
     exec: async (cmd, args) => {
       calls.push([cmd, ...args]);
       if (args[0] === "list")
@@ -627,7 +659,7 @@ const roots = (entries) => JSON.stringify(entries.map((e) => ({ issue_type: "mol
     },
     subscribeChanges: () => () => {},
   });
-  controller.bindSession({ ui, cwd: "/repo", workspaceKey: "k1" });
+  controller.bindSession({ cwd: "/repo", workspaceKey: "k1" });
   await tick();
   calls.length = 0;
   await controller.refresh();
@@ -636,8 +668,9 @@ const roots = (entries) => JSON.stringify(entries.map((e) => ({ issue_type: "mol
 
 // ---------- workspace: key change resets frame + lock ----------
 {
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   const controller = createMoleculeWidgetController({
+    surface,
     exec: async (cmd, args) => {
       if (args[0] === "list") {
         const isK2 = args.includes("ws:k2");
@@ -651,23 +684,24 @@ const roots = (entries) => JSON.stringify(entries.map((e) => ({ issue_type: "mol
     },
     subscribeChanges: () => () => {},
   });
-  controller.bindSession({ ui, cwd: "/repo", workspaceKey: "k1" });
+  controller.bindSession({ cwd: "/repo", workspaceKey: "k1" });
   await tick();
-  assert.ok(ui.lastLines()?.some((l) => l.includes("Play back understanding")));
+  assert.ok(surface.lastLines()?.some((l) => l.includes("Play back understanding")));
   controller.setCwd("/repo2", { workspaceKey: "k2" });
   await tick();
   assert.ok(
-    ui.lastLines()?.some((l) => l.includes("User approves the full description")),
-    `key change re-resolves: ${ui.lastLines()}`,
+    surface.lastLines()?.some((l) => l.includes("User approves the full description")),
+    `key change re-resolves: ${surface.lastLines()}`,
   );
 }
 
 // ---------- workspace: transient list error retains the finished frame ----------
 {
   const warns = [];
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   let listCall = 0;
   const controller = createMoleculeWidgetController({
+    surface,
     exec: async (cmd, args) => {
       if (args[0] === "list") {
         listCall += 1;
@@ -680,16 +714,16 @@ const roots = (entries) => JSON.stringify(entries.map((e) => ({ issue_type: "mol
     subscribeChanges: () => () => {},
     warn: (...a) => warns.push(a),
   });
-  controller.bindSession({ ui, cwd: "/repo", workspaceKey: "k1" });
+  controller.bindSession({ cwd: "/repo", workspaceKey: "k1" });
   await tick();
   assert.ok(
-    ui.lastLines()?.some((l) => l.includes("finished")),
+    surface.lastLines()?.some((l) => l.includes("finished")),
     "finished frame seeded",
   );
   await controller.refresh(); // lock was dropped by the finished frame -> list runs
   controller.render();
   assert.ok(
-    ui.lastLines()?.some((l) => l.includes("finished")),
+    surface.lastLines()?.some((l) => l.includes("finished")),
     "transient list error keeps the prior frame",
   );
   assert.equal(warns.length, 1, "transient list error warns once");
@@ -698,8 +732,9 @@ const roots = (entries) => JSON.stringify(entries.map((e) => ({ issue_type: "mol
 // ---------- workspace: clean not-found list clears silently ----------
 {
   const warns = [];
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   const controller = createMoleculeWidgetController({
+    surface,
     exec: async (cmd, args) =>
       args[0] === "list"
         ? { code: 1, stdout: "no beads database found", stderr: "" }
@@ -707,18 +742,19 @@ const roots = (entries) => JSON.stringify(entries.map((e) => ({ issue_type: "mol
     subscribeChanges: () => () => {},
     warn: (...a) => warns.push(a),
   });
-  controller.bindSession({ ui, cwd: "/repo", workspaceKey: "k1" });
+  controller.bindSession({ cwd: "/repo", workspaceKey: "k1" });
   await tick();
-  assert.equal(ui.lastLines(), null, "clean not-found clears");
+  assert.equal(surface.lastLines(), null, "clean not-found clears");
   assert.equal(warns.length, 0, "clean not-found clears silently");
 }
 
 // ---------- workspace: guard probe failure keeps the prior frame, never adopts globally ----------
 {
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   const calls = [];
   let phase = "seed";
   const controller = createMoleculeWidgetController({
+    surface,
     exec: async (cmd, args) => {
       calls.push([cmd, ...args]);
       if (args[0] === "list") {
@@ -736,11 +772,11 @@ const roots = (entries) => JSON.stringify(entries.map((e) => ({ issue_type: "mol
     },
     subscribeChanges: () => () => {},
   });
-  controller.bindSession({ ui, cwd: "/repo", workspaceKey: "k1" });
+  controller.bindSession({ cwd: "/repo", workspaceKey: "k1" });
   await tick();
   assert.ok(
-    ui.lastLines()?.some((l) => l.includes("finished")),
-    `frame seeded: ${ui.lastLines()}`,
+    surface.lastLines()?.some((l) => l.includes("finished")),
+    `frame seeded: ${surface.lastLines()}`,
   );
 
   phase = "zero-probe-fails";
@@ -752,16 +788,17 @@ const roots = (entries) => JSON.stringify(entries.map((e) => ({ issue_type: "mol
     `probe failure must not fall through to the unscoped global query; got ${JSON.stringify(calls)}`,
   );
   assert.ok(
-    ui.lastLines()?.some((l) => l.includes("finished")),
-    `probe failure keeps the prior frame: ${ui.lastLines()}`,
+    surface.lastLines()?.some((l) => l.includes("finished")),
+    `probe failure keeps the prior frame: ${surface.lastLines()}`,
   );
 }
 
 // ---------- workspace: all-clean-not-found roots clear the frame ----------
 {
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   let phase = "seed";
   const controller = createMoleculeWidgetController({
+    surface,
     exec: async (cmd, args) => {
       if (args[0] === "list")
         return {
@@ -780,23 +817,23 @@ const roots = (entries) => JSON.stringify(entries.map((e) => ({ issue_type: "mol
     },
     subscribeChanges: () => () => {},
   });
-  controller.bindSession({ ui, cwd: "/repo", workspaceKey: "k1" });
+  controller.bindSession({ cwd: "/repo", workspaceKey: "k1" });
   await tick();
   assert.ok(
-    ui.lastLines()?.some((l) => l.includes("finished")),
-    `frame seeded: ${ui.lastLines()}`,
+    surface.lastLines()?.some((l) => l.includes("finished")),
+    `frame seeded: ${surface.lastLines()}`,
   );
 
   phase = "notfound";
   await controller.refresh();
   controller.render();
-  assert.equal(ui.lastLines(), null, "all-clean-not-found roots must clear, not retain a stale frame");
+  assert.equal(surface.lastLines(), null, "all-clean-not-found roots must clear, not retain a stale frame");
 }
 
 // ---------- dolt lock: transient lock is retried silently, frame applied ----------
 {
   const warns = [];
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   let call = 0;
   const immediateTimers = {
     setTimeout: (cb) => {
@@ -806,6 +843,7 @@ const roots = (entries) => JSON.stringify(entries.map((e) => ({ issue_type: "mol
     clearTimeout: () => {},
   };
   const controller = createMoleculeWidgetController({
+    surface,
     exec: async () => {
       call += 1;
       if (call === 1) return { code: 1, stdout: "", stderr: "database is locked" };
@@ -815,20 +853,20 @@ const roots = (entries) => JSON.stringify(entries.map((e) => ({ issue_type: "mol
     warn: (...a) => warns.push(a),
     timers: immediateTimers,
   });
-  controller.bindSession({ ui, cwd: "/repo" });
+  controller.bindSession({ cwd: "/repo" });
   await tick();
   controller.render();
   assert.equal(warns.length, 0, "a lock that clears on retry emits zero warnings");
   assert.ok(
-    ui.lastLines()?.some((l) => l.includes("Play back understanding")),
-    `frame applied after the lock clears: ${ui.lastLines()}`,
+    surface.lastLines()?.some((l) => l.includes("Play back understanding")),
+    `frame applied after the lock clears: ${surface.lastLines()}`,
   );
 }
 
 // ---------- dolt lock: persistent lock is silent and enters cooldown ----------
 {
   const warns = [];
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   let listCalls = 0;
   const immediateTimers = {
     setTimeout: (cb) => {
@@ -838,6 +876,7 @@ const roots = (entries) => JSON.stringify(entries.map((e) => ({ issue_type: "mol
     clearTimeout: () => {},
   };
   const controller = createMoleculeWidgetController({
+    surface,
     exec: async (_cmd, args) => {
       if (args[0] === "list") {
         listCalls += 1;
@@ -849,7 +888,7 @@ const roots = (entries) => JSON.stringify(entries.map((e) => ({ issue_type: "mol
     warn: (...a) => warns.push(a),
     timers: immediateTimers,
   });
-  controller.bindSession({ ui, cwd: "/repo", workspaceKey: "k1" });
+  controller.bindSession({ cwd: "/repo", workspaceKey: "k1" });
   await tick();
   assert.equal(listCalls, 2, "persistent lock gets exactly one quick retry");
   assert.equal(warns.length, 0, "a contention episode is silent");
@@ -861,7 +900,7 @@ const roots = (entries) => JSON.stringify(entries.map((e) => ({ issue_type: "mol
 // ---------- dolt lock: a non-lock throw is never retried, warns once ----------
 {
   const warns = [];
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   let calls = 0;
   const immediateTimers = {
     setTimeout: (cb) => {
@@ -871,6 +910,7 @@ const roots = (entries) => JSON.stringify(entries.map((e) => ({ issue_type: "mol
     clearTimeout: () => {},
   };
   const controller = createMoleculeWidgetController({
+    surface,
     exec: async () => {
       calls += 1;
       throw new Error("connection refused");
@@ -879,7 +919,7 @@ const roots = (entries) => JSON.stringify(entries.map((e) => ({ issue_type: "mol
     warn: (...a) => warns.push(a),
     timers: immediateTimers,
   });
-  controller.bindSession({ ui, cwd: "/repo" });
+  controller.bindSession({ cwd: "/repo" });
   await tick();
   assert.equal(calls, 1, "a non-lock throw is never retried");
   assert.equal(warns.length, 1, "a non-lock throw warns exactly once");
@@ -910,7 +950,9 @@ const roots = (entries) => JSON.stringify(entries.map((e) => ({ issue_type: "mol
 // ---------- injected timeoutMs reaches exec opts ----------
 {
   const seen = [];
+  const surface = makeSurface();
   const controller = createMoleculeWidgetController({
+    surface,
     exec: async (_cmd, _args, opts) => {
       seen.push(opts);
       return { code: 0, stdout: RAW_A, stderr: "" };
@@ -918,7 +960,7 @@ const roots = (entries) => JSON.stringify(entries.map((e) => ({ issue_type: "mol
     subscribeChanges: () => () => {},
     timeoutMs: 12_345,
   });
-  controller.bindSession({ ui: makeFakeUi(), cwd: "/repo" });
+  controller.bindSession({ cwd: "/repo" });
   await tick();
   assert.equal(seen.at(-1)?.timeout, 12_345, "timeoutMs is passed to exec");
 }
@@ -934,10 +976,11 @@ const immediateTimers = {
 // ---------- success containing lock-ish text is never retried ----------
 {
   const warns = [];
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   let calls = 0;
   const successWithLockText = RAW_A.replace("superpowers-workflow", "superpowers-workflow embeddeddolt");
   const controller = createMoleculeWidgetController({
+    surface,
     exec: async () => {
       calls += 1;
       return { code: 0, stdout: successWithLockText, stderr: "" };
@@ -946,13 +989,13 @@ const immediateTimers = {
     warn: (...a) => warns.push(a),
     timers: immediateTimers,
   });
-  controller.bindSession({ ui, cwd: "/repo" });
+  controller.bindSession({ cwd: "/repo" });
   await tick();
   controller.render();
   assert.equal(calls, 1, "a code-0 result containing lock text is never retried");
   assert.equal(warns.length, 0, "a code-0 result emits no warning");
   assert.ok(
-    ui.lastLines()?.some((l) => l.includes("Play back understanding")),
+    surface.lastLines()?.some((l) => l.includes("Play back understanding")),
     "a code-0 result still paints the frame",
   );
 }
@@ -960,9 +1003,10 @@ const immediateTimers = {
 // ---------- cancellation throw with empty stderr is classified and silent ----------
 {
   const warns = [];
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   let calls = 0;
   const controller = createMoleculeWidgetController({
+    surface,
     exec: async () => {
       calls += 1;
       const e = new Error("context deadline exceeded");
@@ -973,7 +1017,7 @@ const immediateTimers = {
     warn: (...a) => warns.push(a),
     timers: immediateTimers,
   });
-  controller.bindSession({ ui, cwd: "/repo" });
+  controller.bindSession({ cwd: "/repo" });
   await tick();
   assert.equal(calls, 2, "empty-stderr cancellation throw is classified via message (2 attempts)");
   assert.equal(warns.length, 0, "an exhausted cancellation is silent");
@@ -982,9 +1026,10 @@ const immediateTimers = {
 // ---------- cancellation: happy retry is silent and paints ----------
 {
   const warns = [];
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   let call = 0;
   const controller = createMoleculeWidgetController({
+    surface,
     exec: async () => {
       call += 1;
       return call === 1
@@ -995,12 +1040,12 @@ const immediateTimers = {
     warn: (...a) => warns.push(a),
     timers: immediateTimers,
   });
-  controller.bindSession({ ui, cwd: "/repo" });
+  controller.bindSession({ cwd: "/repo" });
   await tick();
   assert.equal(call, 2, "cancelled attempt is retried once");
   assert.equal(warns.length, 0, "happy retry emits no warning");
   assert.ok(
-    ui.lastLines()?.some((l) => l.includes("Play back understanding")),
+    surface.lastLines()?.some((l) => l.includes("Play back understanding")),
     "frame painted after retry",
   );
 }
@@ -1008,9 +1053,10 @@ const immediateTimers = {
 // ---------- cancellation exhausted: silent, prior frame kept ----------
 {
   const warns = [];
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   let call = 0;
   const controller = createMoleculeWidgetController({
+    surface,
     exec: async () => {
       call += 1;
       return call === 1
@@ -1021,10 +1067,10 @@ const immediateTimers = {
     warn: (...a) => warns.push(a),
     timers: immediateTimers,
   });
-  controller.bindSession({ ui, cwd: "/repo" });
+  controller.bindSession({ cwd: "/repo" });
   await tick();
   assert.ok(
-    ui.lastLines()?.some((l) => l.includes("Play back understanding")),
+    surface.lastLines()?.some((l) => l.includes("Play back understanding")),
     "seeded frame",
   );
   const before = call;
@@ -1032,7 +1078,7 @@ const immediateTimers = {
   assert.equal(call - before, 2, "cancellation retried once (2 attempts) then gave up");
   assert.equal(warns.length, 0, "an exhausted cancellation is silent");
   assert.ok(
-    ui.lastLines()?.some((l) => l.includes("Play back understanding")),
+    surface.lastLines()?.some((l) => l.includes("Play back understanding")),
     "prior frame kept",
   );
 }
@@ -1040,9 +1086,10 @@ const immediateTimers = {
 // ---------- dolt lock: exhausted lock is silent, prior frame kept ----------
 {
   const warns = [];
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   let call = 0;
   const controller = createMoleculeWidgetController({
+    surface,
     exec: async () => {
       call += 1;
       return call === 1
@@ -1053,23 +1100,24 @@ const immediateTimers = {
     warn: (...a) => warns.push(a),
     timers: immediateTimers,
   });
-  controller.bindSession({ ui, cwd: "/repo" });
+  controller.bindSession({ cwd: "/repo" });
   await tick();
   await controller.refresh();
   assert.equal(warns.length, 0, "an exhausted lock is silent");
   assert.ok(
-    ui.lastLines()?.some((l) => l.includes("Play back understanding")),
+    surface.lastLines()?.some((l) => l.includes("Play back understanding")),
     "prior frame kept through a contention episode",
   );
 }
 // ---------- contention: cooldown suppresses bd calls, then resumes ----------
 {
   const warns = [];
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   const clock = makeClock();
   const calls = [];
   let mode = "ok";
   const controller = createMoleculeWidgetController({
+    surface,
     exec: async (cmd, args) => {
       calls.push([cmd, ...args]);
       if (mode === "lock") return { code: 1, stdout: "", stderr: "database is locked by another dolt process" };
@@ -1082,10 +1130,10 @@ const immediateTimers = {
     timers: immediateTimers,
     now: clock.now,
   });
-  controller.bindSession({ ui, cwd: "/repo", workspaceKey: "k1" });
+  controller.bindSession({ cwd: "/repo", workspaceKey: "k1" });
   await tick();
   assert.ok(
-    ui.lastLines()?.some((l) => l.includes("Play back understanding")),
+    surface.lastLines()?.some((l) => l.includes("Play back understanding")),
     "frame seeded before the contention episode",
   );
   mode = "lock";
@@ -1096,7 +1144,7 @@ const immediateTimers = {
   await controller.refresh();
   assert.equal(calls.length, frozen, "no bd calls while cooling down");
   assert.ok(
-    ui.lastLines()?.some((l) => l.includes("Play back understanding")),
+    surface.lastLines()?.some((l) => l.includes("Play back understanding")),
     "prior frame kept through the cooldown",
   );
   clock.advance(2500);
@@ -1107,9 +1155,10 @@ const immediateTimers = {
 
 // ---------- happy path: no extra bd calls when uncontended ----------
 {
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   const calls = [];
   const controller = createMoleculeWidgetController({
+    surface,
     exec: async (cmd, args) => {
       calls.push([cmd, ...args]);
       return args[0] === "list"
@@ -1119,7 +1168,7 @@ const immediateTimers = {
     subscribeChanges: () => () => {},
     timers: immediateTimers,
   });
-  controller.bindSession({ ui, cwd: "/repo", workspaceKey: "k1" });
+  controller.bindSession({ cwd: "/repo", workspaceKey: "k1" });
   await tick();
   assert.equal(calls.length, 2, "one list probe + one by-id mol current, no retries");
 }
@@ -1127,11 +1176,12 @@ const immediateTimers = {
 // ---------- contention: agent_start gets one silent probe per turn ----------
 {
   const warns = [];
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   const clock = makeClock();
   const calls = [];
   let mode = "ok";
   const controller = createMoleculeWidgetController({
+    surface,
     exec: async (cmd, args) => {
       calls.push([cmd, ...args]);
       if (mode === "lock") return { code: 1, stdout: "", stderr: "database is locked by another dolt process" };
@@ -1144,7 +1194,7 @@ const immediateTimers = {
     timers: immediateTimers,
     now: clock.now,
   });
-  controller.bindSession({ ui, cwd: "/repo", workspaceKey: "k1" });
+  controller.bindSession({ cwd: "/repo", workspaceKey: "k1" });
   await tick();
   mode = "lock";
   await controller.refresh(); // enters a 2500ms cooldown
@@ -1157,7 +1207,7 @@ const immediateTimers = {
   assert.equal(warns.length, 0, "the bypass probe is silent");
   controller.render();
   assert.ok(
-    ui.lastLines()?.some((l) => l.includes("Play back understanding")),
+    surface.lastLines()?.some((l) => l.includes("Play back understanding")),
     "prior frame is still displayed while the cooldown is active",
   );
 
@@ -1171,7 +1221,7 @@ const immediateTimers = {
   await controller.refresh();
   assert.ok(calls.length > beforeCooldown, "resumes after the doubled cooldown expires");
   assert.ok(
-    ui.lastLines()?.some((l) => l.includes("Play back understanding")),
+    surface.lastLines()?.some((l) => l.includes("Play back understanding")),
     "frame painted after resuming",
   );
 }
@@ -1179,11 +1229,12 @@ const immediateTimers = {
 // ---------- contention: agent_start forced probe is a one-shot grant per refresh ----------
 {
   const warns = [];
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   const clock = makeClock();
   const calls = [];
   let phase = "seed";
   const controller = createMoleculeWidgetController({
+    surface,
     exec: async (cmd, args) => {
       calls.push([cmd, ...args]);
       if (args[0] === "list") {
@@ -1207,11 +1258,11 @@ const immediateTimers = {
     timers: immediateTimers,
     now: clock.now,
   });
-  controller.bindSession({ ui, cwd: "/repo", workspaceKey: "k1" });
+  controller.bindSession({ cwd: "/repo", workspaceKey: "k1" });
   await tick();
   assert.ok(
-    ui.lastLines()?.some((l) => l.includes("finished")),
-    `finished frame seeded (lock released): ${ui.lastLines()}`,
+    surface.lastLines()?.some((l) => l.includes("finished")),
+    `finished frame seeded (lock released): ${surface.lastLines()}`,
   );
 
   phase = "cooldown";
@@ -1231,17 +1282,18 @@ const immediateTimers = {
   assert.equal(warns.length, 0, "the forced-probe refresh stays silent");
   controller.render();
   assert.ok(
-    ui.lastLines()?.some((l) => l.includes("finished")),
-    `prior frame kept through the forced-probe refresh: ${ui.lastLines()}`,
+    surface.lastLines()?.some((l) => l.includes("finished")),
+    `prior frame kept through the forced-probe refresh: ${surface.lastLines()}`,
   );
 }
 
 // ---------- locked idle molecule: re-scores into an active workspace candidate ----------
 {
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   const calls = [];
   let phase = "seed";
   const controller = createMoleculeWidgetController({
+    surface,
     exec: async (cmd, args) => {
       calls.push([cmd, ...args]);
       if (args[0] === "list")
@@ -1262,11 +1314,11 @@ const immediateTimers = {
     subscribeChanges: () => () => {},
     timers: immediateTimers,
   });
-  controller.bindSession({ ui, cwd: "/repo", workspaceKey: "k1" });
+  controller.bindSession({ cwd: "/repo", workspaceKey: "k1" });
   await tick();
   assert.ok(
-    ui.lastLines()?.some((l) => l.includes("Draw out intent: something")),
-    `idle molecule locked: ${ui.lastLines()}`,
+    surface.lastLines()?.some((l) => l.includes("Draw out intent: something")),
+    `idle molecule locked: ${surface.lastLines()}`,
   );
 
   phase = "probe";
@@ -1285,16 +1337,17 @@ const immediateTimers = {
     "the probe queries the workspace candidate",
   );
   assert.ok(
-    ui.lastLines()?.some((l) => l.includes("User approves the full description")),
-    `an active candidate wins the re-score: ${ui.lastLines()}`,
+    surface.lastLines()?.some((l) => l.includes("User approves the full description")),
+    `an active candidate wins the re-score: ${surface.lastLines()}`,
   );
 }
 
 // ---------- locked active molecule: no workspace probe ----------
 {
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   const calls = [];
   const controller = createMoleculeWidgetController({
+    surface,
     exec: async (cmd, args) => {
       calls.push([cmd, ...args]);
       if (args[0] === "list")
@@ -1304,7 +1357,7 @@ const immediateTimers = {
     subscribeChanges: () => () => {},
     timers: immediateTimers,
   });
-  controller.bindSession({ ui, cwd: "/repo", workspaceKey: "k1" });
+  controller.bindSession({ cwd: "/repo", workspaceKey: "k1" });
   await tick();
   calls.length = 0;
   await controller.refresh();
@@ -1314,17 +1367,18 @@ const immediateTimers = {
     `an active lock never probes the workspace: ${JSON.stringify(calls)}`,
   );
   assert.ok(
-    ui.lastLines()?.some((l) => l.includes("Play back understanding")),
-    `active lock keeps the single cheap query: ${ui.lastLines()}`,
+    surface.lastLines()?.some((l) => l.includes("Play back understanding")),
+    `active lock keeps the single cheap query: ${surface.lastLines()}`,
   );
 }
 
 // ---------- locked idle molecule + empty probe: the widget must not blank ----------
 {
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   const calls = [];
   let phase = "seed";
   const controller = createMoleculeWidgetController({
+    surface,
     exec: async (cmd, args) => {
       calls.push([cmd, ...args]);
       if (args[0] === "list")
@@ -1338,7 +1392,7 @@ const immediateTimers = {
     subscribeChanges: () => () => {},
     timers: immediateTimers,
   });
-  controller.bindSession({ ui, cwd: "/repo", workspaceKey: "k1" });
+  controller.bindSession({ cwd: "/repo", workspaceKey: "k1" });
   await tick();
   phase = "probe";
   calls.length = 0;
@@ -1350,16 +1404,17 @@ const immediateTimers = {
     `the ws:k1 probe was issued: ${JSON.stringify(calls)}`,
   );
   assert.ok(
-    ui.lastLines()?.some((l) => l.includes("Draw out intent: something")),
-    `an empty probe keeps the locked molecule: ${ui.lastLines()}`,
+    surface.lastLines()?.some((l) => l.includes("Draw out intent: something")),
+    `an empty probe keeps the locked molecule: ${surface.lastLines()}`,
   );
 }
 
 // ---------- locked idle molecule absent from the probe: the widget keeps showing it ----------
 {
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   let phase = "seed";
   const controller = createMoleculeWidgetController({
+    surface,
     exec: async (cmd, args) => {
       if (args[0] === "list")
         return {
@@ -1376,26 +1431,27 @@ const immediateTimers = {
     subscribeChanges: () => () => {},
     timers: immediateTimers,
   });
-  controller.bindSession({ ui, cwd: "/repo", workspaceKey: "k1" });
+  controller.bindSession({ cwd: "/repo", workspaceKey: "k1" });
   await tick();
   phase = "probe";
   await controller.refresh();
   controller.render();
   assert.ok(
-    ui.lastLines()?.some((l) => l.includes("Draw out intent: something")),
-    `an absent lock keeps its own molecule: ${ui.lastLines()}`,
+    surface.lastLines()?.some((l) => l.includes("Draw out intent: something")),
+    `an absent lock keeps its own molecule: ${surface.lastLines()}`,
   );
   assert.ok(
-    !ui.lastLines()?.some((l) => l.includes("User approves the full description")),
-    `an absent lock never adopts another molecule: ${ui.lastLines()}`,
+    !surface.lastLines()?.some((l) => l.includes("User approves the full description")),
+    `an absent lock never adopts another molecule: ${surface.lastLines()}`,
   );
 }
 
 // ---------- locked idle molecule with no workspace key: no additive probe ----------
 {
-  const ui = makeFakeUi();
+  const surface = makeSurface();
   const calls = [];
   const controller = createMoleculeWidgetController({
+    surface,
     exec: async (cmd, args) => {
       calls.push([cmd, ...args]);
       return { code: 0, stdout: RAW_IDLE("bd-mol-A"), stderr: "" };
@@ -1403,7 +1459,7 @@ const immediateTimers = {
     subscribeChanges: () => () => {},
     timers: immediateTimers,
   });
-  controller.bindSession({ ui, cwd: "/repo" });
+  controller.bindSession({ cwd: "/repo" });
   await tick();
   calls.length = 0;
   await controller.refresh();
@@ -1415,9 +1471,145 @@ const immediateTimers = {
     "no workspace key: the idle lock never issues the workspace probe",
   );
   assert.ok(
-    ui.lastLines()?.some((l) => l.includes("Draw out intent: something")),
-    `an unscoped idle lock keeps its molecule: ${ui.lastLines()}`,
+    surface.lastLines()?.some((l) => l.includes("Draw out intent: something")),
+    `an unscoped idle lock keeps its molecule: ${surface.lastLines()}`,
   );
+}
+
+/**
+ * The surface cases' shared setup: one controller over a single canned `bd` reply, bound to a
+ * workspace and settled past its first refresh, with the surface it draws into.
+ */
+async function boundSurface({ width = 60, theme = null, stdout = RAW_A } = {}) {
+  const surface = makeSurface({ width });
+  const controller = createMoleculeWidgetController({
+    surface,
+    theme,
+    exec: async () => ({ code: 0, stdout, stderr: "" }),
+    subscribeChanges: () => () => {},
+  });
+  controller.bindSession({ cwd: "/repo", workspaceKey: "k" });
+  await tick();
+  return { surface, controller };
+}
+
+// ---------- surface: the pane's geometry, not the TUI's, sets the render width ----------
+{
+  // A long topic so the header itself overflows either candidate width: truncated to `width`
+  // it measures exactly that many columns. Without an overflowing row this case cannot tell
+  // `width` from `width - 1` (RAW_A's widest line is 55, so 59 and 60 columns render the same).
+  const wideA = RAW_A.replace("superpowers-workflow", "superpowers-workflow-with-a-deliberately-long-molecule-name");
+  const atSixty = moleculeWidgetLines(parseMoleculeCurrent(wideA), 60, null, { maxLines: PANE_ROWS });
+  assert.equal(Math.max(...atSixty.map(displayWidth)), 60, "the fixture really overflows 59 columns");
+
+  const { surface } = await boundSurface({ stdout: wideA });
+  const lines = surface.lastLines();
+  assert.ok(
+    lines?.some((l) => l.includes("Play back understanding")),
+    `published frame: ${lines}`,
+  );
+  assert.equal(
+    Math.max(...lines.map(displayWidth)),
+    59,
+    `the widest published line is width - 1, not width: ${JSON.stringify(lines)}`,
+  );
+}
+
+// ---------- surface: no geometry yet publishes nothing, then paints when it lands ----------
+{
+  const { surface, controller } = await boundSurface({ width: null });
+  controller.render();
+  assert.equal(surface.published.length, 0, "a refresh before the pane reports geometry publishes nothing");
+  assert.equal(surface.cleared, 0, "a found molecule is not cleared either");
+
+  surface.cols = 80; // geometry.json lands and the bridge calls render() again
+  controller.render();
+  assert.ok(
+    surface.lastLines()?.some((l) => l.includes("Play back understanding")),
+    `the first paint waits for geometry: ${surface.lastLines()}`,
+  );
+}
+
+// ---------- surface: no molecule clears instead of publishing ----------
+{
+  const { surface } = await boundSurface({ stdout: "[]" });
+  assert.equal(surface.published.length, 0, "nothing is published without a molecule");
+  assert.equal(surface.cleared, 1, "an empty widget clears the surface exactly once");
+}
+
+// ---------- surface: the injected theme paints the published lines ----------
+{
+  const theme = { fg: (_color, text) => `\u001b[35m${text}\u001b[0m` };
+  const { surface } = await boundSurface({ width: 80, theme });
+  assert.ok(
+    surface.lastLines()?.some((l) => l.includes("\u001b[35m")),
+    `the theme colours the published lines: ${JSON.stringify(surface.lastLines())}`,
+  );
+}
+
+// ---------- surface: the pane's ten lines cap the published frame ----------
+{
+  const overflowing = JSON.stringify([
+    {
+      molecule_id: "bd-mol-impl",
+      molecule_title: "superpowers-workflow",
+      current_step: { id: "bd-mol-impl.1", title: "Implement the thing", status: "in_progress", issue_type: "task" },
+      next_step: null,
+      steps: [
+        {
+          issue: {
+            id: "bd-mol-impl.1",
+            title: "Implement the thing",
+            labels: ["step:implement"],
+            issue_type: "task",
+            status: "in_progress",
+          },
+          status: "current",
+          is_current: true,
+        },
+        ...Array.from({ length: 20 }, (_, i) => ({
+          issue: {
+            id: `bd-mol-impl.1.${i + 1}`,
+            title: `Task ${i + 1}: thing`,
+            labels: [],
+            issue_type: "task",
+            status: "open",
+          },
+          status: "pending",
+          is_current: false,
+        })),
+      ],
+    },
+  ]);
+  const { surface } = await boundSurface({ stdout: overflowing });
+  const lines = surface.lastLines();
+  // 21 steps render as 15 lines by default: the pane's height, not the renderer's default, decides.
+  assert.equal(lines.length, PANE_ROWS, `the pane's height caps the frame: ${lines.length}`);
+  assert.match(lines.at(-1), /\+13 more/, `the tail counts what the cap hid: ${lines.at(-1)}`);
+  assert.ok(
+    lines.some((l) => l.includes("Implement the thing")),
+    "the current step survives the cap",
+  );
+}
+
+// ---------- surface: with no surface injected the controller draws nothing and never throws ----------
+{
+  // The adapter builds the controller before a pane exists; a null surface is the "nowhere to
+  // paint" case, and the guard around it must be a no-op rather than a TypeError.
+  const warns = [];
+  const controller = createMoleculeWidgetController({
+    theme: null,
+    exec: async () => ({ code: 0, stdout: RAW_A, stderr: "" }),
+    subscribeChanges: () => () => {},
+    warn: (...a) => warns.push(a),
+  });
+  controller.bindSession({ cwd: "/repo" });
+  await tick();
+  assert.doesNotThrow(() => controller.render(), "a missing surface is never a crash");
+  assert.doesNotThrow(() => controller.render(), "and it stays a no-op when called again");
+  // Silent, not merely caught: the guard returns before anything is touched, so render's
+  // own try/catch never has to report a TypeError.
+  assert.equal(warns.length, 0, `a missing surface is a silent no-op: ${warns}`);
 }
 
 console.log("beads-molecule-widget-controller: all assertions passed");

@@ -118,7 +118,7 @@ Notes:
 
 `pi-superpowers-plus` uses pi's runtime capabilities alongside skill content:
 - **Three-scenario TDD** — skills, agent templates, and plan templates all use the same model: new feature (full TDD), modifying tested code (run existing tests), trivial change (use judgment).
-- The **widgets** from `pi-subagents` (live agents / FleetView) and this package's `beads-molecule-widget` extension (active workflow step) show progress above the editor. (The old pi-beads widget was removed; beads issue/progress display now lives in this package's molecule widget.)
+- The **widgets** from `pi-subagents` (live agents / FleetView) show progress above the editor, and this package's `beads-molecule-widget` extension (active workflow step) shows the active molecule in a Rex floating pane — one per tab, nothing in the pi TUI. (The old pi-beads widget was removed; beads issue/progress display now lives in this package's molecule widget.)
 - Tools like **`beads_create`/`beads_update`/`beads_close`** and **`Agent`** store execution state and run subagents outside the prompt.
 - Reference material that used to bloat a skill's `SKILL.md` was split into separate reference files in the skill's own directory (e.g. `reference/rationalizations.md`), which the agent reads on demand instead of loading everything up front. The six oversized skills now ship a `reference/` directory whose files are opened on demand via read-gates or index links in `SKILL.md`, so the inline file stays a lean decision tree.
 
@@ -152,7 +152,7 @@ poured from a formula, with human-approval gates as first-class nodes (design, s
 and smoke-test sign-off) instead of prose instructions. Plan tasks are beads with their
 full instructions in the `description` field, not a separate markdown plan file; the spec
 document remains a markdown file, linked from its bead via `--spec-id` for traceability.
-This package's `beads-molecule-widget` extension renders the active pipeline's current/next step above the editor.
+This package's `beads-molecule-widget` extension renders the active pipeline's current/next step in a Rex floating pane (see below).
 
 ### Supporting Skills
 
@@ -165,6 +165,21 @@ These skills are used within the main workflow as needed:
 | `/skill:using-jj-workspaces` | Before execution - creates an isolated jj workspace |
 | `/skill:dispatching-parallel-agents` | When multiple independent problems need solving concurrently |
 | `/skill:receiving-code-review` | When acting on review feedback - prevents blind agreement |
+
+## The Workflow Widget
+
+The `beads-molecule-widget` extension shows the active molecule's current and next step in **one Rex
+floating pane per tab** — top right, ten rows including the header — and never in a pi TUI: the root
+session, extra splits and every subagent child draw nothing beyond that one pane. It appears on the
+same triggers as before (`beads:changed`, a non-empty `superpowers:phase`, and the per-turn
+`agent_start` backstop), and closes itself when its owner goes away. Ownership is per Rex *window*:
+the process that finds no `superpowers-widget` block in its own tab creates one and every other pi
+process in that tab stands down, so a tab with several splits or subagent panes still holds exactly
+one widget. It needs `rex whoami --json` to name the tab, and it paints with the pane's own renderer
+on the runtime pi already ships — no new dependency. There is no non-Rex fallback: without a tab to
+name, the widget is off. Owner and pane share state through files in
+`$TMPDIR/pi-rex/widgets/window-<uuid>/<pid>/` — `frame.json` (rendered ANSI lines, owner → pane) and
+`geometry.json` (the pane's real columns and rows, pane → owner) — both written atomically.
 
 ## How the Skills Work Together
 
@@ -356,11 +371,17 @@ pi-superpowers-plus/
 ├── extensions/                        # Runtime pi extensions (.mjs) with .ts type sources
 │   ├── phase-commands.mjs / .ts       # /skill: phase command expansion
 │   ├── set-phase.mjs / .ts            # set_phase tool + phase lifecycle
-│   ├── beads-molecule-widget.mjs / .ts # Live workflow-step widget above the editor
-│   ├── beads-molecule-widget-controller.mjs  # Widget state controller
+│   ├── beads-molecule-widget.mjs / .ts # Live workflow-step widget (adapter: Rex pane + theme)
+│   ├── beads-molecule-widget-controller.mjs  # Widget state controller (publishes to a surface)
 │   └── formula-seed.mjs / .ts         # Seed formulas into a workspace
+├── pane/                              # The widget's Rex floating pane (plain .mjs, no pi import)
+│   ├── pane-bridge.mjs                # Claim the tab's pane, publish frames, calibrate height
+│   ├── pane-protocol.mjs              # frame.json / geometry.json, written atomically
+│   ├── pane-layout.mjs                # Pane bounds, row count, two-point height solve
+│   ├── pane-runtime.mjs               # Which interpreter runs the renderer inside the pane
+│   └── widget-pane.mjs                # The renderer the pane runs (paints ANSI, reports size)
 ├── formulas/                          # Formula definitions (superpowers-workflow.formula.toml)
-├── test/                              # Decoupled node test scripts (extensions, widget, skills contract)
+├── test/                              # Decoupled node test scripts (extensions, pane, skills contract)
 └── README.md
 ```
 
