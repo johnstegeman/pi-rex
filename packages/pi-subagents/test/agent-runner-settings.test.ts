@@ -128,7 +128,7 @@ describe("workflowStallTimeoutSecs", () => {
       setRememberAgents: noop,
       setWidgetMode: noop,
       setOutputTranscript: noop,
-      setWorktreeIsolation: noop,
+      setWorkspaceIsolation: noop,
       setWorkflowsEnabled: noop,
       setMaxSubagentDepth: noop,
       setFallbackSubagent: noop,

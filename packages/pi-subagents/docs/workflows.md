@@ -242,7 +242,7 @@ Spawns one subagent and resolves to its final text — or, with `schema`, to a v
 | `agentType` | string | Which agent definition to use. Defaults to `general-purpose`; built-ins are `general-purpose`, `Explore`, `Plan`, plus your custom agents |
 | `model` | string | `provider/modelId`, or fuzzy like `haiku` |
 | `effort` | string | `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. Omitted, the agent definition's own `thinking` decides, then the parent's |
-| `isolation` | `"worktree"` | Run in a throwaway git worktree. Only when agents write files in parallel and would collide — it costs setup time and disk per agent |
+| `isolation` | `"workspace"` | Run in a throwaway jj workspace, created from `@-`. Only when agents write files in parallel and would collide — it costs setup time and disk per agent, and the copy carries no ignored files (no `node_modules`) |
 | `gate` | string | A shell command run after the agent finishes; a non-zero exit fails the agent and its output becomes the error |
 | `resume` | string | Continue the child that ran under that label instead of starting fresh |
 | `schema` | object | A JSON Schema with an object root. Resolves to the validated object instead of text |
@@ -396,8 +396,8 @@ The agent failed terminally, or you skipped it with `s` in the inspector. These 
 **The run failed complaining about an un-awaited `agent()`.**
 A dropped `await`, usually inside a `pipeline` stage. The run would otherwise finish while children were still working and throw their results away, so it fails instead — immediately rather than draining, since an agent that ignores its abort signal would wedge the run forever.
 
-**`Cannot run with isolation: "worktree"`.**
-Not a git repo, no commits yet, or `git worktree add` failed. Isolation is a strict guarantee rather than a hint, so it fails loudly instead of quietly running in your main tree. Initialize git and commit at least once, or drop the option.
+**`Cannot run with isolation: "workspace"`.**
+Not inside a jj workspace, no `@-` to root the copy at, or `jj workspace add` failed. Isolation is a strict guarantee rather than a hint, so it fails loudly instead of quietly running in your main working copy. Run inside a jj workspace, or drop the option.
 
 **`No saved workflow named "x". Looked in: …`**
 The file is not in any of the three directories, or it is there but carries no `export const meta =` declaration, so it is not recognized as a workflow. The message lists the directories it searched and any workflows it did find.
@@ -441,7 +441,7 @@ Every file below is executed by `test/workflow-examples.test.ts` against a stub 
 |---|---|---|
 | [`fan-out-audit.js`](../examples/workflows/fan-out-audit.js) | Runtime fan-out, `pipeline`, `label`, per-stage `phase` | Yes — takes `args.root` |
 | [`structured-findings.js`](../examples/workflows/structured-findings.js) | `schema` on both stages, objects instead of prose | Yes |
-| [`gated-fix.js`](../examples/workflows/gated-fix.js) | `gate`, `isolation: "worktree"`, `resume` retry loop | Needs a real test command |
+| [`gated-fix.js`](../examples/workflows/gated-fix.js) | `gate`, `resume` retry loop, and why it stays unisolated | Needs a real test command |
 | [`review-panel.js`](../examples/workflows/review-panel.js) | An earned `parallel` barrier, `effort` tiering, `model` | Yes |
 | [`compose.js`](../examples/workflows/compose.js) | `workflow()` nesting and `args` plumbing | Needs `lib/count-child.js` saved |
 

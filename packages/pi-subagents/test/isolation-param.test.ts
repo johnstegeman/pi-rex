@@ -18,9 +18,11 @@ describe("isolationParam", () => {
     return built.isolation as { anyOf?: { const?: string }[] } | undefined;
   }
 
-  it("offers a value meaning 'no isolation', not just 'worktree'", () => {
+  it("offers a value meaning 'no isolation', not just 'workspace'", () => {
     const values = schema(true)?.anyOf?.map(v => v.const);
     expect(values).toContain("off");
+    expect(values).toContain("workspace");
+    // Accepted for calls written before the rename, never offered.
     expect(values).toContain("worktree");
   });
 
@@ -31,14 +33,14 @@ describe("isolationParam", () => {
     expect(schema(true)?.anyOf?.[0]?.const).toBe("off");
   });
 
-  it("warns that a worktree cannot see uncommitted work", () => {
-    // The specific trap in #231: the subagent reviewed an empty `git diff
-    // --cached` in a fresh copy and returned nothing, three times.
+  it("warns that an isolated copy cannot see the caller's uncommitted work", () => {
+    // The specific trap in #231: the subagent reviewed an empty diff in a fresh
+    // copy and returned nothing, three times.
     const described = JSON.stringify(schema(true));
-    expect(described).toMatch(/uncommitted or staged/);
+    expect(described).toContain("cannot see the caller's uncommitted change");
   });
 
-  it("omits the parameter entirely when the project disabled worktrees", () => {
+  it("omits the parameter entirely when the project disabled workspace isolation", () => {
     // Nothing to pass beats accepting it and quietly downgrading — and it costs
     // the model no context in disabled mode, as `scheduleParam` already does.
     expect(isolationParam(false)).toEqual({});

@@ -211,13 +211,31 @@ describe("settings persistence", () => {
     expect(loadSettings(projectDir)).toEqual({});
   });
 
-  it("round-trips worktreeIsolation; drops non-boolean", () => {
-    saveSettings({ worktreeIsolation: false }, projectDir);
-    expect(loadSettings(projectDir)).toEqual({ worktreeIsolation: false });
-    saveSettings({ worktreeIsolation: true }, projectDir);
-    expect(loadSettings(projectDir)).toEqual({ worktreeIsolation: true });
-    writeProject({ worktreeIsolation: "off" } as any);
+  it("round-trips workspaceIsolation; drops non-boolean", () => {
+    saveSettings({ workspaceIsolation: false }, projectDir);
+    expect(loadSettings(projectDir)).toEqual({ workspaceIsolation: false });
+    saveSettings({ workspaceIsolation: true }, projectDir);
+    expect(loadSettings(projectDir)).toEqual({ workspaceIsolation: true });
+    writeProject({ workspaceIsolation: "off" } as any);
     expect(loadSettings(projectDir)).toEqual({}); // non-boolean dropped
+  });
+
+  // `worktreeIsolation` is the pre-0.5 key. A `subagents.json` written before
+  // the rename has to keep disabling isolation — silently reading it as absent
+  // would turn agent isolation back ON for every existing project.
+  it("reads the legacy worktreeIsolation key", () => {
+    writeProject({ worktreeIsolation: false } as any);
+    expect(loadSettings(projectDir)).toEqual({ workspaceIsolation: false });
+
+    writeProject({ workspaceIsolation: false } as any);
+    expect(loadSettings(projectDir)).toEqual({ workspaceIsolation: false });
+
+    // Both keys present: the current spelling wins.
+    writeProject({ workspaceIsolation: true, worktreeIsolation: false } as any);
+    expect(loadSettings(projectDir)).toEqual({ workspaceIsolation: true });
+
+    // Both spellings land on the one field `applySettings` applies (asserted in
+    // the applier suite below), so a legacy file needs no second code path.
   });
 
   it("round-trips reportUsage and showCost; drops non-boolean", () => {
@@ -614,7 +632,7 @@ describe("settings persistence", () => {
         setViewerMarkdown: vi.fn(),
         setWorkflowStallTimeout: vi.fn(),
         setOutputTranscript: vi.fn(),
-        setWorktreeIsolation: vi.fn(),
+        setWorkspaceIsolation: vi.fn(),
         setMaxSubagentDepth: vi.fn(),
         setFallbackSubagent: vi.fn(),
         setReportUsage: vi.fn(),
@@ -787,11 +805,11 @@ describe("settings persistence", () => {
       expect(appliers.setOutputTranscript).toHaveBeenCalledWith(true);
     });
 
-    it("applies worktreeIsolation (both true and false)", () => {
-      applySettings({ worktreeIsolation: false }, appliers);
-      expect(appliers.setWorktreeIsolation).toHaveBeenCalledWith(false);
-      applySettings({ worktreeIsolation: true }, appliers);
-      expect(appliers.setWorktreeIsolation).toHaveBeenCalledWith(true);
+    it("applies workspaceIsolation (both true and false)", () => {
+      applySettings({ workspaceIsolation: false }, appliers);
+      expect(appliers.setWorkspaceIsolation).toHaveBeenCalledWith(false);
+      applySettings({ workspaceIsolation: true }, appliers);
+      expect(appliers.setWorkspaceIsolation).toHaveBeenCalledWith(true);
     });
 
     it("applies defaultMaxTurns: 0 as the explicit unlimited marker", () => {
@@ -889,7 +907,7 @@ describe("settings persistence", () => {
         setViewerMarkdown: vi.fn(),
         setWorkflowStallTimeout: vi.fn(),
         setOutputTranscript: vi.fn(),
-        setWorktreeIsolation: vi.fn(),
+        setWorkspaceIsolation: vi.fn(),
         setMaxSubagentDepth: vi.fn(),
         setFallbackSubagent: vi.fn(),
         setReportUsage: vi.fn(),

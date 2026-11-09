@@ -20,11 +20,11 @@ vi.mock("../src/agent-runner.js", () => ({
   resumeAgent: vi.fn(),
 }));
 
-vi.mock("../src/worktree.js", () => ({
-  createWorktree: vi.fn(),
-  cleanupWorktree: vi.fn(async () => ({ hasChanges: false })),
-  pruneWorktrees: vi.fn(async () => {}),
-  isWorktreeIsolationEnabled: vi.fn(() => false),
+vi.mock("../src/workspace.js", () => ({
+  createWorkspace: vi.fn(),
+  cleanupWorkspace: vi.fn(async () => ({ hasChanges: false })),
+  pruneWorkspaces: vi.fn(async () => {}),
+  isWorkspaceIsolationEnabled: vi.fn(() => false),
 }));
 
 import { AgentManager } from "../src/agent-manager.js";

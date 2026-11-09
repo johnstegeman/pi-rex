@@ -164,6 +164,15 @@ describe("rendering", () => {
     expect(description).toContain("{{typeList}}");
   });
 
+  it("names a jj workspace, with no worktree left in the prose", () => {
+    // The retired word is the drift that matters here: a model that reads
+    // "worktree" reaches for a command the runtime does not have, while a jj
+    // workspace is what it actually creates. Both halves are asserted so a
+    // rewrite has to keep the jj half and cannot quietly reintroduce the other.
+    expect(description).toContain("fresh jj workspace");
+    expect(description).not.toContain("worktree");
+  });
+
   it("leaves no unescaped template interpolation from the source literal", () => {
     // A bare `${...}` in the .ts literal would interpolate at module load and
     // reach the model as a value (or throw), not as the example text.

@@ -511,14 +511,14 @@ export interface RunOptions {
    * "this is how you return your answer" instructions is worse than one.
    */
   workflow?: boolean;
-  /** Override working directory (e.g. for worktree isolation). */
+  /** Override working directory (e.g. for workspace isolation). */
   cwd?: string;
   /**
-   * Directory the worktree copy was created from. Set only when `cwd` points
-   * into a worktree — the prompt then tells the agent to stay in the copy
+   * Directory the workspace copy was created from. Set only when `cwd` points
+   * into a workspace — the prompt then tells the agent to stay in the copy
    * instead of following the inherited parent prompt back to the main tree.
    */
-  worktreeBase?: string;
+  workspaceBase?: string;
   /**
    * Where .pi config is discovered (project extensions, skills, pi settings,
    * agent memory). Default: same as the working directory. The manager sets
@@ -529,7 +529,7 @@ export interface RunOptions {
    * WARNING for future callers: if you pass `cwd` pointing at a directory the
    * user didn't open, you almost certainly must pass `configCwd` too —
    * omitting it makes the target's `.pi` extensions execute in this process.
-   * (Worktree isolation is the one intentional exception: its copy IS the
+   * (Workspace isolation is the one intentional exception: its copy IS the
    * parent's repo, so config resolving inside it is correct.)
    */
   configCwd?: string;
@@ -601,7 +601,7 @@ export interface RunResult {
    * asked for a schema and the child produced one.
    *
    * Deliberately not folded into {@link responseText}: `record.result` picks up
-   * a worktree branch note on the way out, which would leave the caller with
+   * a workspace bookmark note on the way out, which would leave the caller with
    * unparseable JSON, and merging the two would make "produced structured
    * output" indistinguishable from "happened to answer in JSON".
    */
@@ -703,7 +703,7 @@ export async function runAgent(
   const config = getConfig(type);
   const agentConfig = getAgentConfig(type);
 
-  // Resolve working directory: worktree override > parent cwd
+  // Resolve working directory: workspace override > parent cwd
   const effectiveCwd = options.cwd ?? ctx.cwd;
   // Filesystem work happens in effectiveCwd; config discovery in configCwd.
   // They differ only for SpawnOptions.cwd spawns (config stays with the parent).
@@ -716,7 +716,7 @@ export async function runAgent(
 
   // Build prompt extras (memory, skill preloading)
   const extras: PromptExtras = {};
-  if (options.worktreeBase) extras.worktreeBase = options.worktreeBase;
+  if (options.workspaceBase) extras.workspaceBase = options.workspaceBase;
   if (options.workflow && !options.structuredOutput) extras.workflowChild = true;
 
   // Resolve extensions/skills: isolated overrides to false

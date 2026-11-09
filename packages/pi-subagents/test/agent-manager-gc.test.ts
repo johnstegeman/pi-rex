@@ -16,10 +16,10 @@ vi.mock("../src/agent-runner.js", () => ({
   resumeAgent: vi.fn(),
 }));
 
-vi.mock("../src/worktree.js", () => ({
-  createWorktree: vi.fn(),
-  cleanupWorktree: vi.fn(() => ({ hasChanges: false })),
-  pruneWorktrees: vi.fn(),
+vi.mock("../src/workspace.js", () => ({
+  createWorkspace: vi.fn(),
+  cleanupWorkspace: vi.fn(() => ({ hasChanges: false })),
+  pruneWorkspaces: vi.fn(),
 }));
 
 import { runAgent } from "../src/agent-runner.js";

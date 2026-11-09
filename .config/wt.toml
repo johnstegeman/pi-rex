@@ -1,4 +1,2 @@
-[post-start]
-copy = "wt step copy-ignored --require-include"
-[post-remove]
-jj = "jj workspace forget {{ branch }} 2>/dev/null || true"
+[hooks.post-start]
+copy = "djo copy-ignored --from main"

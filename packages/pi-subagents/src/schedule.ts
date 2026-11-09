@@ -295,7 +295,7 @@ export class SubagentScheduler {
     // AgentManager's promise resolves either way (its .catch returns ""), so we
     // can't infer success/failure from the promise — read record.status instead.
     // Terminal states: completed/steered = success; error/aborted/stopped = error.
-    // awaitStartup first: with isolation: "worktree" the run promise only exists
+    // awaitStartup first: with isolation: "workspace" the run promise only exists
     // once the repo copy is made, and a failed copy rejects here.
     manager.awaitStartup(agentId)
       .then(() => manager.getRecord(agentId)?.promise)

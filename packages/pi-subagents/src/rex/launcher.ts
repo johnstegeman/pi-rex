@@ -349,7 +349,7 @@ export function childSpecFromSpawn(input: {
   pane: { sessionId: string; windowId: string };
 }): ChildSpec {
   // The result file lives beside the agent's other scratch files, in the
-  // *parent's* task directory: a worktree spawn changes the child's cwd, but the
+  // *parent's* task directory: a workspace spawn changes the child's cwd, but the
   // parent that reads the result back still lives where the config was found.
   const taskDir = sessionTaskDir(input.configCwd ?? input.cwd, input.rootSessionId);
   const config = input.agentConfig;
@@ -394,7 +394,7 @@ export function childSpecFromSpawn(input: {
  * rather than stopping to ask in a pane nobody is reading.
  *
  * `-a` is only ever passed for a child whose working directory is the parent's
- * own project (or the parent's own worktree copy of it) — see
+ * own project (or the parent's own workspace copy of it) — see
  * `childMayTrustProject()`. A spawn pointed at another repo gets `-na`, which is
  * what a human would have answered after seeing the trust prompt rather than a
  * free pass for files this session was never trusted with.
@@ -407,8 +407,8 @@ const NO_TRUST_FLAG = "-na";
  *
  * `-a`/`-na` is a statement about the project-local `.pi` files of the
  * directory the child starts in. The parent was asked about *its* project, so
- * that answer covers a child working there — and a worktree spawn, which is the
- * parent's own copy of it (`options.worktreeBase` names what it was copied
+ * that answer covers a child working there — and a workspace spawn, which is the
+ * parent's own copy of it (`options.workspaceBase` names what it was copied
  * from). Anywhere else is a different project with its own `.pi` files, and
  * vouching for them would grant a child what pi would have asked a human about.
  *
@@ -422,7 +422,7 @@ export function childMayTrustProject(input: {
   projectRoot: string;
   /** The directory the child starts in. */
   childCwd: string;
-  /** True when the child's `cwd` is a worktree copy of `projectRoot`. */
+  /** True when the child's `cwd` is a workspace copy of `projectRoot`. */
   projectCopy: boolean;
 }): boolean {
   if (!input.parentTrusted) return false;

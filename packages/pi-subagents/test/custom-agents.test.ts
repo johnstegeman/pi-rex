@@ -814,7 +814,10 @@ Bad memory.`);
     expect(result.get("bad-mem")!.memory).toBeUndefined();
   });
 
-  it("parses isolation: worktree", () => {
+  // `worktree` is the pre-0.5 spelling of the value now called `workspace`:
+  // it parsed to `undefined` once the rename landed, which silently ran the
+  // agent unisolated — the opposite of what the file asked for.
+  it("parses isolation: worktree as workspace", () => {
     writeAgent("isolated-wt", `---
 description: Worktree agent
 isolation: worktree
@@ -823,7 +826,7 @@ isolation: worktree
 Isolated.`);
 
     const result = loadCustomAgents(tmpDir);
-    expect(result.get("isolated-wt")!.isolation).toBe("worktree");
+    expect(result.get("isolated-wt")!.isolation).toBe("workspace");
   });
 
   it("isolation defaults to undefined when omitted", () => {
@@ -1100,7 +1103,7 @@ Good body.`);
         outputTranscript: false,
         isolated: true,
         memory: "project",
-        isolation: "worktree",
+        isolation: "workspace",
       });
       expect(loaded.displayName).toBe("RT");
       expect(loaded.model).toBe("anthropic/claude-haiku-4-5");
@@ -1114,7 +1117,7 @@ Good body.`);
       expect(loaded.outputTranscript).toBe(false);
       expect(loaded.isolated).toBe(true);
       expect(loaded.memory).toBe("project");
-      expect(loaded.isolation).toBe("worktree");
+      expect(loaded.isolation).toBe("workspace");
     });
 
     // The writer used to emit `run_in_background` only when truthy, so an

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveAgentInvocationConfig, resolveJoinMode } from "../src/invocation-config.js";
+import { isolationParam, resolveAgentInvocationConfig, resolveJoinMode } from "../src/invocation-config.js";
 import type { AgentConfig } from "../src/types.js";
 
 function makeConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
@@ -28,7 +28,7 @@ describe("resolveAgentInvocationConfig", () => {
         inheritContext: false,
         runInBackground: false,
         isolated: false,
-        isolation: "worktree",
+        isolation: "workspace",
       }),
       {
         model: "provider/param-model",
@@ -37,7 +37,7 @@ describe("resolveAgentInvocationConfig", () => {
         inherit_context: true,
         run_in_background: true,
         isolated: true,
-        isolation: "worktree",
+        isolation: "workspace",
       },
     );
 
@@ -48,7 +48,7 @@ describe("resolveAgentInvocationConfig", () => {
     expect(resolved.inheritContext).toBe(false);
     expect(resolved.runInBackground).toBe(false);
     expect(resolved.isolated).toBe(false);
-    expect(resolved.isolation).toBe("worktree");
+    expect(resolved.isolation).toBe("workspace");
   });
 
   it("uses tool-call params when no agent config is available", () => {
@@ -59,7 +59,7 @@ describe("resolveAgentInvocationConfig", () => {
       inherit_context: true,
       run_in_background: true,
       isolated: true,
-      isolation: "worktree",
+      isolation: "workspace",
     });
 
     expect(resolved.modelInput).toBe("provider/param-model");
@@ -69,7 +69,7 @@ describe("resolveAgentInvocationConfig", () => {
     expect(resolved.inheritContext).toBe(true);
     expect(resolved.runInBackground).toBe(true);
     expect(resolved.isolated).toBe(true);
-    expect(resolved.isolation).toBe("worktree");
+    expect(resolved.isolation).toBe("workspace");
   });
 
   it("lets parent fill in booleans when config leaves them undefined", () => {
@@ -121,19 +121,39 @@ describe("resolveAgentInvocationConfig", () => {
     expect(resolved.isolation).toBeUndefined();
   });
 
-  it('still honours a param "worktree" when the config leaves isolation unset', () => {
+  // `worktree` is the pre-0.5 spelling of "workspace". It is accepted at every
+  // boundary and normalised on the way in, so nothing downstream sees it.
+  it('still honours a param "worktree", as "workspace", when the config leaves isolation unset', () => {
     const resolved = resolveAgentInvocationConfig(makeConfig({ isolation: undefined }), { isolation: "worktree" });
-    expect(resolved.isolation).toBe("worktree");
+    expect(resolved.isolation).toBe("workspace");
   });
 
-  it("drops worktree isolation when the project disallows it", () => {
-    const resolved = resolveAgentInvocationConfig(makeConfig({ isolation: "worktree" }), { isolation: "worktree" }, { worktreeAllowed: false });
+  it("drops workspace isolation when the project disallows it", () => {
+    const resolved = resolveAgentInvocationConfig(makeConfig({ isolation: "workspace" }), { isolation: "workspace" }, { workspaceAllowed: false });
     expect(resolved.isolation).toBeUndefined();
   });
 
-  it("keeps worktree isolation when the project allows it", () => {
-    const resolved = resolveAgentInvocationConfig(makeConfig({ isolation: "worktree" }), {}, { worktreeAllowed: true });
-    expect(resolved.isolation).toBe("worktree");
+  it("keeps workspace isolation when the project allows it", () => {
+    const resolved = resolveAgentInvocationConfig(makeConfig({ isolation: "workspace" }), {}, { workspaceAllowed: true });
+    expect(resolved.isolation).toBe("workspace");
+  });
+});
+
+/**
+ * The schema is what the orchestrator model reads, and it is the only place the
+ * two spellings can differ: the union must keep accepting what pre-0.5 callers
+ * still send, while the description documents the value current callers should
+ * pass. `worktree` is accepted silently — it is not advertised.
+ */
+describe("isolationParam schema", () => {
+  it("accepts both spellings while documenting workspace", () => {
+    const built = isolationParam(true).isolation as
+      | { anyOf?: { const?: string }[]; description?: string }
+      | undefined;
+    const values = built?.anyOf?.map((v) => v.const);
+    expect(values).toEqual(expect.arrayContaining(["off", "workspace", "worktree"]));
+    expect(built?.description).toContain('"workspace"');
+    expect(built?.description).not.toContain("worktree");
   });
 });
 

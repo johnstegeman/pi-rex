@@ -29,7 +29,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **The package speaks jj, not git.** pi-rex runs on jj — a wrapper directory holding a bare git
   store, with one colocated jj workspace per checkout — so every workflow instruction now names
-  jj: `jj workspace add --colocate` and `jj workspace root` for `git worktree add` and `git
+  jj: `jj workspace add` and `jj workspace root` for `git worktree add` and `git
   rev-parse --show-toplevel`, `jj commit -m` for `git add -A && git commit`, `jj bookmark set` plus
   `jj git push -b` for the branch-and-push pair, `jj git fetch` + `jj rebase -b @ -o main@origin`
   for `git pull`. The isolation skill is renamed `using-git-worktrees` →
@@ -39,12 +39,24 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `fix-loop` and `sdd-workspace` shell out to `jj` and **record change ids, never commit shas**: an
   amend rewrites a commit id, so a sha-based BASE would not survive the fix round it was recorded
   for, while a change id does. The two extensions that discover a root (`beads-molecule-widget`,
-  `formula-seed`) probe `jj workspace root` and `.jj/repo` and stay advisory on failure. git
-  survives in two human-only places, both documented in `using-jj-workspaces`: `wt step
-  copy-ignored --require-include` for the ignored-file gap a fresh workspace has, and the
-  `git checkout <name>` re-attach line that gives `wt` back its branch view. A new
-  `test/no-git.test.mjs` fails on any git invocation reintroduced into the skills, the agent
-  templates, the extensions or the SDD scripts, allowlisting those two lines by exact text.
+  `formula-seed`) probe `jj workspace root` and `.jj/repo` and stay advisory on failure. The
+  ignored-file gap a fresh workspace has is documented in `using-jj-workspaces` rather than left to
+  a git command, and a new `scripts/ci/no-git.test.mjs` fails on any git invocation reintroduced
+  into the skills, the agent templates, the extensions or the SDD scripts.
+
+- **Worktrunk is retired; `djo` replaces it, and the no-git guard now covers the whole repo.** The two
+  human-only git lines the entry above kept are gone: `.config/wt.toml` keeps its filename (dojjo reads
+  it) and now carries `[hooks.post-start] copy = "djo copy-ignored --from main"` with no `[post-remove]`,
+  because dojjo forgets the workspace itself. The workspace skills name `djo switch`, `djo remove` and
+  `djo copy-ignored --from main` where they used to name `wt`, `.worktreeinclude` is named as the file
+  that decides what a copy brings in, and `jws` is described as the human's shim — not something an
+  agent runs. `scripts/ci/no-git.test.mjs` scans every package's `src`, `test`, `extensions`, `pane`,
+  `skills`, `agent-templates` and `scripts`, plus the root `package.json`, `mise.toml`, `.gitignore`,
+  `.worktreeinclude` and `.config`, for a `git` or `wt` invocation; nothing is allowlisted by file. The
+  occurrences that still name a real `git` binary are allowlisted one by one, each with the reason: a
+  fixture that needs git's object plumbing to manufacture a divergent state, and three `git` shims whose
+  whole point is to prove nothing shells out. Docs, READMEs and changelogs stay out of the scan, each
+  with its reason recorded — they describe the past rather than instruct an agent.
 
 - **Review prompts bound how much diff they read at once.** The prompts said "read the diff file
   once … the full diff with surrounding context", and reads of `.superpowers/sdd/**` reached

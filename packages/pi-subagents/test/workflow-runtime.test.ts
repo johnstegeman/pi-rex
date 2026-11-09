@@ -995,6 +995,31 @@ describe("Claude Code option compatibility", () => {
     expect(stub.calls[0]).toMatchObject({ label: "L", agentType: "general-purpose", effort: "high" });
   });
 
+  it("accepts the documented isolation value and the pre-0.5 spelling alike", async () => {
+    // The tool description teaches `isolation: 'workspace'`, so a workflow
+    // script that follows it must isolate. `'worktree'` is still honoured, because
+    // scripts written before the rename carry it.
+    const documented = stubHost();
+    const current = await run(
+      "return await agent('go', { isolation: 'workspace' });",
+      { host: documented.host },
+    );
+    expect(current.status).toBe("completed");
+    expect(documented.calls[0]).toMatchObject({ isolation: "workspace" });
+
+    const legacy = stubHost();
+    const old = await run("return await agent('go', { isolation: 'worktree' });", { host: legacy.host });
+    expect(old.status).toBe("completed");
+    expect(legacy.calls[0]).toMatchObject({ isolation: "workspace" });
+  });
+
+  it("names the isolation values when a script asks for an unknown one", async () => {
+    const result = await run("return await agent('go', { isolation: 'sandbox' });", { host: stubHost().host });
+
+    expect(result.status).toBe("failed");
+    expect(result.error).toContain('agent() opts.isolation must be "workspace"');
+  });
+
   it("passes each pipeline stage (previous, item, index), as Claude Code does", async () => {
     const result = await run(
       "return JSON.stringify(await pipeline(['a','b'], (p, item, i) => item + i, (p, item, i) => p + '/' + item + i));",
@@ -1674,7 +1699,7 @@ describe("stall watchdog", () => {
 
   it("warns when a child ignores its abort and is force-completed", async () => {
     // Force-completion is the one path that can leak: the child never stopped,
-    // so it may still hold a process or a worktree. A leak nobody can name is a
+    // so it may still hold a process or a workspace. A leak nobody can name is a
     // leak nobody can clean up, so the watchdog names the child (design §2).
     const stub = stubHost(() => new Promise<WorkflowSpawnResult>(() => {}));
     const result = await run('const a = await agent("hang"); return { got: a };', {

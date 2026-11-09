@@ -4,7 +4,9 @@
 
 import type { ThinkingLevel } from "@earendil-works/pi-ai";
 import type { AgentSession, AgentSessionEvent, ExtensionRunner } from "@earendil-works/pi-coding-agent";
+import type { IsolationMode } from "./isolation.js";
 import type { LifetimeUsage, SessionStatsLike } from "./usage.js";
+import type { WorkspaceCleanupResult, WorkspaceInfo } from "./workspace.js";
 
 export type { ThinkingLevel };
 
@@ -18,17 +20,18 @@ export const DEFAULT_AGENT_NAMES = ["general-purpose", "Explore", "Plan"] as con
 export type MemoryScope = "user" | "project" | "local";
 
 /**
- * Isolation mode for agent execution.
+ * Isolation mode for agent execution, re-exported from isolation.ts so every
+ * `import type { IsolationMode } from "./types.js"` keeps compiling.
  *
  * `"off"` exists for the caller's benefit, not the runtime's: models that fill
  * every optional parameter had no legal way to decline a single-value
- * `isolation` field and kept spawning worktrees they had just reasoned their
- * way out of (#231, #184). It is an input spelling only —
+ * `isolation` field and kept isolating when they had just reasoned their way
+ * out of it (#231, #184). It is an input spelling only —
  * `resolveAgentInvocationConfig` collapses it to `undefined`, so nothing
- * downstream sees a value other than `"worktree"`. In an agent file it is a
+ * downstream sees a value other than `"workspace"`. In an agent file it is a
  * genuine veto, since agent config outranks tool-call params.
  */
-export type IsolationMode = "worktree" | "off";
+export type { IsolationMode };
 
 /** Unified agent configuration — used for both default and user-defined agents. */
 export interface AgentConfig {
@@ -76,7 +79,7 @@ export interface AgentConfig {
   /** Persistent memory scope — agents with memory get a persistent directory and MEMORY.md */
   memory?: MemoryScope;
   /**
-   * Isolation mode — "worktree" runs the agent in a temporary git worktree,
+   * Isolation mode — "workspace" runs the agent in a temporary jj workspace,
    * "off" refuses one even when the caller asks (frontmatter outranks params).
    */
   isolation?: IsolationMode;
@@ -219,10 +222,15 @@ export interface AgentRecord {
   resultConsumed?: boolean;
   /** Steering messages queued before the session was ready. */
   pendingSteers?: string[];
-  /** Worktree info if the agent is running in an isolated worktree. */
-  worktree?: { path: string; branch: string; baseSha: string; workPath: string };
-  /** Worktree cleanup result after agent completion. */
-  worktreeResult?: { hasChanges: boolean; branch?: string };
+  /** The jj workspace this agent is running in, when it is isolated. */
+  workspace?: WorkspaceInfo;
+  /**
+   * What teardown made of that workspace.
+   *
+   * A bookmark-less `hasChanges: true` is a "go look" signal, not an empty one:
+   * the workspace was kept because the work could not be collected.
+   */
+  workspaceResult?: Omit<WorkspaceCleanupResult, "path">;
   /** The tool_use_id from the original Agent tool call. */
   toolCallId?: string;
   /** Path to the streaming output transcript file. */
@@ -262,10 +270,9 @@ export interface AgentRecord {
   /**
    * The validated `StructuredOutput` payload, as canonical JSON.
    *
-   * Set only when the spawn asked for a schema. Separate from `result` because
    * `result` is prose for a reader — previewed in the widget, written to the
-   * transcript, and appended to with the worktree branch note — and JSON that
-   * has been appended to no longer parses.
+   * transcript, and appended to with the workspace bookmark note — and JSON
+   * that has been appended to no longer parses.
    */
   structuredJson?: string;
   /** Whether the child needed the extra structured-output prompt. */
@@ -410,8 +417,12 @@ export interface NotificationDetails {
 }
 
 export interface EnvInfo {
-  isGitRepo: boolean;
-  branch: string;
+  /** Whether `cwd` sits inside a jj workspace. */
+  isJjWorkspace: boolean;
+  /** Change id at `@`, short form. Empty when there is no workspace. */
+  changeId: string;
+  /** Bookmarks on `@`, space-separated. Empty when none (or no workspace). */
+  bookmarks: string;
   platform: string;
 }
 
