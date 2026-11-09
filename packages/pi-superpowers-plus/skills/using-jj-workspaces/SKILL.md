@@ -99,7 +99,7 @@ A fresh workspace materialises **tracked files only** — no `node_modules`, no 
 djo copy-ignored --from main
 ```
 
-**What arrives is `.worktreeinclude`'s to say.** The file is a list of **literal paths, one per line, with no glob expansion**, and `djo copy-ignored --from main` copies exactly the entries it names — nothing else. pi-rex's own file is a single line, `.env*`, which matches no path literally, so the copy brings nothing across — no `.env`, no `node_modules`. List what you need by name (`node_modules`, `.env`), and `djo copy-ignored --from main --dry-run` shows what would come before you copy. With no `.worktreeinclude` at all, every ignored entry comes.
+**What arrives is `.worktreeinclude`'s to say.** The file is a list of **literal paths, one per line, with no glob expansion**, and `djo copy-ignored --from main` copies exactly the entries it names — nothing else. pi-rex's own file lists `.env` and `.env.integration` literally, so those come across — and `node_modules` does not: it is nested under `packages/*/node_modules`, and `copy-ignored` only ever takes top-level entries. List what you need by name (`node_modules`, `.env`), and `djo copy-ignored --from main --dry-run` shows what would come before you copy. With no `.worktreeinclude` at all, every ignored entry comes.
 
 Otherwise auto-detect and run the project's own setup:
 

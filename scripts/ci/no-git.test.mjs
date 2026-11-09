@@ -14,7 +14,7 @@
 //   - the paths in EXCLUSIONS, each asserted below: docs, changelogs, readmes, the
 //     systematic-debugging stories that quote `git init`, dependencies, and this file itself.
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -33,7 +33,10 @@ const SURFACES = [
   { name: "packages/*/AGENTS.md", dir: "packages", fileNames: ["AGENTS.md"] },
   { name: "scripts", dir: "scripts" },
   {
-    name: "package.json, mise.toml, .gitignore, .worktreeinclude",
+    // `.worktreeinclude` is optional: `djo copy-ignored` reads it as a list of literal paths and
+    // copies every ignored entry when it is absent, so a checkout without it is legitimate and
+    // the surface skips it (see `surfaceFiles`). Every other file listed here must exist.
+    name: "package.json, mise.toml, .gitignore, .worktreeinclude (when present)",
     dir: ".",
     files: ["package.json", "mise.toml", ".gitignore", ".worktreeinclude"],
   },
@@ -256,7 +259,14 @@ function isDirectory(rel) {
 }
 
 function surfaceFiles(surface) {
-  if (surface.files) return surface.files.filter((rel) => !excluded(rel));
+  if (surface.files) {
+    // A named file that is not in this checkout is not a surface. `.worktreeinclude` is the one
+    // optional member: `djo copy-ignored` reads it as a list of literal paths and copies every
+    // ignored entry when it is absent, so a workspace without it is a legitimate state — and
+    // reading it would be an ENOENT rather than a finding. Existence is decided here, on a file
+    // that is meant to exist, instead of being swallowed by a try/catch around the read.
+    return surface.files.filter((rel) => existsSync(join(root, rel)) && !excluded(rel));
+  }
   if (surface.fileNames) {
     // One file per package directory, when that package has it: the set is
     // optional by nature (no package has to ship an AGENTS.md), so this adds no
@@ -297,6 +307,25 @@ function scannedSurfaces() {
 /** The files to read. Surfaces may overlap once a package grows a nested directory, so read each once. */
 function scannedFiles(surfaces) {
   return [...new Set(surfaces.flatMap((surface) => surface.files))];
+}
+
+// The characters `djo copy-ignored` would have to expand, and does not: a line carrying one matches
+// no path literally, so it copies nothing — silently.
+const INCLUDE_GLOB_CHARS = /[*?[\]]/;
+
+/**
+ * Why `line` of `.worktreeinclude` is not a literal path `djo copy-ignored` can match, or null
+ * when it is one (a blank line included). `djo copy-ignored` expands no globs, ignores a
+ * non-matching entry silently, and the format has no comments — every line is a path — so a glob
+ * or a `#` line copies nothing while looking like it worked.
+ */
+function includeLineProblem(line) {
+  const text = line.trim();
+  if (text === "") return null;
+  if (text.startsWith("#")) return "a '#' line is a path to djo copy-ignored, not a comment, so it matches nothing";
+  const glob = text.match(INCLUDE_GLOB_CHARS);
+  if (glob) return `'${glob[0]}' makes it a glob, and djo copy-ignored expands no globs`;
+  return null;
 }
 
 /** git/wt findings in one file's text, as `{ file, line, match, source }`. */
@@ -507,7 +536,7 @@ test("the scan covers every surface and every exclusion", () => {
       "packages/*/{src,test,extensions,pane,skills,agent-templates,scripts}",
       "packages/*/AGENTS.md",
       "scripts",
-      "package.json, mise.toml, .gitignore, .worktreeinclude",
+      "package.json, mise.toml, .gitignore, .worktreeinclude (when present)",
       ".config",
     ],
   );
@@ -528,6 +557,9 @@ test("the scan covers every surface and every exclusion", () => {
     );
   }
 
+  // `.worktreeinclude` is the one optional member of this list: `djo copy-ignored` copies every
+  // ignored entry when the file is absent, so it is required here only when it is in the checkout —
+  // and then it must be covered like any other surface. Every other name has to exist.
   for (const file of [
     "packages/pi-beads/src/index.ts",
     "packages/pi-beads/test/pi-beads.test.mjs",
@@ -546,10 +578,12 @@ test("the scan covers every surface and every exclusion", () => {
     "package.json",
     "mise.toml",
     ".gitignore",
-    ".worktreeinclude",
     ".config/wt.toml",
   ]) {
     assert.ok(all.includes(file), `${file} is inside a scanned surface`);
+  }
+  if (existsSync(join(root, ".worktreeinclude"))) {
+    assert.ok(all.includes(".worktreeinclude"), ".worktreeinclude is inside a scanned surface when present");
   }
 
   // Every exclusion, by path, with the reason recorded — not by luck, and not by the walk
@@ -591,12 +625,24 @@ test("the scan covers every surface and every exclusion", () => {
     "the subagents README names no git invocation",
   );
 
-  // `.config/wt.toml` keeps its filename but not its worktrunk commands (§6), and
-  // `.worktreeinclude` is what `djo copy-ignored` reads: both are scanned, and both are clean — the
-  // filename is not an invocation, and neither file may carry one.
-  for (const file of [".config/wt.toml", ".worktreeinclude"]) {
-    assert.ok(all.includes(file), `${file} is scanned`);
-    assert.deepEqual(scanText(file, readFileSync(join(root, file), "utf8")), [], `${file} names no git or wt invocation`);
+  // `.config/wt.toml` keeps its filename but not its worktrunk commands (§6): it has to exist, and it
+  // is scanned and clean — the filename is not an invocation, and the file may not carry one.
+  assert.ok(all.includes(".config/wt.toml"), ".config/wt.toml is scanned");
+  assert.deepEqual(
+    scanText(".config/wt.toml", readFileSync(join(root, ".config/wt.toml"), "utf8")),
+    [],
+    ".config/wt.toml names no git or wt invocation"
+  );
+  // `.worktreeinclude` is what `djo copy-ignored` reads. It is scanned and clean when present; when
+  // it is absent there is nothing to scan and the copy hook is simply off, which is a pass — the
+  // same rule the surface itself follows, so a checkout without it is not an ENOENT.
+  if (existsSync(join(root, ".worktreeinclude"))) {
+    assert.ok(all.includes(".worktreeinclude"), ".worktreeinclude is scanned when present");
+    assert.deepEqual(
+      scanText(".worktreeinclude", readFileSync(join(root, ".worktreeinclude"), "utf8")),
+      [],
+      ".worktreeinclude names no git or wt invocation"
+    );
   }
 });
 
@@ -618,3 +664,38 @@ test("the guard excludes itself by path", () => {
   const packagePackage = JSON.parse(readFileSync(join(root, "packages/pi-superpowers-plus/package.json"), "utf8"));
   assert.ok(!packagePackage.scripts.test.includes("no-git.test.mjs"), "the package no longer runs its own copy of the guard");
 });
+
+test("every line of .worktreeinclude is a literal path djo copy-ignored can match", (t) => {
+  const rel = ".worktreeinclude";
+  // The conversion runbook may also delete the file, and `djo copy-ignored` copies every ignored
+  // entry when it is absent: there is nothing to check, which is a pass rather than a skip of the
+  // predicate below (that is asserted on its own data either way).
+  if (!existsSync(join(root, rel))) {
+    t.diagnostic(`${rel} is absent: nothing to check — without it, djo copy-ignored copies every ignored entry`);
+    return;
+  }
+
+  const bad = readFileSync(join(root, rel), "utf8")
+    .split("\n")
+    .map((line, index) => ({ number: index + 1, text: line.trim(), problem: includeLineProblem(line) }))
+    .filter((entry) => entry.problem !== null);
+  assert.deepEqual(
+    bad.map(
+      (entry) =>
+        `${rel}:${entry.number} — "${entry.text}": ${entry.problem}.\n` +
+        "    djo copy-ignored expands no globs and ignores a non-matching entry silently, so this line copies nothing and looks like it worked.",
+    ),
+    [],
+    `${rel} must list literal paths, one per line, and nothing else`
+  );
+
+  // The predicate is what bites, so it is asserted on its own data: the file's current content
+  // passing must not be the only thing between a `*.env` line and a silent no-op copy.
+  for (const line of [".env*", "*.env", "env[0-9]", "# comment", ".env?", "a]b", "  .env*  "]) {
+    assert.ok(includeLineProblem(line), `the literal-path rule must reject ${JSON.stringify(line)}`);
+  }
+  for (const line of [".env", ".env.integration", "packages/pi-beads/node_modules", "", "   "]) {
+    assert.equal(includeLineProblem(line), null, `the literal-path rule must accept ${JSON.stringify(line)}`);
+  }
+});
+
