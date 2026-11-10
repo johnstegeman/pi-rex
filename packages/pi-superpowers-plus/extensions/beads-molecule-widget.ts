@@ -5,7 +5,7 @@
 //
 //   `rex whoami --json` -> the tab this process is in      (the widget's dedupe key: one per tab)
 //   `jj workspace root` -> the workspace the molecule lives in (unchanged; the molecule's scope)
-//   the pane bridge     -> assert, publish, close, calibrate
+//   the pane bridge     -> assert, publish, retire, close, calibrate
 //   the controller      -> the bd queries, the coalescer, the per-turn backstop
 //
 // Several pi processes share a Rex window - the root session, extra splits, and every subagent
@@ -48,22 +48,33 @@ const OWNER_GRACE_MS = 250;
 // hold up: two seconds is far longer than a healthy whoami and short enough to be a hiccup.
 const WHOAMI_TIMEOUT_MS = 2000;
 
+// How long a widget with nothing to show keeps its pane before giving it up. Back-to-back pours are
+// the case this grace exists for: a workflow that finishes and is re-poured is a second or two, not
+// ten, and a `bd update` can briefly empty the query. Four seconds covers both and is still short
+// enough that a finished workflow's pane is gone before the human looks twice.
+const IDLE_GRACE_MS = 4000;
+
 type WidgetTheme = { fg?: (color: string, text: string) => string };
 type SessionContext = { ui?: { theme?: WidgetTheme }; cwd?: string };
 /** What `rex whoami --json` names: the tab (window) this process is in, and its session. */
 type WindowIdentity = { sessionId: string; windowId: string };
 /** An ownership answer: `owner` (with the pane's ids) or `silent`. */
 type Ownership = { role: string; blockId?: string; layerId?: string };
-/** What the controller draws into: the pane, measured and written. */
+/** What the controller draws into: the pane, measured, written, and given up when it is empty. */
 type Surface = {
   width(): number | null;
-  publish(lines: string[]): void;
-  clear(): void;
+  publish(lines: string[], title: string | null): void;
+  /** Nothing left to show: retire the pane after the grace, unless a frame arrives first. */
+  idle(): void;
 };
-/** The pane bridge: the surface, plus the ownership, calibration and teardown facts around it. */
-type PaneBridge = Surface & {
+/** The pane bridge: the pane itself, plus the ownership, calibration and teardown around it. */
+type PaneBridge = {
   /** The per-pid directory this owner's frames live in. */
   readonly dir: string;
+  width(): number | null;
+  publish(lines: string[], title: string | null): void;
+  /** Say goodbye and take the pane down, leaving the bridge able to make the next one. */
+  retire(): Promise<void>;
   assert(): Promise<Ownership>;
   mayOwn(): Promise<boolean>;
   calibrate(): Promise<number | null>;
@@ -106,7 +117,10 @@ function rowsOf(geometry: unknown): number | null {
   return Number.isInteger(n) && n > 0 ? n : null;
 }
 
-export default function (pi: ExtensionAPI) {
+export default function (pi: ExtensionAPI, options: { idleGraceMs?: number } = {}) {
+  // pi calls this with one argument; the clock is a seam for tests, which cannot wait out four
+  // seconds of grace to watch a pane retire.
+  const idleGraceMs = options?.idleGraceMs ?? IDLE_GRACE_MS;
   let cachedKey: string | null = null;
   let cachedKeyCwd: string | null = null;
 
@@ -130,6 +144,8 @@ export default function (pi: ExtensionAPI) {
   let calibrating = false;
   /** The surface's one in-flight chain: every frame waits for the one before it (see createTaskChain). */
   const queue = createTaskChain();
+  /** The armed grace: a widget with nothing to show leaves after it, unless a frame arrives first. */
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
 
   // The widget is event-driven: it queries `bd` only when superpowers or beads actually does
   // something, never on pi startup. `superpowers:phase` fires from set_phase when a superpowers
@@ -221,7 +237,7 @@ export default function (pi: ExtensionAPI) {
    */
   async function reassert({ fresh = false }: { fresh?: boolean } = {}): Promise<boolean> {
     // No null check, because there is no null case to handle: every caller has just checked the
-    // pane (`publish` and `clear` capture it before queueing, the turn boundary gates on
+    // pane (`publish` and `idle` capture it before queueing, the turn boundary gates on
     // `ownsPane`), and the only place it becomes null is `session_shutdown`, which drains this
     // queue first. The assertion below is what keeps a dead branch out of the function.
     const tab = pane as PaneBridge;
@@ -239,20 +255,35 @@ export default function (pi: ExtensionAPI) {
     return ownsPane;
   }
 
+  /** Disarm a pending retirement: a frame is on its way, or the session is over. */
+  function cancelIdle() {
+    if (idleTimer === null) return;
+    clearTimeout(idleTimer);
+    idleTimer = null;
+  }
+
   /**
    * What the controller draws into: the pane, behind the ownership check.
    *
    * `width()` is the pane's own reported width, or the width the renderer falls back to before it
    * has one - a frame has to be rendered at SOME width, and the pane clamps whatever it is given
    * to its own columns, so a fresh pane's first frame is never wider than the pane itself.
+   *
+   * `publish` names the pane as well as painting it: the title goes to the bridge with the frame,
+   * so the pane created by this frame is born with it and a live one is renamed when the topic
+   * changes. `idle` is the other half of the same rule - a body with no rows means there is
+   * nothing left to show, and a widget with nothing to show leaves.
    */
   const surface: Surface = {
     width: () => pane?.width() ?? PANE_FALLBACK_COLS,
-    publish(lines) {
+    publish(lines, title) {
+      // A frame is the one thing that says "still here": whatever the last render asked for, this
+      // answers it, so the grace is disarmed before the frame queues rather than after it lands.
+      cancelIdle();
       void queue.enqueue(async () => {
         const tab = pane;
         if (tab === null || !(await reassert())) return; // another process owns this tab: draw nothing
-        tab.publish(lines);
+        tab.publish(lines, title);
         // The height is solved from the geometry on disk, not only from the report event: the
         // pane's first report can land while the create is still being verified - before this
         // process knows the layer is its own - and a re-created pane's byte-identical first report
@@ -260,14 +291,32 @@ export default function (pi: ExtensionAPI) {
         if (ownedLayer !== calibratedLayer) calibratePane(rowsOf(readGeometry(tab.dir)));
       });
     },
-    clear() {
-      // A blank widget is no reason to make a pane: a process that owns none has nothing to
-      // blank, and the tab stays free for whoever draws in it next.
+    idle() {
+      // A widget with nothing to show is no reason to make a pane: a process that owns none has
+      // nothing to retire, and the tab stays free for whoever draws in it next.
       if (!ownsPane) return;
-      void queue.enqueue(async () => {
-        if (!(await reassert())) return;
-        pane?.clear();
-      });
+      // One grace at a time: an empty render re-arming it replaces the timer rather than stacking
+      // a second one behind it.
+      cancelIdle();
+      idleTimer = setTimeout(() => {
+        idleTimer = null;
+        void queue.enqueue(async () => {
+          const tab = pane;
+          if (tab === null) return;
+          // Ownership first, and freshly: the pane may have changed hands during the grace, and a
+          // pane that is somebody else's must never be retired from under its new owner. `fresh`
+          // because this is a decision, not a repaint - the verdict cache is not evidence.
+          if (!(await reassert({ fresh: true }))) return;
+          await tab.retire();
+          // The next frame re-claims from scratch: `assert` performs a real check (only an `owner`
+          // verdict is ever reused), and the layer it creates is a new one to calibrate.
+          ownsPane = false;
+          ownedLayer = null;
+          calibratedLayer = null;
+        });
+      }, idleGraceMs);
+      // A status surface must not be the reason a pi process stays alive a grace longer.
+      idleTimer.unref?.();
     },
   };
 
@@ -434,6 +483,9 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("session_shutdown", async () => {
+    // A grace still ticking is disarmed here rather than left to race the close: the pane below is
+    // being closed anyway, and a timer that outlived the session would fire into the next one.
+    cancelIdle();
     // Drain whatever frame is in flight first: a publish that landed after the goodbye would
     // repaint a pane that is already on its way out.
     await queue.idle;

@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
-import { displayWidth, moleculeWidgetLines, parseMoleculeCurrent } from "../extensions/beads-molecule-widget.mjs";
+import {
+  displayWidth,
+  moleculeWidgetLines,
+  moleculeWidgetTitle,
+  parseMoleculeCurrent,
+} from "../extensions/beads-molecule-widget.mjs";
 import { createMoleculeWidgetController, resolveBdTimeout } from "../extensions/beads-molecule-widget-controller.mjs";
 import { PANE_ROWS } from "../pane/pane-layout.mjs";
 
@@ -80,20 +85,24 @@ const RAW_IDLE = (id) =>
 
 // The surface is the widget's only output: the pane bridge implements it, and its
 // width() is null until the pane reports the geometry it actually got. The event log
-// keeps order, so a case can prove both what the widget would have shown and that a
-// clear (not a stale frame) came last.
+// keeps order, so a case can prove both what the widget would have shown and that an
+// idle (not a stale frame) came last.
 function makeSurface({ width = 200 } = {}) {
   const events = [];
   const surface = {
     cols: width,
     width: () => surface.cols,
-    publish: (lines) => events.push({ kind: "publish", lines }),
-    clear: () => events.push({ kind: "clear" }),
+    publish: (lines, title = null) => events.push({ kind: "publish", lines, title }),
+    idle: () => events.push({ kind: "idle" }),
     get published() {
       return events.filter((e) => e.kind === "publish").map((e) => e.lines);
     },
-    get cleared() {
-      return events.filter((e) => e.kind === "clear").length;
+    /** The title each published frame carried, in order. */
+    get titles() {
+      return events.filter((e) => e.kind === "publish").map((e) => e.title);
+    },
+    get idled() {
+      return events.filter((e) => e.kind === "idle").length;
     },
     lastLines() {
       const last = events.at(-1);
@@ -210,11 +219,11 @@ function makeClock(start = 1_000_000) {
   resolvers[0].resolve({ code: 0, stdout: RAW_A, stderr: "" }); // stale resolve after teardown
   await tick();
   assert.equal(surface.published.length, 0, "the stale in-flight frame is never published after unbind");
-  assert.equal(surface.cleared, 1, "the discarded refresh's render clears rather than painting");
+  assert.equal(surface.idled, 1, "the discarded refresh's render asks for idle rather than painting");
 
   controller.bindSession({ cwd: "/repo" }); // refresh #3 stays pending
   controller.render();
-  assert.equal(surface.cleared, 2, "a post-unbind render clears rather than painting");
+  assert.equal(surface.idled, 2, "a post-unbind render asks for idle rather than painting");
   assert.equal(surface.lastLines(), null, "stale in-flight frame is discarded after unbind");
 }
 
@@ -566,7 +575,7 @@ const roots = (entries) => JSON.stringify(entries.map((e) => ({ issue_type: "mol
   assert.equal(surface.lastLines(), null, "an idle worktree never adopts another worktree's molecule");
 }
 
-// ---------- workspace: transient per-root error keeps the prior frame and warns ----------
+// ---------- workspace: transient per-root error warns and invents no frame ----------
 {
   const warns = [];
   const surface = makeSurface();
@@ -592,16 +601,16 @@ const roots = (entries) => JSON.stringify(entries.map((e) => ({ issue_type: "mol
   });
   controller.bindSession({ cwd: "/repo", workspaceKey: "k1" });
   await tick();
-  assert.ok(
-    surface.lastLines()?.some((l) => l.includes("finished")),
-    `finished frame seeded (lock released): ${surface.lastLines()}`,
-  );
+  // A finished molecule renders no rows, so it is the surface's idle case rather than a frame:
+  // the lock is released either way, which is what lets the next refresh reach the roots again.
+  assert.equal(surface.published.length, 0, "a finished molecule draws no frame");
+  assert.equal(surface.idled, 1, "a finished molecule asks for idle instead (lock released)");
   await controller.refresh(); // every per-root query now fails transiently
   controller.render();
-  assert.ok(
-    surface.lastLines()?.some((l) => l.includes("finished")),
-    "transient per-root error keeps the prior frame",
-  );
+  // "Kept" and "cleared" both arrive at idle() while the body is empty, so what this case pins
+  // is the path the failure took: one more idle, no invented frame, and the one warning below.
+  assert.equal(surface.idled, 2, "the failed refresh's render idles rather than publishing");
+  assert.equal(surface.published.length, 0, "no frame is invented for the failure");
   assert.ok(
     warns.some((a) => String(a[0]).includes("root query error")),
     "transient per-root error warns instead of silently swallowing",
@@ -695,7 +704,7 @@ const roots = (entries) => JSON.stringify(entries.map((e) => ({ issue_type: "mol
   );
 }
 
-// ---------- workspace: transient list error retains the finished frame ----------
+// ---------- workspace: transient list error starts no frame ----------
 {
   const warns = [];
   const surface = makeSurface();
@@ -716,16 +725,14 @@ const roots = (entries) => JSON.stringify(entries.map((e) => ({ issue_type: "mol
   });
   controller.bindSession({ cwd: "/repo", workspaceKey: "k1" });
   await tick();
-  assert.ok(
-    surface.lastLines()?.some((l) => l.includes("finished")),
-    "finished frame seeded",
-  );
+  assert.equal(surface.idled, 1, "the finished molecule asks for idle, not a frame");
+  assert.equal(surface.published.length, 0, "a finished molecule draws no frame");
   await controller.refresh(); // lock was dropped by the finished frame -> list runs
   controller.render();
-  assert.ok(
-    surface.lastLines()?.some((l) => l.includes("finished")),
-    "transient list error keeps the prior frame",
-  );
+  // Nothing was on screen to keep, and a finished molecule asks for idle either way: the
+  // failure's own signature is the single warning below.
+  assert.equal(surface.idled, 2, "the failed list's render idles rather than publishing");
+  assert.equal(surface.published.length, 0, "the failed list invents no frame");
   assert.equal(warns.length, 1, "transient list error warns once");
 }
 
@@ -774,10 +781,8 @@ const roots = (entries) => JSON.stringify(entries.map((e) => ({ issue_type: "mol
   });
   controller.bindSession({ cwd: "/repo", workspaceKey: "k1" });
   await tick();
-  assert.ok(
-    surface.lastLines()?.some((l) => l.includes("finished")),
-    `frame seeded: ${surface.lastLines()}`,
-  );
+  assert.equal(surface.idled, 1, "the finished molecule asks for idle, not a frame");
+  assert.equal(surface.published.length, 0, "a finished molecule draws no frame");
 
   phase = "zero-probe-fails";
   calls.length = 0;
@@ -787,10 +792,10 @@ const roots = (entries) => JSON.stringify(entries.map((e) => ({ issue_type: "mol
     !calls.some((c) => c[0] === "bd" && c[1] === "mol" && c[2] === "current" && c[3] === "--json"),
     `probe failure must not fall through to the unscoped global query; got ${JSON.stringify(calls)}`,
   );
-  assert.ok(
-    surface.lastLines()?.some((l) => l.includes("finished")),
-    `probe failure keeps the prior frame: ${surface.lastLines()}`,
-  );
+  // The guard held: no unscoped global query ran, and no frame was invented for the failure.
+  // Retention is not separately observable here - a finished molecule idles either way.
+  assert.equal(surface.idled, 2, "the failed probe's render idles rather than publishing");
+  assert.equal(surface.published.length, 0, "the failed probe invents no frame");
 }
 
 // ---------- workspace: all-clean-not-found roots clear the frame ----------
@@ -819,15 +824,15 @@ const roots = (entries) => JSON.stringify(entries.map((e) => ({ issue_type: "mol
   });
   controller.bindSession({ cwd: "/repo", workspaceKey: "k1" });
   await tick();
-  assert.ok(
-    surface.lastLines()?.some((l) => l.includes("finished")),
-    `frame seeded: ${surface.lastLines()}`,
-  );
+  assert.equal(surface.idled, 1, "the finished molecule asks for idle, not a frame");
+  assert.equal(surface.published.length, 0, "a finished molecule draws no frame");
 
   phase = "notfound";
   await controller.refresh();
   controller.render();
-  assert.equal(surface.lastLines(), null, "all-clean-not-found roots must clear, not retain a stale frame");
+  assert.equal(surface.idled, 2, "the clean not-found's render idles again");
+  assert.equal(surface.lastLines(), null, "all-clean-not-found roots leave no frame on screen");
+  assert.equal(surface.published.length, 0, "and publish nothing at all");
 }
 
 // ---------- dolt lock: transient lock is retried silently, frame applied ----------
@@ -1260,10 +1265,8 @@ const immediateTimers = {
   });
   controller.bindSession({ cwd: "/repo", workspaceKey: "k1" });
   await tick();
-  assert.ok(
-    surface.lastLines()?.some((l) => l.includes("finished")),
-    `finished frame seeded (lock released): ${surface.lastLines()}`,
-  );
+  assert.equal(surface.idled, 1, "the finished molecule asks for idle, not a frame (lock released)");
+  assert.equal(surface.published.length, 0, "a finished molecule draws no frame");
 
   phase = "cooldown";
   await controller.refresh(); // 2 attempts -> contended -> 2500ms cooldown
@@ -1280,11 +1283,10 @@ const immediateTimers = {
     `one forced list probe + root 1's one-retry path, root 2 suppressed: ${JSON.stringify(calls)}`,
   );
   assert.equal(warns.length, 0, "the forced-probe refresh stays silent");
-  controller.render();
-  assert.ok(
-    surface.lastLines()?.some((l) => l.includes("finished")),
-    `prior frame kept through the forced-probe refresh: ${surface.lastLines()}`,
-  );
+  // The forced probe drew nothing and invented nothing: the contention episode stays silent.
+  // (setCwd renders on its own, so this idle is that refresh's render, not a second one.)
+  assert.equal(surface.idled, 2, "the forced-probe refresh's render idles rather than publishing");
+  assert.equal(surface.published.length, 0, "and no frame is invented through the cooldown");
 }
 
 // ---------- locked idle molecule: re-scores into an active workspace candidate ----------
@@ -1495,10 +1497,11 @@ async function boundSurface({ width = 60, theme = null, stdout = RAW_A } = {}) {
 
 // ---------- surface: the pane's geometry, not the TUI's, sets the render width ----------
 {
-  // A long topic so the header itself overflows either candidate width: truncated to `width`
-  // it measures exactly that many columns. Without an overflowing row this case cannot tell
-  // `width` from `width - 1` (RAW_A's widest line is 55, so 59 and 60 columns render the same).
-  const wideA = RAW_A.replace("superpowers-workflow", "superpowers-workflow-with-a-deliberately-long-molecule-name");
+  // A step title longer than either candidate width, so the truncation is measurable: with the
+  // header gone no other line can overflow, and a 37-column frame cannot tell 59 from 60. The
+  // labels are untouched, so the row still resolves to its phase view.
+  const LONG = "Play back understanding of a step title far longer than the pane is wide";
+  const wideA = RAW_A.replaceAll("Play back understanding", LONG);
   const atSixty = moleculeWidgetLines(parseMoleculeCurrent(wideA), 60, null, { maxLines: PANE_ROWS });
   assert.equal(Math.max(...atSixty.map(displayWidth)), 60, "the fixture really overflows 59 columns");
 
@@ -1519,8 +1522,7 @@ async function boundSurface({ width = 60, theme = null, stdout = RAW_A } = {}) {
 {
   const { surface, controller } = await boundSurface({ width: null });
   controller.render();
-  assert.equal(surface.published.length, 0, "a refresh before the pane reports geometry publishes nothing");
-  assert.equal(surface.cleared, 0, "a found molecule is not cleared either");
+  assert.equal(surface.idled, 0, "a found molecule is not idled either");
 
   surface.cols = 80; // geometry.json lands and the bridge calls render() again
   controller.render();
@@ -1530,11 +1532,27 @@ async function boundSurface({ width = 60, theme = null, stdout = RAW_A } = {}) {
   );
 }
 
-// ---------- surface: no molecule clears instead of publishing ----------
+// ---------- surface: an empty body asks for idle, never a publish ----------
+for (const [caseName, stdout] of [
+  ["no molecule at all", "[]"],
+  ["a molecule with every step done", rawFinished("bd-mol-A")],
+]) {
+  const { surface } = await boundSurface({ stdout });
+  assert.equal(surface.published.length, 0, `${caseName}: nothing is published`);
+  assert.equal(surface.idled, 1, `${caseName}: the surface is asked to go idle exactly once`);
+  assert.equal(surface.lastLines(), null, `${caseName}: no frame is left behind`);
+}
+
+// ---------- surface: a frame carries the pane's title ----------
 {
-  const { surface } = await boundSurface({ stdout: "[]" });
-  assert.equal(surface.published.length, 0, "nothing is published without a molecule");
-  assert.equal(surface.cleared, 1, "an empty widget clears the surface exactly once");
+  const { surface } = await boundSurface({ stdout: RAW_A });
+  assert.deepEqual(
+    surface.titles,
+    [moleculeWidgetTitle(parseMoleculeCurrent(RAW_A))],
+    "every frame is titled by the molecule it draws",
+  );
+  assert.equal(surface.titles.at(-1), "Superpowers: superpowers-workflow", "the title is the derived topic");
+  assert.equal(surface.idled, 0, "a frame with rows never asks for idle");
 }
 
 // ---------- surface: the injected theme paints the published lines ----------
@@ -1583,9 +1601,10 @@ async function boundSurface({ width = 60, theme = null, stdout = RAW_A } = {}) {
   ]);
   const { surface } = await boundSurface({ stdout: overflowing });
   const lines = surface.lastLines();
-  // 21 steps render as 15 lines by default: the pane's height, not the renderer's default, decides.
+  // 21 steps do not fit ten rows: the pane's height, not the renderer's default, decides - nine
+  // rows of steps and the tail that counts the twelve it hid.
   assert.equal(lines.length, PANE_ROWS, `the pane's height caps the frame: ${lines.length}`);
-  assert.match(lines.at(-1), /\+13 more/, `the tail counts what the cap hid: ${lines.at(-1)}`);
+  assert.match(lines.at(-1), /\+12 more/, `the tail counts what the cap hid: ${lines.at(-1)}`);
   assert.ok(
     lines.some((l) => l.includes("Implement the thing")),
     "the current step survives the cap",

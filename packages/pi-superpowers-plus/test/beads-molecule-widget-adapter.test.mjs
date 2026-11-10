@@ -119,7 +119,7 @@ function makeHarness({ window, whoami, jjRoot = "/repo", foreignWidget = false, 
   function blocks() {
     const found = [{ block_id: "block:shell", label: "shell" }];
     if (state.foreignWidget) found.push({ block_id: "block:foreign", label: LABEL });
-    else if (state.created) found.push({ block_id: state.created.blockId, label: LABEL });
+    else if (state.created) found.push({ block_id: state.created.blockId, label: state.created.label });
     return found;
   }
 
@@ -158,10 +158,20 @@ function makeHarness({ window, whoami, jjRoot = "/repo", foreignWidget = false, 
           return ok({ revision: 1, session_id: "session:s", windows: [{ window_id: window, layers }] });
         }
         if (method === "session.new_layer") {
-          // Every pane is a fresh layer with fresh ids, as a re-created one really is.
+          // Every pane is a fresh layer with fresh ids, as a re-created one really is. It is born
+          // wearing the bare registry prefix: no frame has carried a title when the create runs.
           state.creates += 1;
-          state.created = { layerId: `layer:mine-${state.creates}`, blockId: `block:mine-${state.creates}` };
+          state.created = {
+            layerId: `layer:mine-${state.creates}`,
+            blockId: `block:mine-${state.creates}`,
+            label: WIDGET_LABEL_PREFIX,
+          };
           return ok({ layer_id: state.created.layerId, block_ids: [state.created.blockId], revision: 2 });
+        }
+        if (method === "session.set_block_label") {
+          // The pane's title IS its block label, so a relabel is what the tab paints next.
+          if (state.created) state.created.label = body.label;
+          return ok({ revision: 5 });
         }
         if (method === "session.close_layer") {
           state.created = null;
@@ -650,6 +660,149 @@ for (const [caseName, whoami] of [
 
   assert.equal(h.methods("session.new_layer").length, 0, "no molecule, no pane");
   assert.equal(h.frame(), null, "and no frame");
+  assert.deepEqual(h.warnings, []);
+  await h.shutdown();
+  h.cleanup();
+}
+
+// ---------- nothing to show: the pane retires after the grace, and the next frame brings it back ----------
+// The widget's promise is "shows only while a superpowers workflow is active", and the pane is the
+// widget: a workflow that finishes or is closed leaves the pane holding its last frame for the
+// grace, then the pane goes - and the next pour's first frame makes a new one, without a restart.
+{
+  const h = makeHarness({
+    window: "window:adapter-retire",
+    whoami: { session_id: "session:s", window_id: "window:adapter-retire" },
+  });
+  warnSink = h.warnings;
+  widget(h.pi, { idleGraceMs: 20 });
+  await h.start({ cwd: "/repo", ui: h.ui() });
+  h.subs["beads:changed"][0]();
+  await waitFor(() => h.methods("session.new_layer").length === 1, "the first pane");
+  await waitFor(() => (h.frame()?.lines?.length ?? 0) > 0, "the first frame");
+
+  // The molecule is closed: the next refresh finds nothing, so the controller asks for idle.
+  h.state.molecules = "[]";
+  await h.agentStart({ cwd: "/repo", ui: h.ui() });
+  await tick();
+  assert.equal(h.methods("session.close_layer").length, 0, "the pane keeps its last state during the grace");
+  assert.ok((h.frame()?.lines?.length ?? 0) > 0, "and its last frame is still painted");
+
+  // The grace runs out: the pane says goodbye, closes its layer, and leaves no stale frame behind
+  // for the renderer of the next one to read.
+  await waitFor(() => h.methods("session.close_layer").length === 1, "the idle pane to be retired");
+  assert.equal(h.methods("session.new_layer").length, 1, "retiring makes no second pane");
+  assert.equal(h.frame(), null, "the retired pane's frame is deleted");
+
+  // A pour right after: the owner is stood down, so the frame's own re-assert claims afresh.
+  h.state.molecules = RAW;
+  await h.agentStart({ cwd: "/repo", ui: h.ui() });
+  await waitFor(() => h.methods("session.new_layer").length === 2, "the comeback pane");
+  await waitFor(() => (h.frame()?.lines?.length ?? 0) > 0, "the comeback frame");
+  assert.equal(h.calls("rex").filter((call) => call.includes("whoami")).length, 1, "no restart: same session");
+  assert.deepEqual(h.warnings, []);
+  await h.shutdown();
+  assert.equal(h.methods("session.close_layer").length, 2, "the comeback pane is closed on shutdown");
+  h.cleanup();
+}
+
+// ---------- a frame names the pane: the title the controller derived reaches the block's label ----------
+// The label IS the registry key and the pane's title, so this is the whole of "the window is called
+// Superpowers: <topic>": the wiring hands the controller's title to the bridge with the frame, and
+// the bridge renames the block. (RAW carries no conversation step, so the topic falls back to the
+// formula's own name.)
+{
+  const h = makeHarness({
+    window: "window:adapter-title",
+    whoami: { session_id: "session:s", window_id: "window:adapter-title" },
+  });
+  warnSink = h.warnings;
+  widget(h.pi);
+  await h.start({ cwd: "/repo", ui: h.ui() });
+  h.subs["beads:changed"][0]();
+  await waitFor(() => h.methods("session.set_block_label").length === 1, "the pane to be titled");
+  const titled = JSON.parse(h.methods("session.set_block_label")[0].at(-1));
+  assert.equal(titled.block_id, h.state.created.blockId, "the title goes to our own live pane");
+  assert.equal(titled.label, "Superpowers: superpowers-workflow", "and it is the topic the frame was drawn for");
+  assert.equal(h.state.created.label, titled.label, "the tab paints the new title");
+  assert.deepEqual(h.warnings, []);
+  await h.shutdown();
+  h.cleanup();
+}
+
+// ---------- a frame inside the grace cancels the retirement ----------
+// A re-pour a second after the last one is the case the grace exists for: the widget must simply
+// keep drawing, with no goodbye, no close and no second pane.
+{
+  const h = makeHarness({
+    window: "window:adapter-idle-cancel",
+    whoami: { session_id: "session:s", window_id: "window:adapter-idle-cancel" },
+  });
+  warnSink = h.warnings;
+  // A grace long enough that the idle frame and the repaint answering it both land well inside it.
+  widget(h.pi, { idleGraceMs: 150 });
+  await h.start({ cwd: "/repo", ui: h.ui() });
+  h.subs["beads:changed"][0]();
+  await waitFor(() => h.methods("session.new_layer").length === 1, "the first pane");
+  await waitFor(() => (h.frame()?.lines?.length ?? 0) > 0, "the first frame");
+
+  h.state.molecules = "[]";
+  await h.agentStart({ cwd: "/repo", ui: h.ui() });
+  await tick(); // the empty render has run and armed the grace
+  const quiet = h.frame().seq;
+
+  // The workflow is there again before the grace expires: the frame is what cancels it.
+  h.state.molecules = RAW;
+  await h.agentStart({ cwd: "/repo", ui: h.ui() });
+  await waitFor(() => h.frame()?.seq > quiet, "the frame that answers the idle");
+
+  // Waiting out the grace proves the timer really was cancelled rather than merely harmless.
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(h.methods("session.close_layer").length, 0, "a frame inside the grace cancels the retirement");
+  assert.equal(h.methods("session.new_layer").length, 1, "and the pane that was there is the one kept");
+  assert.ok((h.frame()?.lines?.length ?? 0) > 0, "the widget is still drawn");
+  assert.deepEqual(h.warnings, []);
+  await h.shutdown();
+  h.cleanup();
+
+  // The cancel was a cancel, not a retire followed by a re-create: the pane still has its first
+  // layer, and shutdown is the only close.
+  assert.equal(h.methods("session.close_layer").length, 1, "shutdown closes the surviving pane once");
+}
+
+// ---------- shutdown during an armed grace: one close, and no timer left running ----------
+// `session_shutdown` closes whatever pane this process owns; a grace still ticking must be
+// cancelled rather than racing that close - and it must not fire into the NEXT session in the same
+// process, where it would retire a pane it knows nothing about.
+{
+  const h = makeHarness({
+    window: "window:adapter-idle-shutdown",
+    whoami: { session_id: "session:s", window_id: "window:adapter-idle-shutdown" },
+  });
+  warnSink = h.warnings;
+  widget(h.pi, { idleGraceMs: 200 });
+  await h.start({ cwd: "/repo", ui: h.ui() });
+  h.subs["beads:changed"][0]();
+  await waitFor(() => h.methods("session.new_layer").length === 1, "the first pane");
+  await waitFor(() => (h.frame()?.lines?.length ?? 0) > 0, "the first frame");
+
+  h.state.molecules = "[]";
+  await h.agentStart({ cwd: "/repo", ui: h.ui() });
+  await tick(); // the grace is armed
+  assert.equal(h.methods("session.close_layer").length, 0, "the pane is still there when the grace starts");
+
+  await h.shutdown();
+  assert.equal(h.methods("session.close_layer").length, 1, "shutdown closes the pane once");
+
+  // A new session in the same process draws its own pane; a grace left ticking would retire it.
+  await h.start({ cwd: "/repo", ui: h.ui() });
+  h.state.molecules = RAW;
+  await h.agentStart({ cwd: "/repo", ui: h.ui() });
+  await waitFor(() => h.methods("session.new_layer").length === 2, "the new session's pane");
+  await waitFor(() => (h.frame()?.lines?.length ?? 0) > 0, "the new session's frame");
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.equal(h.methods("session.close_layer").length, 1, "no grace from the last session closed the new pane");
+  assert.ok((h.frame()?.lines?.length ?? 0) > 0, "and it is still painted");
   assert.deepEqual(h.warnings, []);
   await h.shutdown();
   h.cleanup();

@@ -7,6 +7,7 @@ import {
   isCleanNotFound,
   moleculeScore,
   moleculeWidgetLines,
+  moleculeWidgetTitle,
   nextRefreshArgs,
   parseMoleculeCurrent,
   parseMoleculeCurrents,
@@ -57,11 +58,12 @@ function sanitizeLogText(value) {
  * Knows nothing about pi: every external effect is injected.
  *
  * The widget's only output is the injected `surface` (the Rex pane bridge):
- * `width()` is null until the pane has reported its geometry, `publish(lines)`
- * replaces what the pane shows, and `clear()` leaves it empty. Rows are rendered
- * with the caller's `theme` into `width - 1` columns - the pane keeps the last
- * column free so a wide glyph never wraps - and capped at PANE_ROWS lines, the
- * whole pane including its header.
+ * `width()` is null until the pane has reported its geometry, `publish(lines, title)`
+ * replaces what the pane shows and names it, and `idle()` asks for a pane with nothing
+ * left to show. Rows are rendered with the caller's `theme` into `width - 1` columns - the
+ * pane keeps the last column free so a wide glyph never wraps - and capped at PANE_ROWS
+ * lines, the whole pane. A body with no rows is never a frame: it is the idle case, which
+ * is one condition rather than three (no molecule, a clean not-found, an all-done molecule).
  */
 export function createMoleculeWidgetController({
   exec,
@@ -86,8 +88,10 @@ export function createMoleculeWidgetController({
   function render() {
     try {
       if (!surface) return;
+      // No molecule is the same answer as a molecule with nothing left to show: a pane with
+      // nothing to draw asks to go, and `idle()` decides whether it has one to retire.
       if (!activeMolecule) {
-        surface.clear();
+        surface.idle();
         return;
       }
       const width = surface.width();
@@ -96,7 +100,15 @@ export function createMoleculeWidgetController({
       // callers that can answer a non-positive width (a TUI surface that has no columns yet): never
       // publish a zero-width frame, and let their next render catch up.
       if (!(width > 0)) return;
-      surface.publish(moleculeWidgetLines(activeMolecule, width - 1, theme, { maxLines: PANE_ROWS }));
+      const lines = moleculeWidgetLines(activeMolecule, width - 1, theme, { maxLines: PANE_ROWS });
+      // Every empty body - the clean not-found, an all-done molecule, a state that resolves to no
+      // view row - leaves no rows behind, and a frame with no rows is not a frame. There is
+      // deliberately no fallback row here: the pane's whole purpose is to show what is left to do.
+      if (lines.length === 0) {
+        surface.idle();
+        return;
+      }
+      surface.publish(lines, moleculeWidgetTitle(activeMolecule));
     } catch (err) {
       warn("[pi-superpowers-plus] molecule widget render failed:", sanitizeLogText(err?.message ?? err));
     }
