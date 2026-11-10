@@ -52,8 +52,18 @@
 // silence, because a status surface must never cost the workflow it reports on. A pane's height
 // is solved rather than scaled - fractional bounds do not map to rows proportionally - and a
 // resize that never reports is a failed calibration, never an endless wait.
-import { mkdirSync, watch } from "node:fs";
+//
+// A pane lives only while there is something to show. `retire()` says goodbye, closes the layer
+// and deletes its frame, so a widget with nothing to report leaves the tab instead of sitting
+// there blank; the next frame with a row claims a fresh pane, which is the ordinary create. Two
+// things have to be handed back for that comeback to work, and neither shows up until the pane
+// really is re-created: the geometry watch (`open()` starts it on its first call only, so a feed
+// left stopped would leave the new pane deaf) and the height calibration measures from
+// (`create()` puts every layer at `bounds`, so the dead pane's solved height is not where the new
+// one is).
+import { mkdirSync, unlinkSync, watch } from "node:fs";
 import { tmpdir as systemTempDir } from "node:os";
+import { join } from "node:path";
 import { MAX_HEIGHT, PANE_BOUNDS, PANE_ROWS, solveHeightFraction } from "./pane-layout.mjs";
 import { FRAME_VERSION, readGeometry, stateDir, writeFrame } from "./pane-protocol.mjs";
 
@@ -72,6 +82,14 @@ const SILENT = Object.freeze({ role: "silent" });
 
 /** Rex caps a block label at 128 characters, so a title is clamped to that before it is sent. */
 const LABEL_MAX = 128;
+
+/**
+ * The pane's frame, by the name the protocol writes it under.
+ *
+ * A retire deletes this file rather than overwriting it, so this half of the bridge has to know
+ * one filename the protocol otherwise keeps to itself.
+ */
+const FRAME_FILE = "frame.json";
 
 function isObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -362,6 +380,11 @@ export function createPaneBridge(settings = {}) {
 
   /** One `session.new_layer` request in the caller's own window, unfocused, with a real command. */
   async function create() {
+    // Every new layer is made at `bounds`, whatever height the pane before it was solved to.
+    // `calibrate()` measures from the height this bridge believes the pane is at, so a comeback
+    // that kept the retired pane's solved height would solve a line from a point the pane is not
+    // at - a realistic slope lands that on the minimum, a pane one or two rows tall.
+    height = Number(bounds[3]);
     const request = {
       session_id: sessionId,
       window_id: windowId,
@@ -588,6 +611,10 @@ export function createPaneBridge(settings = {}) {
       // Already gone: closing a watcher twice is not a failure worth a word.
     }
     watcher = null;
+    // The feed is unopened again, so a pane that comes back re-arms the watch: `open()` starts
+    // the watcher on its first call only, and a stopped watcher still marked as started would
+    // leave the next pane's reports unheard for the rest of the session.
+    watching = false;
     for (const waiter of [...waiters]) release(waiter, null);
   }
 
@@ -780,16 +807,48 @@ export function createPaneBridge(settings = {}) {
      * with it - but renaming a live pane is a `rex` call of its own: it can land after the paint,
      * and it can be refused, in which case the old name stays. A frame that carries no title keeps
      * that name too, so a render that forgot to pass a topic never leaves the pane nameless.
+     *
+     * An empty `lines` is not a publish at all. A pane is born on the first frame that has a row,
+     * so nothing is written, no state directory is made, and a title is not even looked at: a
+     * widget with nothing to show is what `retire()` is for.
      */
     publish(lines, title) {
+      if (!Array.isArray(lines) || lines.length === 0) return;
       const name = text(title);
       if (name !== undefined) setLabel(name);
-      publishFrame(Array.isArray(lines) ? lines : [], false);
+      publishFrame(lines, false);
     },
 
-    /** Blank the widget: an empty frame, so the pane stays and shows nothing. */
-    clear() {
-      publishFrame([], false);
+    /**
+     * Take the pane down because there is nothing to show, and leave the bridge able to make the
+     * next one.
+     *
+     * The order is the promise: the goodbye frame ends the pane on screen by itself even if the
+     * close below is lost on the way, and the layer is closed as well because a pane that leaves
+     * must not depend on the renderer being healthy. The feed then goes back to its unopened
+     * state, so the pane that comes back is watched and calibrated like the first one, and the
+     * frame is deleted - a fresh renderer reads `frame.json` as it starts, so a `close: true`
+     * frame left behind would end the new pane the instant it was born.
+     *
+     * Retiring is not abandoning: `own` is dropped and nothing is latched, so the next `assert()`
+     * finds no prefixed block in this window and claims the tab again. Never a throw, and no
+     * timer: how long a widget waits before retiring is the wiring's business.
+     */
+    async retire() {
+      // A pane this process never owned is not one to say goodbye to: the frame would land in a
+      // dead per-pid directory and make one on the way out.
+      if (own === null) return;
+      publishFrame([], true);
+      await closeOwn();
+      stopWatching();
+      dirState = "new";
+      try {
+        unlinkSync(join(statePath, FRAME_FILE));
+      } catch (error) {
+        if (error?.code !== "ENOENT") {
+          warnOnce(`the widget's goodbye frame could not be removed, so the next pane would die: ${messageOf(error)}`);
+        }
+      }
     },
 
     /**

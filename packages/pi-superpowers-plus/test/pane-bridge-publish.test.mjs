@@ -111,6 +111,23 @@ function paneReports(dir, rowsAt) {
   };
 }
 
+/**
+ * Write one geometry report, and write it again until the owner has seen it.
+ *
+ * A write that lands in the instant `fs.watch` is armed can be missed altogether - a watch does not
+ * replay what it did not see - and a case about the feed would then fail on the feed's own timing
+ * rather than on the behaviour it asserts. A real pane reports again on every SIGWINCH, so a
+ * report that was missed is simply sent again under a new seq. `seen` says the owner got there.
+ */
+async function reportUntil(dir, geometry, seen, label) {
+  const deadline = Date.now() + 4000;
+  for (let seq = geometry.seq; !seen(); seq += 1) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`);
+    writeGeometry(dir, { ...geometry, seq });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
 /** A bridge over the fake transport, with the warnings it produced collected. */
 function bridge(pid, overrides = {}, hooks = {}) {
   const fake = fakeRex(hooks);
@@ -181,17 +198,10 @@ try {
       close: false,
       lines: ["y"],
     });
-
-    // A blanked widget is an empty frame, not a closed one: the pane stays and shows nothing.
-    paneBridge.clear();
-    assert.deepEqual(readFrame(dir).lines, []);
-    assert.equal(readFrame(dir).close, false);
-    assert.equal(readFrame(dir).seq, 3, "a blank is still a repaint");
-
     await paneBridge.close();
     assert.equal(readFrame(dir).close, true);
     assert.deepEqual(readFrame(dir).lines, [], "the goodbye frame is a whole state, so lines stay a list");
-    assert.equal(readFrame(dir).seq, 4);
+    assert.equal(readFrame(dir).seq, 3, "the goodbye frame is a repaint too");
     assert.equal(fake.count("session.close_layer"), 1, "the layer is closed once");
     assert.deepEqual(fake.body("session.close_layer"), { session_id: SESSION, layer_id: LAYER });
 
@@ -377,11 +387,11 @@ try {
     // checked before the create, so the tab never gets a stack trace where a widget should be.
     assert.deepEqual(await paneBridge.claim(), { role: "silent" });
     assert.equal(fake.count("session.new_layer"), 0, "no pane is created over an unusable directory");
-    // Four writes, one line: a status surface must not narrate a render loop, and the later
+    // Three writes, one line: a status surface must not narrate a render loop, and the later
     // ones are silent no-ops rather than a retry per trigger.
     paneBridge.publish(["x"]);
     paneBridge.publish(["y"]);
-    paneBridge.clear();
+    paneBridge.publish(["z"]);
     await paneBridge.close();
 
     assert.equal(warnings.length, 1);
@@ -391,7 +401,7 @@ try {
     // Still one line after a later publish: the writes that follow the warning are silent
     // no-ops, not one warning per trigger.
     paneBridge.publish(["after the warning"]);
-    paneBridge.clear();
+    paneBridge.publish(["still after the warning"]);
     assert.equal(warnings.length, 1, "a later publish adds no second warning");
     assert.equal(fake.count("session.new_layer"), 0, "and never makes a pane over the bad directory");
   }
@@ -420,6 +430,140 @@ try {
     assert.deepEqual(warnings, []);
   }
 
+  // ---------- retire: a pane with nothing to show says goodbye and leaves the feed openable ----------
+  // The widget is a status surface, so a pane it cannot fill is a pane not worth keeping on the tab.
+  // Retiring is not abandoning: the process may claim again, and the next frame with a row makes a
+  // fresh pane.
+  {
+    const dir = stateDir(ROOT, WINDOW, 120);
+    // The goodbye frame is what ends the pane on screen, and it is deleted as soon as the close
+    // below is answered - so it is read from inside that request, where it is still on disk.
+    const framesAtClose = [];
+    const { paneBridge, fake, warnings } = bridge(120, {}, {
+      "session.close_layer": () => framesAtClose.push(readFrame(dir)),
+    });
+    await paneBridge.claim();
+    paneBridge.publish(["x"]);
+
+    await paneBridge.retire();
+
+    assert.equal(fake.count("session.close_layer"), 1, "the layer is closed once, through the owned-layer path");
+    assert.deepEqual(fake.body("session.close_layer"), { session_id: SESSION, layer_id: LAYER });
+    assert.equal(framesAtClose.length, 1);
+    assert.equal(framesAtClose[0].close, true, "the frame written before the close says goodbye");
+    assert.deepEqual(framesAtClose[0].lines, [], "a goodbye frame is a whole state, so lines stay a list");
+    assert.equal(
+      existsSync(join(dir, "frame.json")),
+      false,
+      "the stale goodbye frame is not left for the next pane to read and die on",
+    );
+    assert.deepEqual(warnings, []);
+  }
+
+  // ---------- retire with nothing owned: silence, and not even a directory ----------
+  // Every process that draws nothing still asks on every turn, and one that owns no pane has
+  // nothing to retire: a goodbye frame would make a dead per-pid directory on the way out.
+  {
+    const { paneBridge, fake, warnings } = bridge(121);
+
+    await paneBridge.retire();
+
+    assert.equal(fake.count("session.new_layer"), 0);
+    assert.equal(fake.count("session.close_layer"), 0, "there is no layer of ours to close");
+    assert.equal(fake.count("session.view"), 0, "and no view is read for it");
+    assert.equal(
+      existsSync(stateDir(ROOT, WINDOW, 121)),
+      false,
+      "no state directory is made for a pane that never existed",
+    );
+    assert.deepEqual(warnings, []);
+  }
+
+  // ---------- an empty publish is not a publish ----------
+  // A pane is born on the first frame that has a row, and an empty body draws nothing at all: no
+  // frame, no pane, and not even the directory the renderer is launched into.
+  {
+    const { paneBridge, fake, warnings } = bridge(122);
+
+    paneBridge.publish([]);
+
+    assert.equal(fake.count("session.new_layer"), 0, "an empty publish makes no pane");
+    assert.equal(existsSync(stateDir(ROOT, WINDOW, 122)), false, "and does not make the feed's directory");
+
+    // Not a frame either: a pane that is already up keeps the frame it has.
+    await paneBridge.claim();
+    paneBridge.publish(["x"]);
+    const shown = readFrame(paneBridge.dir);
+    paneBridge.publish([]);
+    assert.deepEqual(readFrame(paneBridge.dir), shown, "an empty publish repaints nothing");
+    assert.deepEqual(warnings, []);
+    await paneBridge.close();
+  }
+
+  // ---------- the comeback: a retired pane is re-created, and its feed is live again ----------
+  // `open()` starts the geometry watch on its first call only, so a retire that stopped watching
+  // without reopening the feed would leave the next pane permanently deaf: no report, no repaint,
+  // and every calibration waiting out its timeout.
+  {
+    const dir = stateDir(ROOT, WINDOW, 123);
+    const reports = [];
+    const { paneBridge, fake } = bridge(123, { onGeometry: (geometry) => reports.push(geometry) });
+    await paneBridge.claim();
+    await reportUntil(
+      dir,
+      { seq: 1, cols: 44, rows: PANE_ROWS },
+      () => reports.length === 1,
+      "the first pane's report",
+    );
+    assert.equal(reports[0].cols, 44, "the first pane's size reached the owner");
+
+    await paneBridge.retire();
+    assert.equal(fake.count("session.close_layer"), 1, "the pane this process retired is gone");
+
+    // The tab is free again, which is the ordinary claim: nothing was latched by the retire.
+    fake.answers("session.view", ok(oneWindow([])), ok(oneWindow([block(BLOCK)])));
+    assert.deepEqual(await paneBridge.claim(), { role: "owner", blockId: BLOCK, layerId: LAYER });
+    await reportUntil(
+      dir,
+      { seq: 1, cols: 60, rows: PANE_ROWS },
+      () => reports.length === 2,
+      "the comeback pane's size report",
+    );
+    assert.equal(reports[1].cols, 60, "the comeback pane's size reached the owner");
+    assert.equal(paneBridge.width(), 60);
+
+    await paneBridge.close();
+  }
+
+  // ---------- the comeback calibrates from the bounds it was really created at ----------
+  // `calibrate()` solves from the height this bridge believes the pane is at, and every new layer
+  // is made at the default `bounds`. A comeback that kept the retired pane's solved height would
+  // solve a line from a point the pane is not at, and a realistic slope lands it on the minimum.
+  {
+    const dir = stateDir(ROOT, WINDOW, 124);
+    const { paneBridge, fake } = bridge(124, {}, { "session.resize_layer": paneReports(dir, AFFINE) });
+    await paneBridge.claim();
+    // The first pane is solved to ten rows, which leaves the bridge believing it is 0.2 high.
+    writeGeometry(dir, { seq: 1, cols: 44, rows: AFFINE(PANE_BOUNDS[3]) });
+    assert.equal(await paneBridge.calibrate(), PANE_ROWS);
+    assert.equal(fake.body("session.resize_layer", 1).bounds[3], 0.2, "the first pane settled at the solved height");
+
+    await paneBridge.retire();
+    fake.answers("session.view", ok(oneWindow([])), ok(oneWindow([block(BLOCK)])));
+    assert.deepEqual(await paneBridge.claim(), { role: "owner", blockId: BLOCK, layerId: LAYER });
+
+    // The new layer is at the default bounds, so the pane reports those rows again.
+    writeGeometry(dir, { seq: 9, cols: 44, rows: AFFINE(PANE_BOUNDS[3]) });
+    assert.equal(await paneBridge.calibrate(), PANE_ROWS, "the comeback still lands on ten rows");
+    assert.equal(
+      fake.body("session.resize_layer", 2).bounds[3],
+      0.7,
+      "the comeback is probed from its own 0.35 (2 x 0.35), not from the retired pane's 0.2 (2 x 0.2 = 0.4)",
+    );
+
+    await paneBridge.close();
+  }
+
   // ---------- the pane reports a new size: the owner is told to re-render at that width ----------
   {
     const dir = stateDir(ROOT, WINDOW, 107);
@@ -429,8 +573,12 @@ try {
     // render does before the pane has reported anything.
     paneBridge.publish(["x"]);
 
-    writeGeometry(dir, { seq: 1, cols: 52, rows: PANE_ROWS });
-    await waitFor(() => reports.length > 0, "the owner to see the pane's geometry");
+    await reportUntil(
+      dir,
+      { seq: 1, cols: 52, rows: PANE_ROWS },
+      () => reports.length > 0,
+      "the owner to see the pane's geometry",
+    );
     assert.equal(reports[0].cols, 52, "the geometry that triggered the re-render");
     assert.equal(paneBridge.width(), 52);
 
@@ -451,11 +599,14 @@ try {
     const reports = [];
     const { paneBridge } = bridge(108, { onGeometry: (geometry) => reports.push(geometry) });
     paneBridge.publish(["x"]);
-    writeGeometry(dir, { seq: 7, cols: 44, rows: 30 });
-    await waitFor(() => reports.length === 1, "the first pane's report");
+    await reportUntil(dir, { seq: 7, cols: 44, rows: 30 }, () => reports.length === 1, "the first pane's report");
 
-    writeGeometry(dir, { seq: 1, cols: 52, rows: PANE_ROWS });
-    await waitFor(() => reports.length === 2, "the re-claimed pane's report");
+    await reportUntil(
+      dir,
+      { seq: 1, cols: 52, rows: PANE_ROWS },
+      () => reports.length === 2,
+      "the re-claimed pane's report",
+    );
     assert.equal(reports[1].cols, 52);
 
     await paneBridge.close();
