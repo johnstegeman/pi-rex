@@ -121,47 +121,74 @@ const DJO_COPY_TIMEOUT_MS = 15_000;
 let djoVersion: boolean | undefined;
 
 /**
- * The name of the jj workspace `cwd` belongs to, or `null` when jj marks none.
+ * The name of the jj workspace `cwd` belongs to, or `null` when it cannot be told.
  *
- * `jj workspace list` prints `<name>[ (current)]: <path> <change> <commit>
- * <description>`, so the caller's name is the text before the ` (current)`
- * marker — not the first field, and not the first line: the caller's workspace
- * is `default` only in a repo nobody has branched a workspace from.
+ * Asked so the answer does not depend on how this jj release prints a list. `jj
+ * workspace list` adorns the caller's own line with a ` (current)` marker — but
+ * only from 0.47 on: 0.46 prints none, and a marker-keyed reader answers `null`
+ * for every caller there, which skips the copy silently for every spawn. The
+ * template form is the version-stable one `pruneWorkspaces` already uses: it
+ * prints `<name>\t<root>` per line, markerless, and `jj workspace root` names the
+ * caller's root — so the caller is the line whose root is that root. Paths, not a
+ * marker, and never "the first line": the caller is `default` only in a repo
+ * nobody has branched a workspace from.
  *
- * Two details of that printing matter. The marker is matched with its colon
- * (` (current):`), because a workspace NAME may contain ` (current)` — a
- * sibling called `a (current) b` lists as `"a (current) b": …`, and matching
- * the marker alone would read that line as a current workspace named `"a` and
- * hand it to `djo copy-ignored`. And jj quotes a name that needs it
- * (`"my feature" (current): …`), so the name is unquoted before use: the
- * quoted form names no workspace, and every spawn in such a repo would warn
- * about a copy that could not run. An unquote that fails answers `null`, for
- * the same reason: the printed text names no workspace either.
+ * jj still prints a name that needs it as a quoted string (`"my feature"`), in
+ * this form too, so a quoted field is unquoted before use: the quoted spelling
+ * names no workspace, and every spawn in such a repo would warn about a copy that
+ * could not run. An unquote that fails answers `null`, for the same reason: the
+ * printed text names no workspace either.
  */
 async function currentWorkspaceName(pi: ExtensionAPI, cwd: string): Promise<string | null> {
   let listing: string;
+  let ownRoot: string;
   try {
-    listing = await jj(pi, cwd, ["workspace", "list"], 5000);
+    listing = await jj(pi, cwd, ["workspace", "list", "-T", 'name ++ "\\t" ++ root ++ "\\n"'], 5000);
+    ownRoot = await jj(pi, cwd, ["workspace", "root"], 5000);
   } catch {
     return null; // unreadable: the hook needs no source, so carry on without one
   }
+  const caller = resolvePath(ownRoot);
   for (const line of listing.split("\n")) {
-    const marker = line.indexOf(" (current):");
-    if (marker <= 0) continue;
-    const printed = line.slice(0, marker).trim();
-    if (!printed.startsWith('"')) return printed;
-    try {
-      // jj escapes quotes and backslashes the way JSON does.
-      return JSON.parse(printed) as string;
-    } catch {
-      // A quoting style this parse does not know. jj's printed text is not a
-      // workspace name: handed to `djo copy-ignored --from` it fails on every
-      // spawn in such a repo and warns about it. No name copies nothing and warns
-      // about nothing, while the hook — which needs no source — still runs.
-      return null;
-    }
+    const [printed, lineRoot] = line.split("\t");
+    // A quoted name keeps its tabs escaped, so a line splits on its separator
+    // alone; one with fewer than two fields names no workspace.
+    if (!printed || !lineRoot) continue;
+    if (resolvePath(lineRoot) !== caller) continue;
+    return unquoteName(printed);
   }
   return null;
+}
+
+/**
+ * A path as jj printed it, with symlinks resolved; the string itself when it
+ * cannot be resolved — a root whose directory is already gone still lists, and
+ * comparing it unresolved is what keeps that answer honest.
+ */
+function resolvePath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+}
+
+/**
+ * A workspace name as jj printed it, or `null` when it printed something else.
+ *
+ * A quoting style this parse does not know is not a name: handed to `djo
+ * copy-ignored --from` it fails on every spawn in such a repo and warns about
+ * it. No name copies nothing and warns about nothing, while the hook — which
+ * needs no source — still runs.
+ */
+function unquoteName(printed: string): string | null {
+  if (!printed.startsWith('"')) return printed;
+  try {
+    // jj escapes quotes and backslashes the way JSON does.
+    return JSON.parse(printed) as string;
+  } catch {
+    return null;
+  }
 }
 
 /**

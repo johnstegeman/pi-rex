@@ -604,7 +604,9 @@ esac
     installFakeDjo();
     // A sibling that sorts BEFORE `default` in `jj workspace list`, so the
     // caller's own line is not the first one: the name handed to djo has to come
-    // from the ` (current)` marker, not from "the first line".
+    // from matching the caller's root against the listing, not from "the first
+    // line". The premise holds on every jj: whatever marker a release prints,
+    // the caller's line still starts with its own name.
     const siblingRoot = mkdtempSync(join(tmpdir(), "pi-ws-sibling-"));
     created.push(siblingRoot);
     const sibling = join(siblingRoot, "sibling");
@@ -612,8 +614,8 @@ esac
     expect(
       jj(repoDir, "workspace", "list")
         .split("\n")
-        .findIndex((line) => line.startsWith("default (current)")),
-    ).toBe(1);
+        .findIndex((line) => line.startsWith("default")),
+    ).toBeGreaterThan(0);
 
     const ws = await createOne("djo-hooks");
 
@@ -668,7 +670,7 @@ esac
     const ws = await createOne("no-djo-no-name", recording);
 
     expect(existsSync(ws.path)).toBe(true);
-    expect(commands.filter((line) => line === "jj workspace list")).toEqual([]);
+    expect(commands.filter((line) => line.startsWith("jj workspace list") || line === "jj workspace root")).toEqual([]);
     expect(warnings()).toEqual([]);
   });
 
@@ -702,40 +704,47 @@ esac
     expect(warnings().length).toBe(1);
   });
 
-  it("runs the hook and skips the copy when no workspace is marked current", async () => {
+  // A listing from which no caller can be derived: jj answers `workspace root`
+  // with a path no line names, so there is nothing to copy from. The hook needs
+  // no source and still runs, and nothing is said about the copy that was
+  // skipped — a source that cannot be derived is not a failure.
+  it("runs the hook and skips the copy when no listed workspace is the caller's", async () => {
     installFakeDjo();
-    // A listing without the marker — the caller's workspace name is unknown, so
-    // there is nothing to copy from; the hook needs no source and still runs.
     const real = realPi();
-    const unmarked = {
+    const unlisted = {
       exec: vi.fn(async (command: string, args: string[], options?: { cwd?: string; timeout?: number }) => {
         const result = await real.exec(command, args, options);
-        if (command === "jj" && args.join(" ") === "workspace list") {
-          return { ...result, stdout: result.stdout.replace(/ \(current\)/g, "") };
+        // Only the bare `workspace root` — the probe the name lookup asks. The
+        // `--ignore-working-copy` probe createWorkspace makes must keep
+        // answering truthfully, or no workspace would be created at all.
+        if (command === "jj" && args.join(" ") === "workspace root") {
+          return { ...result, stdout: `${tmpdir()}/pi-ws-no-such-workspace\n` };
         }
         return result;
       }),
     } as unknown as ExtensionAPI;
 
-    const ws = await createOne("djo-no-current", unmarked);
+    const ws = await createOne("djo-no-current", unlisted);
 
     expect(djoCalls()).toEqual([`cwd=${realpathSync(ws.path)} arg=hook arg=post-start`]);
     expect(warnings()).toEqual([]);
+    expect(printed[1]).not.toHaveBeenCalled();
   });
 
   // `jj workspace list` QUOTES a name that needs it, so a caller in such a
-  // workspace lists as `"my feature" (current): …` — the name handed to djo must
-  // be the name, not jj's printing of it, or every spawn in that repo warns
-  // because `--from '"my feature"'` names no workspace.
+  // workspace is listed as `"my feature"` — the name handed to djo must be the
+  // name, not jj's printing of it, or every spawn in that repo warns because
+  // `--from '"my feature"'` names no workspace.
   it("passes a quoted caller name unquoted", async () => {
     installFakeDjo();
     const quotedRoot = mkdtempSync(join(tmpdir(), "pi-ws-quoted-"));
     created.push(quotedRoot);
     const quoted = join(quotedRoot, "my-feature");
     jj(repoDir, "workspace", "add", quoted, "--name", "my feature");
-    // The fixture premise, pinned against the jj that is actually installed:
-    // without the quotes there is nothing to unquote and the case proves nothing.
-    expect(jj(quoted, "workspace", "list")).toContain('"my feature" (current):');
+    // The premise, and it holds on every jj: a name with a space in it is printed
+    // quoted, in the template form too. Without the quotes there is nothing to
+    // unquote and the case would prove nothing.
+    expect(jj(quoted, "workspace", "list")).toContain('"my feature"');
 
     const ws = await createOne("djo-quoted", realPi(), quoted);
 
@@ -746,7 +755,7 @@ esac
     expect(warnings()).toEqual([]);
   });
 
-  // A quoting style this parse does not know is NOT a workspace name. jj's printed
+  // A name field this parse does not know is NOT a workspace name. jj's printed
   // text handed to `djo copy-ignored --from` names no workspace, so every spawn in
   // such a repo would fail the copy and warn about it; no name copies nothing, and
   // the hook — which needs no source — still runs.
@@ -756,8 +765,13 @@ esac
     const unparseable = {
       exec: vi.fn(async (command: string, args: string[], options?: { cwd?: string; timeout?: number }) => {
         const result = await real.exec(command, args, options);
-        if (command === "jj" && args.join(" ") === "workspace list") {
-          return { ...result, stdout: '"broken (current): /tmp/x abc def\n' };
+        if (command !== "jj") return result;
+        const asked = args.join(" ");
+        // The caller's root, and a listing that names it with a name field that
+        // is an unterminated quote — a quoting style the parse does not know.
+        if (asked === "workspace root") return { ...result, stdout: "/tmp/pi-ws-unquoted\n" };
+        if (asked.startsWith("workspace list")) {
+          return { ...result, stdout: '"broken\t/tmp/pi-ws-unquoted\n' };
         }
         return result;
       }),
@@ -769,16 +783,17 @@ esac
     expect(warnings()).toEqual([]);
   });
 
-  // A name may contain the marker's own text: `a (current) b` lists as
-  // `"a (current) b": …`, and a marker search that stops at ` (current)` would
-  // read that sibling's line as a current workspace named `"a`.
+  // A name may contain the marker's own text: a sibling called `a (current) b` is
+  // a name, not a marker, and must not be mistaken for the caller — the caller is
+  // found by its root, so no line's spelling can steal it.
   it("does not let a sibling named like the marker steal the caller's name", async () => {
     installFakeDjo();
     const siblingRoot = mkdtempSync(join(tmpdir(), "pi-ws-marker-"));
     created.push(siblingRoot);
     const sibling = join(siblingRoot, "sibling");
     jj(repoDir, "workspace", "add", sibling, "--name", "a (current) b");
-    expect(jj(repoDir, "workspace", "list").split("\n")[0]).toContain(" (current) b");
+    // It sorts first, which is the least forgiving position for it to sit in.
+    expect(jj(repoDir, "workspace", "list").split("\n")[0]).toContain("a (current) b");
 
     const ws = await createOne("djo-marker-sibling");
 
@@ -788,16 +803,16 @@ esac
     ]);
   });
 
-  // The marker is matched WITH its colon for this name: a caller genuinely named
-  // `x (current)` lists as `"x (current)" (current): …`, and only the delimited
-  // marker is the marker — the name's own text is followed by a quote.
+  // The caller's own name may contain the marker's text too: a caller named
+  // `x (current)` is found by its root like any other, and its name reaches djo
+  // verbatim as one argument.
   it("reads a caller whose own name contains the marker", async () => {
     installFakeDjo();
     const markerRoot = mkdtempSync(join(tmpdir(), "pi-ws-named-marker-"));
     created.push(markerRoot);
     const named = join(markerRoot, "x-current");
     jj(repoDir, "workspace", "add", named, "--name", "x (current)");
-    expect(jj(named, "workspace", "list")).toContain('"x (current)" (current):');
+    expect(jj(named, "workspace", "list")).toContain('"x (current)"');
 
     const ws = await createOne("djo-named-marker", realPi(), named);
 

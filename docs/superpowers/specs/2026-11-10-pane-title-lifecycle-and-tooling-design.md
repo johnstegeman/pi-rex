@@ -383,15 +383,17 @@ workspace directory:
    `.config/wt.toml`. In this repo that becomes `djo copy-ignored --from main` **and**
    `npm install` (§3.3).
 2. `djo copy-ignored --from <source>` — carries the `.worktreeinclude` payload across, where
-   `<source>` is **the workspace `createWorkspace` was called from**, derived from `jj workspace
-   list` by matching the ` (current):` marker against the caller (`jj workspace root` names the
-   path, the listing names the workspace), not the literal name `main`. `--from` takes a
-   workspace name, and pi-rex ships into repos whose primary workspace is called something else; a
-   hardcoded `main` would make every isolated spawn in those repos log a warning and copy nothing.
-   Two details of that listing are load-bearing: the marker is matched with its colon, because a
-   workspace *name* may contain ` (current)`, and a name jj printed quoted is unquoted before use
-   — `my feature` reaches `djo copy-ignored` as one argument, not as a quoted spelling that names
-   no workspace. A source that cannot be derived skips the copy silently — there is nothing to copy
+   `<source>` is **the workspace `createWorkspace` was called from**, derived by matching
+   `jj workspace root` against `jj workspace list` (`-T 'name ++ "\t" ++ root ++ "\n"'`): the
+   caller is the line whose root is the caller's root, never a literal name `main` and never
+   "the first line". `--from` takes a workspace name, and pi-rex ships into repos whose primary
+   workspace is called something else; a hardcoded `main` would make every isolated spawn in
+   those repos log a warning and copy nothing. Deliberately not the ` (current)` marker the
+   human-facing listing prints: jj 0.46 prints no marker at all, so a marker-keyed reader
+   answers "unknown" for every caller there and silently skips every copy. A detail of that
+   listing is load-bearing: a name jj printed quoted is unquoted before use — `my feature`
+   reaches `djo copy-ignored` as one argument, not as a quoted spelling that names no
+   workspace. A source that cannot be derived skips the copy silently — there is nothing to copy
    from, which is not a failure.
 
 `djo switch` is not used at all: `rex-config-qvy` shows it dying in the wrapper layout on the
@@ -471,10 +473,13 @@ hooks do not.**
 - The e2e isolation test (`workspace-isolation-e2e.test.ts`) gains a fake `djo` on `PATH` so the
   ordering and the silence are pinned against the real spawn path, not only the stub.
 - The copy is called with the caller's workspace name, and a repo whose workspace is not `main` still
-  copies (the test renames it). `jj workspace list` is read by its ` (current):` marker and its
-  quoted names are unquoted, so a caller in a workspace called `my feature` hands `djo copy-ignored`
-  the name rather than its quoted spelling, and a sibling named `a (current) b` is not mistaken for
-  the caller. A listing that cannot be matched skips the copy and says nothing.
+  copies (the test renames it). `jj workspace list` is read through its template form (`name` and
+  `root`, no marker) and matched against `jj workspace root`; its quoted names are unquoted, so a
+  caller in a workspace called `my feature` hands `djo copy-ignored` the name rather than its quoted
+  spelling, and a sibling named `a (current) b` is not mistaken for the caller. A listing that
+  cannot be matched — or whose roots name no caller — skips the copy and says nothing. No test
+  premise pins the ` (current)` marker: jj 0.46 prints none, and a suite that asserts it fails on
+  the version CI installs.
 
 ## 3.7 The skill that taught the failing call
 
