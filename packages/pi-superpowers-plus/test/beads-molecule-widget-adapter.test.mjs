@@ -165,13 +165,19 @@ function makeHarness({ window, whoami, jjRoot = "/repo", foreignWidget = false, 
           return ok({ revision: 1, session_id: "session:s", windows: [{ window_id: window, layers }] });
         }
         if (method === "session.new_layer") {
-          // Every pane is a fresh layer with fresh ids, as a re-created one really is. It is born
-          // wearing the bare registry prefix: no frame has carried a title when the create runs.
+          // Every pane is a fresh layer with fresh ids, as a re-created one really is. It wears the
+          // label the request asked for, TRIMMED, because that is what Rex stores: the model of the
+          // server here is not decorative - a create sent a bare `"Superpowers: "` is stored as
+          // `"Superpowers:"`, which the registry prefix does not match, and the bridge would read
+          // its own new pane as gone and abandon the widget on the verification read.
           state.creates += 1;
           state.created = {
             layerId: `layer:mine-${state.creates}`,
             blockId: `block:mine-${state.creates}`,
-            label: WIDGET_LABEL_PREFIX,
+            // What Rex STORES, not what it was sent: the server trims whitespace from both ends
+            // of a block label, so a bare `"Superpowers: "` would come back as `"Superpowers:"`
+            // and match no registry key.
+            label: String(body.layout?.block?.label ?? "").trim(),
           };
           return ok({ layer_id: state.created.layerId, block_ids: [state.created.blockId], revision: 2 });
         }
@@ -341,9 +347,11 @@ for (const [caseName, whoami] of [
   assert.equal(request.window_id, "window:adapter-owner", "the pane belongs to this tab");
   assert.equal(request.focus, false, "the widget never steals focus");
   assert.deepEqual(request.bounds, PANE_BOUNDS, "the pane sits where the design puts it");
-  // No frame has carried a title yet, so the block wears the bare registry prefix - the key itself,
-  // trailing space and all, because a trimmed spelling would match nothing in the registry.
-  assert.equal(request.layout.block.label, WIDGET_LABEL_PREFIX, "the registry label");
+  // The pane is BORN wearing the frame's title, not the bare registry prefix: the wiring hands the
+  // title to the bridge before it re-asserts, so the create that makes the layer is the create
+  // that names it. Rex trims a label at both ends, and a trimmed `Superpowers:` matches no
+  // registry key - which is why the title has to arrive before the claim rather than after it.
+  assert.equal(request.layout.block.label, "Superpowers: superpowers-workflow", "the pane is born titled");
   assert.equal(request.layout.block.flavor, "com.superlogical.terminal.shell");
   assert.deepEqual(request.layout.block.options.exit, { on_completion: true }, "the pane leaves with its renderer");
 
@@ -713,11 +721,14 @@ for (const [caseName, whoami] of [
   h.cleanup();
 }
 
-// ---------- a frame names the pane: the title the controller derived reaches the block's label ----------
+// ---------- a frame names the pane: the title reaches the block BEFORE the claim that makes it ----------
 // The label IS the registry key and the pane's title, so this is the whole of "the window is called
-// Superpowers: <topic>": the wiring hands the controller's title to the bridge with the frame, and
-// the bridge renames the block. (RAW carries no conversation step, so the topic falls back to the
-// formula's own name.)
+// Superpowers: <topic>". It also pins the ORDER, which is the whole of why the wiring hands the
+// title over synchronously: a pane created first would be created under the bridge's placeholder
+// and renamed by a second `rex` call that can be refused, and a pane created under a bare
+// `"Superpowers: "` label would come back from Rex's trim as `"Superpowers:"` - stored, but no
+// longer a widget, so the verification read would abandon the widget for the rest of the session.
+// (RAW carries no conversation step, so the topic falls back to the formula's own name.)
 {
   const h = makeHarness({
     window: "window:adapter-title",
@@ -727,11 +738,14 @@ for (const [caseName, whoami] of [
   widget(h.pi);
   await h.start({ cwd: "/repo", ui: h.ui() });
   h.subs["beads:changed"][0]();
-  await waitFor(() => h.methods("session.set_block_label").length === 1, "the pane to be titled");
-  const titled = JSON.parse(h.methods("session.set_block_label")[0].at(-1));
-  assert.equal(titled.block_id, h.state.created.blockId, "the title goes to our own live pane");
-  assert.equal(titled.label, "Superpowers: superpowers-workflow", "and it is the topic the frame was drawn for");
-  assert.equal(h.state.created.label, titled.label, "the tab paints the new title");
+  await waitFor(() => h.methods("session.new_layer").length === 1, "the pane to be created");
+  const born = JSON.parse(h.methods("session.new_layer")[0].at(-1)).layout.block.label;
+  assert.equal(born, "Superpowers: superpowers-workflow", "the pane is born under the topic the frame draws");
+  assert.equal(h.state.created.label, born, "and Rex stores that label, trimmed, unchanged");
+  assert.ok(born.trim().startsWith(WIDGET_LABEL_PREFIX), "the pane is in the registry from birth");
+  // No relabel was needed, because there was never a bare name on the tab to correct.
+  await tick();
+  assert.equal(h.methods("session.set_block_label").length, 0, "a titled birth needs no relabel");
   assert.deepEqual(h.warnings, []);
   await h.shutdown();
   h.cleanup();

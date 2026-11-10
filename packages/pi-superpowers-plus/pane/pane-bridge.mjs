@@ -80,6 +80,22 @@ const GEOMETRY_TIMEOUT = 2000;
 /** Not the owner: create nothing, close nothing, draw nothing. */
 const SILENT = Object.freeze({ role: "silent" });
 
+/**
+ * What the pane is called before any frame has named it: the prefix and one word.
+ *
+ * The bare PREFIX - trailing space and all - cannot be the birth label even though it is the
+ * registry key itself, because Rex trims whitespace from both ends of the label it is sent: a
+ * create that asked for `"Superpowers: "` would be stored as `"Superpowers:"`, which
+ * `labelledBlocks`'s `startsWith(labelPrefix)` does not accept - so the ordinary verification
+ * read would report this process's own pane as gone and abandon the widget, on the first frame
+ * of every session. The wiring names the pane before it claims the tab (`setLabel`), so this is
+ * only what a caller that publishes without a title is born under, and it still trims to a
+ * widget's name.
+ */
+function birthLabel(labelPrefix) {
+  return `${labelPrefix}widget`;
+}
+
 /** Rex caps a block label at 128 characters, so a title is clamped to that before it is sent. */
 const LABEL_MAX = 128;
 
@@ -90,6 +106,14 @@ const LABEL_MAX = 128;
  * one filename the protocol otherwise keeps to itself.
  */
 const FRAME_FILE = "frame.json";
+
+/**
+ * The pane's own report, by the name the protocol writes it under.
+ *
+ * A retire deletes this beside the frame, so this half of the bridge has to know one filename
+ * more than the protocol would otherwise tell it.
+ */
+const GEOMETRY_FILE = "geometry.json";
 
 function isObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -199,12 +223,10 @@ export function createPaneBridge(settings = {}) {
   /**
    * The name the pane carries: its title, until a frame with a topic renames it.
    *
-   * The bare PREFIX, trailing space and all - not the trimmed one - because this is what `create()`
-   * writes as the block's label, and `labelledBlocks` asks `startsWith(labelPrefix)`: a born pane
-   * that spelled it `Superpowers:` would match nothing, and this process would read its own pane as
-   * gone and abandon the widget on the verification read.
+   * Born under `birthLabel` rather than under the bare prefix, because Rex trims the label it is
+   * sent and the trimmed prefix matches no registry key: see that function.
    */
-  let currentLabel = labelPrefix;
+  let currentLabel = birthLabel(labelPrefix);
   /** Our pane, once one exists: the ids that verify it and close it. */
   let own = null;
   /** A pane that could not be made. Nothing about that mends by asking again. */
@@ -326,19 +348,24 @@ export function createPaneBridge(settings = {}) {
   /**
    * Give the pane its name: the human reads the block's label as its title.
    *
-   * Called from `publish` with the topic the frame was rendered for, and never from the claim: a
-   * process that has not published yet has no topic, so a pane it creates carries the bare prefix
-   * until the first frame renames it. One call per change - a repeated title is not a relabel -
-   * and a refused relabel costs one warning and leaves the old title on screen, because a status
-   * surface that stops drawing over its own name would be the worse failure.
+   * Called by the caller BEFORE it claims the tab (the wiring does it with the frame it is about
+   * to draw), so the pane a claim creates is already born titled - which is what keeps it out of
+   * the bare-prefix shape Rex's trim would ruin (see `birthLabel`). Called again from `publish`
+   * with the topic the frame was rendered for, so a title that arrives after the claim renames
+   * the live block. One call per change - a repeated title is not a relabel - and a refused
+   * relabel costs one warning and leaves the old title on screen, because a status surface that
+   * stops drawing over its own name would be the worse failure.
    *
-   * A title that does not carry the prefix is refused outright: the label IS the registry key, so
-   * writing one would rename our own block out of it, and the next `assert()` would find no widget
-   * in this tab and claim a second one — the duplicate this module exists to prevent.
+   * A title whose TRIMMED form does not carry the prefix is refused outright: the label IS the
+   * registry key, Rex trims whitespace from both ends of what it is sent, so writing one would
+   * rename our own block out of the key - and the next `assert()` would find no widget in this tab
+   * and claim a second one, the duplicate this module exists to prevent. The trim is part of the
+   * test because it is part of what Rex stores: `"Superpowers: "` alone is a title whose stored
+   * form matches no key.
    */
   function setLabel(label) {
     const next = clampLabel(label);
-    if (!next.startsWith(labelPrefix)) {
+    if (!next.trim().startsWith(labelPrefix)) {
       warnOnce(
         `the widget's title ${JSON.stringify(next)} does not carry ${JSON.stringify(labelPrefix)}, so the pane was not renamed`,
       );
@@ -534,9 +561,7 @@ export function createPaneBridge(settings = {}) {
     watching = true;
     try {
       watcher = watch(statePath, (_event, filename) => {
-        // Only the pane's file matters: `frame.json` is ours, and the interim `.tmp` names the
-        // protocol writes on its way to a rename are noise.
-        if (filename && filename !== "geometry.json") return;
+        if (filename && filename !== GEOMETRY_FILE) return;
         reportGeometry();
       });
       // A status surface must not be the reason a pi process stays alive.
@@ -810,7 +835,8 @@ export function createPaneBridge(settings = {}) {
      *
      * An empty `lines` is not a publish at all. A pane is born on the first frame that has a row,
      * so nothing is written, no state directory is made, and a title is not even looked at: a
-     * widget with nothing to show is what `retire()` is for.
+     * widget with nothing to show is what `retire()` is for. A caller that wants the title on the
+     * pane BEFORE it is created says so with `setLabel`.
      */
     publish(lines, title) {
       if (!Array.isArray(lines) || lines.length === 0) return;
@@ -820,15 +846,28 @@ export function createPaneBridge(settings = {}) {
     },
 
     /**
+     * Name the pane before there is a frame to name it with.
+     *
+     * The wiring calls this with the topic it is about to draw, SYNCHRONOUSLY, before the claim
+     * that may create the pane: `create()` writes `currentLabel` as the block's label, and a
+     * create that ran first would be born under `birthLabel` and then need a relabel to be named
+     * at all. Naming first makes the pane the claim makes the titled one, and leaves the relabel
+     * to the frames that change the topic. It records the name when this bridge owns nothing and
+     * relabels when it does, so both orders of the two calls end in one label.
+     */
+    setLabel,
+
+    /**
      * Take the pane down because there is nothing to show, and leave the bridge able to make the
      * next one.
      *
      * The order is the promise: the goodbye frame ends the pane on screen by itself even if the
      * close below is lost on the way, and the layer is closed as well because a pane that leaves
      * must not depend on the renderer being healthy. The feed then goes back to its unopened
-     * state, so the pane that comes back is watched and calibrated like the first one, and the
-     * frame is deleted - a fresh renderer reads `frame.json` as it starts, so a `close: true`
-     * frame left behind would end the new pane the instant it was born.
+     * state, so the pane that comes back is watched and calibrated like the first one, and both
+     * files it left are deleted - a fresh renderer reads `frame.json` as it starts, so a
+     * `close: true` frame left behind would end the new pane the instant it was born, and a
+     * `geometry.json` left behind is the dead pane's size where the new one's is not yet known.
      *
      * Retiring is not abandoning: `own` is dropped and nothing is latched, so the next `assert()`
      * finds no prefixed block in this window and claims the tab again. Never a throw, and no
@@ -842,13 +881,30 @@ export function createPaneBridge(settings = {}) {
       await closeOwn();
       stopWatching();
       dirState = "new";
-      try {
-        unlinkSync(join(statePath, FRAME_FILE));
-      } catch (error) {
-        if (error?.code !== "ENOENT") {
-          warnOnce(`the widget's goodbye frame could not be removed, so the next pane would die: ${messageOf(error)}`);
+      // Both files the pane left behind go, because both are a message from a program that has
+      // gone and both would be read as if it were still here. `frame.json` carries `close: true`,
+      // which a fresh renderer reads as it starts and ends on. `geometry.json` is the dead pane's
+      // last size, and `calibrate()` pairs the height it believes the pane is at - `bounds`, since
+      // `create()` puts every layer there - with those rows: a line through a point the new pane
+      // was never at, which settles it at the wrong row count for good, because the rows it then
+      // settles at are what later passes take for its own.
+      for (const [file, consequence] of [
+        [FRAME_FILE, "so the next pane would die on it"],
+        [GEOMETRY_FILE, "so the next pane would be calibrated against a dead pane's rows"],
+      ]) {
+        try {
+          unlinkSync(join(statePath, file));
+        } catch (error) {
+          if (error?.code !== "ENOENT") {
+            warnOnce(`the widget's ${file} could not be removed, ${consequence}: ${messageOf(error)}`);
+          }
         }
       }
+      // The dedupe key describes the last report this bridge was told about, and the new pane's
+      // first report can be byte-identical to the retired one's - a fresh renderer at the same
+      // bounds, which is exactly what a comeback is. Left set, that report is swallowed and the
+      // owner never repaints at the pane it just made.
+      reported = null;
     },
 
     /**

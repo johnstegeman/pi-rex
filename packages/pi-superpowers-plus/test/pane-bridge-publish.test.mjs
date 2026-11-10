@@ -564,6 +564,43 @@ try {
     await paneBridge.close();
   }
 
+  // ---------- a comeback has no first measurement, so it is not calibrated at all ----------
+  // The row count a pane settles at is only changed by a real window resize, so this is the case that
+  // decides how a comeback lives: the wiring calibrates in the same task that created the layer, and a
+  // fresh renderer needs tens of milliseconds to write its own report. If the retired pane's
+  // `geometry.json` were still there, `calibrate()` would pair the dead pane's rows with the height the
+  // bridge believes the pane is at - `bounds`, since `create()` puts every layer there - and solve a
+  // line through a point the new pane never was: 10 rows at 0.2 read as 10 rows at 0.35, which lands
+  // the pane at 16 rows for the rest of the session. So the retire deletes it, and the ordinary
+  // first-pane path is what a comeback takes: nothing measured, nothing to solve.
+  {
+    const dir = stateDir(ROOT, WINDOW, 125);
+    const { paneBridge, fake } = bridge(125, {}, { "session.resize_layer": paneReports(dir, AFFINE) });
+    await paneBridge.claim();
+    writeGeometry(dir, { seq: 1, cols: 44, rows: AFFINE(PANE_BOUNDS[3]) });
+    assert.equal(await paneBridge.calibrate(), PANE_ROWS, "the first pane settles at ten rows");
+    assert.equal(existsSync(join(dir, "geometry.json")), true, "and its report is on disk, as the pane left it");
+
+    await paneBridge.retire();
+
+    // Deleted by the retire, not by this test: the file the pane spoke through must not outlive it.
+
+    assert.equal(existsSync(join(dir, "geometry.json")), false, "the dead pane's report is removed with it");
+
+    fake.answers("session.view", ok(oneWindow([])), ok(oneWindow([block(BLOCK)])));
+    assert.deepEqual(await paneBridge.claim(), { role: "owner", blockId: BLOCK, layerId: LAYER });
+    const resizes = fake.count("session.resize_layer");
+
+    assert.equal(
+      await paneBridge.calibrate(),
+      null,
+      "a fresh pane that has not reported yet has no height to solve from",
+    );
+    assert.equal(fake.count("session.resize_layer"), resizes, "and nothing was resized on the strength of a dead pane's rows");
+
+    await paneBridge.close();
+  }
+
   // ---------- the pane reports a new size: the owner is told to re-render at that width ----------
   {
     const dir = stateDir(ROOT, WINDOW, 107);

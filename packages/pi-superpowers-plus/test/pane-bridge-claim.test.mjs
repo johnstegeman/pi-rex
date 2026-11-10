@@ -58,6 +58,19 @@ function replyBodyOf(reply) {
 }
 
 /**
+ * What Rex STORES when it is sent `label`: the server trims whitespace from both ends.
+ *
+ * This is the fake's one job that is not transport. A label sent as `"Superpowers: "` comes back
+ * as `"Superpowers:"`, which the registry prefix does not match - so a pane born under the bare
+ * prefix is a pane this process reads as gone and abandons. A fake that painted back whatever it
+ * was sent would pass that case.
+ */
+const rexStores = (label) => String(label).trim();
+
+/** Every label this file sent as a block's, so the registry invariant can be asserted once. */
+const registryLabels = [];
+
+/**
  * A fake `rex`: `routes` maps an API method to the body it answers with, one per call in array
  * form, the last repeating. A method with no route is a failure, so an unexpected call is visible
  * rather than silently answered. `calls` records `[cmd, ...args]` so a test can assert on the exact
@@ -100,14 +113,16 @@ function fakeRex(routes) {
   function remember(method, request, reply) {
     if (typeof request !== "object" || request === null) return;
     if (method === "session.set_block_label") {
-      written.set(request.block_id, request.label);
+      written.set(request.block_id, rexStores(request.label));
+      registryLabels.push(request.label);
       return;
     }
     if (method !== "session.new_layer") return;
     const created = replyBodyOf(reply)?.block_ids;
     const blockId = Array.isArray(created) ? created[0] : undefined;
     const label = request.layout?.block?.label;
-    if (typeof blockId === "string" && typeof label === "string") written.set(blockId, label);
+    if (typeof label === "string") registryLabels.push(label);
+    if (typeof blockId === "string" && typeof label === "string") written.set(blockId, rexStores(label));
   }
 
   const exec = async (cmd, args) => {
@@ -184,9 +199,9 @@ const settle = () => new Promise((resolve) => setImmediate(resolve));
   assert.equal(fake.count("session.view"), 2);
 
   // The request is the pane: this window, these bounds, unfocused, one labelled terminal whose
-  // command is the renderer argv exactly as the caller gave it. No title has been published yet,
-  // so the block carries the bare prefix - the registry key itself, which `startsWith` accepts,
-  // rather than a trimmed spelling of it that would match nothing.
+  // command is the renderer argv exactly as the caller gave it. No title has been published yet, so
+  // the block wears the birth label - the prefix plus one word, because the bare prefix is a label
+  // Rex's trim takes out of the registry (see the invariant at the end of this file).
   assert.deepEqual(fake.body("session.new_layer"), {
     session_id: SESSION,
     window_id: WINDOW,
@@ -195,7 +210,7 @@ const settle = () => new Promise((resolve) => setImmediate(resolve));
     layout: {
       block: {
         flavor: "com.superlogical.terminal.shell",
-        label: WIDGET_LABEL_PREFIX,
+        label: `${WIDGET_LABEL_PREFIX}widget`,
         options: { command: COMMAND, cwd: CWD, exit: { on_completion: true } },
       },
     },
@@ -531,9 +546,10 @@ for (const body of [{}, { error: "internal: the session view broke" }, { windows
 // ---------- a pane born before any title is published is still in the registry ----------
 {
   // The first frame can arrive with no title at all - a molecule whose topic is not known yet. The
-  // block `create()` makes still has to satisfy the registry key, or this process's own
-  // verification read reports its pane as gone and gives the widget up, and a neighbour would not
-  // go silent on it either.
+  // block `create()` makes still has to satisfy the registry key AFTER Rex's trim, or this process's
+  // own verification read reports its pane as gone and gives the widget up, and a neighbour would
+  // not go silent on it either. That is why the birth label is the prefix plus a word rather than
+  // the prefix: the prefix alone trims to `Superpowers:`, which matches no key.
   const fake = fakeRex({
     "session.view": [ok(oneWindow([])), ok(oneWindow([block("block:b9")]))],
     "session.new_layer": newLayer("layer:mine", "block:b9"),
@@ -551,6 +567,47 @@ for (const body of [{}, { error: "internal: the session view broke" }, { windows
   assert.deepEqual(await neighbour.paneBridge.claim(), { role: "silent" }, "a neighbour goes silent on it");
   assert.equal(fake.count("session.new_layer"), 1, "and makes no pane of its own");
   assert.deepEqual(warnings, []);
+}
+
+// ---------- a title given BEFORE the claim is the label the created pane is born with ----------
+{
+  // The wiring's order: the title goes to the bridge synchronously, and the claim that creates the
+  // pane runs after it. A create that ran first would ask Rex for a label the bridge had not been
+  // told yet, and Rex's trim is what makes the bare prefix a dead end - the pane would be born
+  // anonymous, and the frame that followed would have to fix it with a relabel that can be refused.
+  const fake = fakeRex({
+    "session.view": [ok(oneWindow([])), ok(oneWindow([block("block:b9", LABEL)]))],
+    "session.new_layer": newLayer("layer:mine", "block:b9"),
+  });
+  const { paneBridge, warnings } = bridge(fake);
+  paneBridge.setLabel(LABEL);
+  assert.deepEqual(await paneBridge.claim(), { role: "owner", blockId: "block:b9", layerId: "layer:mine" });
+  assert.equal(fake.body("session.new_layer").layout.block.label, LABEL, "the pane is born titled");
+  // And the frame that follows agrees with it, so no second call is spent renaming it.
+  await settle();
+  assert.equal(fake.count("session.set_block_label"), 0, "a titled birth needs no relabel");
+  assert.deepEqual(warnings, []);
+}
+
+// ---------- a title Rex's trim would take out of the registry is refused ----------
+{
+  // `"Superpowers: "` passes a naive `startsWith` and is stored as `"Superpowers:"`, so a title
+  // whose TRIMMED form carries no prefix is no title at all: writing it as the label would hide our
+  // own pane from `labelledBlocks`, and the next assert would claim a second one.
+  const fake = fakeRex({
+    "session.view": [ok(oneWindow([])), ok(oneWindow([block("block:b9")]))],
+    "session.new_layer": newLayer("layer:mine", "block:b9"),
+  });
+  const { paneBridge, warnings } = bridge(fake);
+  paneBridge.setLabel(WIDGET_LABEL_PREFIX);
+  assert.deepEqual(await paneBridge.claim(), { role: "owner", blockId: "block:b9", layerId: "layer:mine" });
+  assert.equal(
+    fake.body("session.new_layer").layout.block.label,
+    `${WIDGET_LABEL_PREFIX}widget`,
+    "the refused title left the birth label in place",
+  );
+  assert.equal(warnings.length, 1, "and said so once");
+  assert.match(warnings[0], /does not carry/);
 }
 
 // ---------- a changed title relabels the live pane, once ----------
@@ -656,5 +713,17 @@ for (const body of [{}, { error: "internal: the session view broke" }, { windows
 // The state directories this file wrote frames into are the test's own: nothing is left behind.
 rmSync(ROOT, { recursive: true, force: true });
 
+// ---------- every label this file sent Rex left the pane in the registry ----------
+// The invariant behind the two cases above, asserted once over every create and relabel the file
+// performed: what Rex STORES - the label, trimmed - has to carry the prefix. A bare `"Superpowers: "`
+// is the shape that fails it, and it fails silently: the block is created, the label is stored
+// without its trailing space, and the pane is a widget no process can see.
+assert.ok(registryLabels.length >= 10, `the file sent Rex labels to check: ${registryLabels.length}`);
+for (const label of registryLabels) {
+  assert.ok(
+    rexStores(label).startsWith(WIDGET_LABEL_PREFIX),
+    `${JSON.stringify(label)} is stored as ${JSON.stringify(rexStores(label))}, which is no widget`,
+  );
+}
 
 console.log(`pane-bridge-claim: ${assertions()} assertions passed`);

@@ -35,7 +35,7 @@ const isolationParamShape = {
   isolation: Type.Optional(
     Type.Union([Type.Literal("off"), Type.Literal("workspace"), Type.Literal("worktree")], {
       description:
-        'Isolation mode. Default "off". "off" runs the agent in the current workspace, the same as omitting the field. "workspace" creates a temporary jj workspace so the agent works on an isolated copy of the repo (a copy cannot see the caller\'s uncommitted change).',
+        'Isolation mode. Default "off". "off" runs the agent in the current workspace, the same as omitting the field. "workspace" creates a temporary jj workspace so the agent works on an isolated copy of the repo (a copy cannot see the caller\'s uncommitted change); where the destination repo has `djo` on PATH, that copy is prepared by the repo\'s own [hooks.post-start] and its .worktreeinclude payload, and without `djo` nothing is prepared — run your own install.',
     }),
   ),
 };

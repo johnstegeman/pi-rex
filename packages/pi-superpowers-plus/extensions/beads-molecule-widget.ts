@@ -73,6 +73,17 @@ type PaneBridge = {
   readonly dir: string;
   width(): number | null;
   publish(lines: string[], title: string | null): void;
+  /**
+   * Name the pane before the claim that may create it.
+   *
+   * `create()` writes this as the block's label, so a title given here is the one the pane is
+   * born with - and it has to arrive before the claim, because a pane born under the bridge's
+   * placeholder would need a relabel to be named at all, and one born under a label Rex's trim
+   * would take out of the registry (`Superpowers:` from a bare-prefix label) is abandoned on the
+   * verification read. A title whose trimmed form does not carry the prefix is refused with one
+   * warning, and the pane keeps the name it had.
+   */
+  setLabel(label: string): void;
   /** Say goodbye and take the pane down, leaving the bridge able to make the next one. */
   retire(): Promise<void>;
   assert(): Promise<Ownership>;
@@ -269,10 +280,14 @@ export default function (pi: ExtensionAPI, options: { idleGraceMs?: number } = {
    * has one - a frame has to be rendered at SOME width, and the pane clamps whatever it is given
    * to its own columns, so a fresh pane's first frame is never wider than the pane itself.
    *
-   * `publish` names the pane as well as painting it: the title goes to the bridge with the frame,
-   * so the pane created by this frame is born with it and a live one is renamed when the topic
-   * changes. `idle` is the other half of the same rule - a body with no rows means there is
-   * nothing left to show, and a widget with nothing to show leaves.
+   * `publish` names the pane as well as painting it, and it names it FIRST: the title reaches the
+   * bridge synchronously, before the claim below can create a layer, so the pane this frame makes
+   * is born wearing it. That ordering is not tidiness - Rex trims whitespace from both ends of a
+   * block label, so a pane created before its title exists is created under the bridge's
+   * placeholder, and a process that named it afterwards would be relying on a relabel that can be
+   * refused. A live pane is renamed when the topic changes. `idle` is the other half of the same
+   * rule - a body with no rows means there is nothing left to show, and a widget with nothing to
+   * show leaves.
    */
   const surface: Surface = {
     width: () => pane?.width() ?? PANE_FALLBACK_COLS,
@@ -280,6 +295,13 @@ export default function (pi: ExtensionAPI, options: { idleGraceMs?: number } = {
       // A frame is the one thing that says "still here": whatever the last render asked for, this
       // answers it, so the grace is disarmed before the frame queues rather than after it lands.
       cancelIdle();
+      // The title goes to the bridge here, not inside the queued task: `reassert()` below may be
+      // the call that creates the pane, and `create()` writes the label this bridge holds at that
+      // moment. A title handed over after the claim would be a relabel - a second `rex` call that
+      // can be refused - and the pane would be born anonymous in the meantime. The controller has
+      // a title whenever it has rows (`moleculeWidgetTitle` is null only for a body that draws
+      // nothing), so this is the ordinary path and not a hint.
+      if (title !== null) pane?.setLabel(title);
       void queue.enqueue(async () => {
         const tab = pane;
         if (tab === null || !(await reassert())) return; // another process owns this tab: draw nothing

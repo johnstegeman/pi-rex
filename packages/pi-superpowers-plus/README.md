@@ -169,15 +169,21 @@ These skills are used within the main workflow as needed:
 ## The Workflow Widget
 
 The `beads-molecule-widget` extension shows the active molecule's current and next step in **one Rex
-floating pane per tab** — top right, ten rows including the header — and never in a pi TUI: the root
-session, extra splits and every subagent child draw nothing beyond that one pane. It appears on the
-same triggers as before (`beads:changed`, a non-empty `superpowers:phase`, and the per-turn
-`agent_start` backstop), and closes itself when its owner goes away. Ownership is per Rex *window*:
-the process that finds no `superpowers-widget` block in its own tab creates one and every other pi
-process in that tab stands down, so a tab with several splits or subagent panes still holds exactly
-one widget. It needs `rex whoami --json` to name the tab, and it paints with the pane's own renderer
-on the runtime pi already ships — no new dependency. There is no non-Rex fallback: without a tab to
-name, the widget is off. Owner and pane share state through files in
+floating pane per tab** — top right, ten rows, one of which is the `+N more…` tail when the view
+overflows — and never in a pi TUI: the root session, extra splits and every subagent child draw
+nothing beyond that one pane. It appears on the same triggers as before (`beads:changed`, a
+non-empty `superpowers:phase`, and the per-turn `agent_start` backstop), and closes itself when its
+owner goes away. Ownership is per Rex *window*, and the key is the pane's title: any block in our
+own tab whose label starts with `Superpowers: ` is a widget, so the process that finds none creates
+one and every other pi process in that tab stands down — a tab with several splits or subagent panes
+still holds exactly one widget. The title is `Superpowers: <topic>` (the widget's first row moved
+into it), it travels with the frame that produced it, and it stays inside the key: a title that
+would not carry the prefix is refused rather than renaming our own block out of the registry. A pane
+also lives only while there is something to show — a workflow with no rows left retires it after a
+four-second grace unless a frame arrives first, and the next frame with content claims a fresh one.
+It needs `rex whoami --json` to name the tab, and it paints with the pane's own renderer on the
+runtime pi already ships — no new dependency. There is no non-Rex fallback: without a tab to name,
+the widget is off. Owner and pane share state through files in
 `$TMPDIR/pi-rex/widgets/window-<uuid>/<pid>/` — `frame.json` (rendered ANSI lines, owner → pane) and
 `geometry.json` (the pane's real columns and rows, pane → owner) — both written atomically.
 

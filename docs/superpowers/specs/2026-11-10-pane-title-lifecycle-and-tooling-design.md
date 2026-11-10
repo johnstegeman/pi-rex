@@ -348,12 +348,16 @@ workspace directory:
    `.config/wt.toml`. In this repo that becomes `djo copy-ignored --from main` **and**
    `npm install` (§3.3).
 2. `djo copy-ignored --from <source>` — carries the `.worktreeinclude` payload across, where
-   `<source>` is **the workspace `createWorkspace` was called from**, derived by matching `jj
-   workspace root` against `jj workspace list`, not the literal name `main`. `--from` takes a
+   `<source>` is **the workspace `createWorkspace` was called from**, derived from `jj workspace
+   list` by matching the ` (current):` marker against the caller (`jj workspace root` names the
+   path, the listing names the workspace), not the literal name `main`. `--from` takes a
    workspace name, and pi-rex ships into repos whose primary workspace is called something else; a
    hardcoded `main` would make every isolated spawn in those repos log a warning and copy nothing.
-   A source that cannot be derived skips the copy silently — there is nothing to copy from, which is
-   not a failure.
+   Two details of that listing are load-bearing: the marker is matched with its colon, because a
+   workspace *name* may contain ` (current)`, and a name jj printed quoted is unquoted before use
+   — `my feature` reaches `djo copy-ignored` as one argument, not as a quoted spelling that names
+   no workspace. A source that cannot be derived skips the copy silently — there is nothing to copy
+   from, which is not a failure.
 
 `djo switch` is not used at all: `rex-config-qvy` shows it dying in the wrapper layout on the
 installed 0.2.2, with the workspace half-created, and its fix is unmerged. The two calls above are
@@ -379,7 +383,7 @@ the same workaround `rex-config` itself runs.
 
 ## 3.3 This repo's hook
 
-`.config/wt.toml` gains an install, named so it sorts after the copy:
+`.config/wt.toml` gains an install, beside the copy:
 
 ```toml
 [hooks.post-start]
@@ -392,6 +396,14 @@ one dependency install per isolated workspace — seconds on a warm cache, longe
 the thing that makes `npm test` runnable inside an isolated agent, which is the bead's acceptance
 criterion. `.worktreeinclude` is untouched: it lists only `.env` files, and nesting makes
 `node_modules` unnameable there, which is why the install exists at all.
+
+The two keys are written as a plain table because that is how a repo declares them, not because the
+order means anything: `djo` 0.2.2 starts a post-start table's keys **concurrently** (measured on one
+fixture — three `sleep 1` hooks declared `zzz`/`aaa`/`mmm` all started within 3 ms), so a name that
+sorts after the copy buys no ordering. What a concurrent start does need is that the hooks touch
+nothing in common, which here is true: `copy` writes the `.worktreeinclude` payload (the repo-root
+`.env` files) and `install` writes root `node_modules`. A hook that had to run after another would
+have to be a single command.
 
 ## 3.4 Teardown stays as it is
 
@@ -424,8 +436,10 @@ hooks do not.**
 - The e2e isolation test (`workspace-isolation-e2e.test.ts`) gains a fake `djo` on `PATH` so the
   ordering and the silence are pinned against the real spawn path, not only the stub.
 - The copy is called with the caller's workspace name, and a repo whose workspace is not `main` still
-  copies (the test renames it). A `jj workspace list` that cannot be matched skips the copy and says
-  nothing.
+  copies (the test renames it). `jj workspace list` is read by its ` (current):` marker and its
+  quoted names are unquoted, so a caller in a workspace called `my feature` hands `djo copy-ignored`
+  the name rather than its quoted spelling, and a sibling named `a (current) b` is not mistaken for
+  the caller. A listing that cannot be matched skips the copy and says nothing.
 
 ## 3.7 The skill that taught the failing call
 
