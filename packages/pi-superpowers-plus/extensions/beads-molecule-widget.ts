@@ -25,7 +25,7 @@ import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import type { ExecResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { WIDGET_LABEL_PREFIX, createPaneBridge } from "../pane/pane-bridge.mjs";
+import { namesTopic, createPaneBridge } from "../pane/pane-bridge.mjs";
 import { PANE_FALLBACK_COLS } from "../pane/pane-layout.mjs";
 import { readGeometry, stateDir } from "../pane/pane-protocol.mjs";
 import { resolveRenderArgv } from "../pane/pane-runtime.mjs";
@@ -67,12 +67,20 @@ type Surface = {
   /** Nothing left to show: retire the pane after the grace, unless a frame arrives first. */
   idle(): void;
 };
+/**
+ * The half of a surface that takes a frame: measured, then written, and nothing else.
+ *
+ * It exists so the bridge is held to the signature it implements. `PaneBridge` used to intersect
+ * `Surface`, which stopped being true when `Surface` grew `idle()` - the bridge has no timer and
+ * must not grow one - and dropping the intersection left the two publish signatures free to drift
+ * apart with nothing to notice. A frame sink is exactly what both really are, so `surface` and
+ * `pane` are both checked against it and a change to `Surface["publish"]` reaches the bridge.
+ */
+type FrameSink = Pick<Surface, "width" | "publish">;
 /** The pane bridge: the pane itself, plus the ownership, calibration and teardown around it. */
-type PaneBridge = {
+type PaneBridge = FrameSink & {
   /** The per-pid directory this owner's frames live in. */
   readonly dir: string;
-  width(): number | null;
-  publish(lines: string[], title: string | null): void;
   /**
    * Name the pane before the claim that may create it.
    *
@@ -301,10 +309,12 @@ export default function (pi: ExtensionAPI, options: { idleGraceMs?: number } = {
       // can be refused - and the pane would be born anonymous in the meantime. The controller has
       // a title whenever it has rows (`moleculeWidgetTitle` is null only for a body that draws
       // nothing), so this is the ordinary path and not a hint. A molecule with no topic yet titles
-      // as `Superpowers: ` alone, which `setLabel` refuses - Rex's trim would store it as the bare
-      // registry key - and the refusal spends this process's one warning on a no-op, so an empty
-      // topic is left to the birth label instead.
-      if (title !== null && title.trim() !== WIDGET_LABEL_PREFIX.trim()) pane?.setLabel(title);
+      // as the bare prefix and is left to the birth label instead (`namesTopic`, the one home for
+      // that rule): asking for that name would only be refused - Rex's trim would store it as the
+      // registry key minus its space - and the refusal spends this process's one warning on a
+      // rename nobody asked for. The bridge's own `publish` applies the same rule to the same
+      // title, so this call is the ordinary path and not the guard.
+      if (title !== null && namesTopic(title)) pane?.setLabel(title);
       void queue.enqueue(async () => {
         const tab = pane;
         if (tab === null || !(await reassert())) return; // another process owns this tab: draw nothing

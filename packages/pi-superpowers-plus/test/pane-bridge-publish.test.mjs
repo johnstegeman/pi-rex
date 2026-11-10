@@ -293,10 +293,22 @@ try {
 
     // The report the calibration was waiting for still lands, on a pane that is no longer ours.
     // It is the report that must release the parked pass: a missed fs.watch event would let the
-    // 2s geometry timeout end it instead, and the case would pass without proving anything.
+    // 2s geometry timeout end it instead, and the case would pass without proving anything - so the
+    // report is written until it has been seen, as its neighbours do, and the assertion below still
+    // measures WHICH of the two released it (a timeout answer arrives long after the deadline).
     const reportedAt = Date.now();
-    writeGeometry(dir, { seq: 2, cols: 44, rows: AFFINE(0.7) });
-    await calibrating; // must resolve, not reject on a layer id that no longer exists
+    let released = false;
+    const parked = calibrating.then((rows) => {
+      released = true;
+      return rows;
+    });
+    await reportUntil(
+      dir,
+      { seq: 2, cols: 44, rows: AFFINE(0.7) },
+      () => released,
+      "the pane's report to release the parked calibration",
+    );
+    await parked; // must resolve, not reject on a layer id that no longer exists
     const releasedAfter = Date.now() - reportedAt;
     assert.ok(releasedAfter < 1000, `the pane's report released the parked calibration (${releasedAfter}ms)`);
     assert.equal(fake.count("session.resize_layer"), 1, "a pane we no longer own is not resized again");
@@ -664,7 +676,6 @@ try {
 
     await paneBridge.close();
   }
-
 
   // ---------- the pane reports a new size: the owner is told to re-render at that width ----------
   {

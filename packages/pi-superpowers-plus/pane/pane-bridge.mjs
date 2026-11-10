@@ -61,11 +61,18 @@
 // left stopped would leave the new pane deaf) and the height calibration measures from
 // (`create()` puts every layer at `bounds`, so the dead pane's solved height is not where the new
 // one is).
-import { mkdirSync, unlinkSync, watch } from "node:fs";
-import { tmpdir as systemTempDir } from "node:os";
-import { join } from "node:path";
+import { mkdirSync, watch } from "node:fs";
 import { MAX_HEIGHT, PANE_BOUNDS, PANE_ROWS, solveHeightFraction } from "./pane-layout.mjs";
-import { FRAME_VERSION, readGeometry, stateDir, writeFrame } from "./pane-protocol.mjs";
+import {
+  FRAME_FILE,
+  FRAME_VERSION,
+  GEOMETRY_FILE,
+  readGeometry,
+  removeFrame,
+  removeGeometry,
+  stateDir,
+  writeFrame,
+} from "./pane-protocol.mjs";
 
 const REX = "rex";
 /** The registry key: a widget is any block in our window whose label starts with this prefix. */
@@ -100,20 +107,18 @@ function birthLabel(labelPrefix) {
 const LABEL_MAX = 128;
 
 /**
- * The pane's frame, by the name the protocol writes it under.
+ * True when `label` names a topic of its own, rather than the prefix and nothing else.
  *
- * A retire deletes this file rather than overwriting it, so this half of the bridge has to know
- * one filename the protocol otherwise keeps to itself.
+ * A molecule whose topic is not known yet titles as the bare prefix, and that is exactly the
+ * shape `setLabel` refuses: Rex's trim would store it as the registry key minus its trailing
+ * space, which no process can see. Refusing it is right, and asking for it was a mistake worth
+ * no warning - so the two callers that offer a title (the wiring, before the claim that may
+ * create the pane, and `publish`, with the topic the frame was rendered for) both skip it
+ * rather than spend the process's one line on a rename nobody asked for.
  */
-const FRAME_FILE = "frame.json";
-
-/**
- * The pane's own report, by the name the protocol writes it under.
- *
- * A retire deletes this beside the frame, so this half of the bridge has to know one filename
- * more than the protocol would otherwise tell it.
- */
-const GEOMETRY_FILE = "geometry.json";
+export function namesTopic(label, labelPrefix = WIDGET_LABEL_PREFIX) {
+  return String(label).trim() !== labelPrefix.trim();
+}
 
 function isObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -227,6 +232,16 @@ export function createPaneBridge(settings = {}) {
    * sent and the trimmed prefix matches no registry key: see that function.
    */
   let currentLabel = birthLabel(labelPrefix);
+  /**
+   * The renames this bridge has asked for, in the order they were asked for them.
+   *
+   * A relabel is a `rex` call of its own, so two frames in one tick would otherwise race: both
+   * leave before either reply arrives, and Rex may apply the older one last - the pane then
+   * shows a title `currentLabel` has already moved past, and re-publishing the newer one sends
+   * nothing. Chaining each rename behind the one before it makes the last title asked for the
+   * last one sent.
+   */
+  let relabelChain = Promise.resolve();
   /** Our pane, once one exists: the ids that verify it and close it. */
   let own = null;
   /** A pane that could not be made. Nothing about that mends by asking again. */
@@ -235,7 +250,10 @@ export function createPaneBridge(settings = {}) {
 
   /** Where this owner's frames live: one directory per (window, pid), so no pane reads another's. */
   const statePath = stateDir(tmpdir, windowId, pid);
-  /** "new" until the directory has been made, then "ready" or "unusable" for good. */
+  /**
+   * "new" until the directory has been made, then "ready" or "unusable" - and "new" again after
+   * `retire()`, which returns the feed to its unopened state so the next pane re-arms the watch.
+   */
   let dirState = "new";
   /** Frame numbers, monotonic: the pane repaints only a frame whose bytes changed. */
   let seq = 0;
@@ -367,15 +385,39 @@ export function createPaneBridge(settings = {}) {
     const next = clampLabel(label);
     if (!next.trim().startsWith(labelPrefix)) {
       warnOnce(
-        `the widget's title ${JSON.stringify(next)} does not carry ${JSON.stringify(labelPrefix)}, so the pane was not renamed`,
+        `the widget's title ${JSON.stringify(next)} does not carry ${JSON.stringify(labelPrefix)} once trimmed, so the pane was not renamed`,
       );
       return;
     }
     if (next === currentLabel) return;
+    // The name this pane really has, so a refused relabel can put it back: see `rename`.
+    const previous = currentLabel;
     currentLabel = next;
     const blockId = own?.blockId;
     if (blockId === undefined) return;
-    void relabel(blockId, next);
+    rename(blockId, previous, next);
+  }
+
+  /**
+   * Queue one rename behind every rename asked for before it, so the last title asked for wins.
+   *
+   * A relabel is its own `rex` call, and two frames published in the same tick would otherwise
+   * have both in flight at once: Rex could apply the older one last, leaving the pane showing a
+   * title `currentLabel` had already moved past - and the newer title would then send nothing,
+   * because it is what `currentLabel` already says. The chain is the whole fix: each rename
+   * starts when the one before it has answered.
+   *
+   * A refused rename puts `previous` back, which is the name the pane really still has. Without
+   * that, `currentLabel` would stay ahead of the pane for the life of the process and the next
+   * publish of the same title would send nothing - so the one thing a failure must not do is
+   * look like a success that already happened. Only the newest answer speaks for the label: a
+   * later title asked for while this one was in flight has already moved past both names.
+   */
+  function rename(blockId, previous, label) {
+    relabelChain = relabelChain.then(async () => {
+      if (await relabel(blockId, label)) return;
+      if (currentLabel === label) currentLabel = previous;
+    });
   }
 
   /** One `session.set_block_label`: the live pane's new title. Never a throw. */
@@ -388,7 +430,9 @@ export function createPaneBridge(settings = {}) {
       "session.set_block_label",
       JSON.stringify({ session_id: sessionId, block_id: blockId, label }),
     ]);
-    if (!reply.ok) warnOnce(`the widget's title could not be set: ${reply.reason}`);
+    if (reply.ok) return true;
+    warnOnce(`the widget's title could not be set: ${reply.reason}`);
+    return false;
   }
 
   /** Stand down: forget our pane and take it off the screen. */
@@ -421,13 +465,11 @@ export function createPaneBridge(settings = {}) {
    */
   function forgetGeometry() {
     try {
-      unlinkSync(join(statePath, GEOMETRY_FILE));
+      removeGeometry(statePath);
     } catch (error) {
-      if (error?.code !== "ENOENT") {
-        warnOnce(
-          `the widget's ${GEOMETRY_FILE} could not be removed, so the next pane would be calibrated against a dead pane's rows: ${messageOf(error)}`,
-        );
-      }
+      warnOnce(
+        `the widget's ${GEOMETRY_FILE} could not be removed, so the next pane would be calibrated against a dead pane's rows: ${messageOf(error)}`,
+      );
     }
     reported = null;
   }
@@ -865,6 +907,11 @@ export function createPaneBridge(settings = {}) {
      * and it can be refused, in which case the old name stays. A frame that carries no title keeps
      * that name too, so a render that forgot to pass a topic never leaves the pane nameless.
      *
+     * A title that is the bare prefix is no title: the molecule has no topic yet, and asking for
+     * that name would be refused as the label Rex's trim takes out of the registry - so it is
+     * skipped here, silently, rather than spending the process's one warning on it. This is the
+     * guard's home: `publish` is the call that names the pane with the topic it drew for.
+     *
      * An empty `lines` is not a publish at all. A pane is born on the first frame that has a row,
      * so nothing is written, no state directory is made, and a title is not even looked at: a
      * widget with nothing to show is what `retire()` is for. A caller that wants the title on the
@@ -873,7 +920,7 @@ export function createPaneBridge(settings = {}) {
     publish(lines, title) {
       if (!Array.isArray(lines) || lines.length === 0) return;
       const name = text(title);
-      if (name !== undefined) setLabel(name);
+      if (name !== undefined && namesTopic(name, labelPrefix)) setLabel(name);
       publishFrame(lines, false);
     },
 
@@ -918,11 +965,9 @@ export function createPaneBridge(settings = {}) {
       // hand-back `create()` performs, because a retire is only one of the two ways a pane comes
       // back - and the next calibration must not read this pane's rows either way.
       try {
-        unlinkSync(join(statePath, FRAME_FILE));
+        removeFrame(statePath);
       } catch (error) {
-        if (error?.code !== "ENOENT") {
-          warnOnce(`the widget's ${FRAME_FILE} could not be removed, so the next pane would die on it: ${messageOf(error)}`);
-        }
+        warnOnce(`the widget's ${FRAME_FILE} could not be removed, so the next pane would die on it: ${messageOf(error)}`);
       }
       forgetGeometry();
     },

@@ -563,7 +563,11 @@ function resolveRows(steps, keys) {
 
 /** Keep ≤ maxLines-1 content rows when the view fits; on overflow it reserves the last line
  * for the `+N more` tail, so only maxLines-2 rows fit. Closed rows come last. `maxLines` is
- * always passed explicitly: the caller owns the default (MAX_LINES) and the floor below it. */
+ * always passed explicitly: the caller owns the default (MAX_LINES) and the floor below it.
+ *
+ * Its one caller passes `maxLines + 1`, and the `+1` is deliberate rather than an off-by-one:
+ * these row maths still reserve a line for the header the view no longer draws, so the caller
+ * hands that slot back to buy one more content row. Deleting the `+1` costs the view a row. */
 function fitRows(rows, maxLines) {
   const noTailSlots = maxLines - 1; // content rows without a tail line
   if (rows.length <= noTailSlots) return { kept: rows, more: 0 };

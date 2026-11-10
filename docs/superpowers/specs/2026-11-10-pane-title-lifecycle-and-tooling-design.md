@@ -152,6 +152,24 @@ Two details, both about not lying:
 - **A failed relabel is one warning, never a stand-down.** The pane keeps its old title and keeps
   drawing; the widget is a status surface.
 
+Three more rules, all of them about the bridge and the pane agreeing on one name:
+
+- **Renames are serialised.** Two frames published in the same tick each want a title, and two
+  `session.set_block_label` calls in flight at once can land in either order — Rex may apply the
+  older one last, leaving the pane showing a title the bridge has already moved past, after which
+  re-publishing the newer one sends nothing. Each rename queues behind the one before it, so the
+  last title asked for is the last one sent.
+- **A refused rename is retried.** The bridge names the pane before the reply arrives, so a failure
+  that left the new name in place would keep the shown title and the bridge divergent for the life
+  of the process. The previous name goes back on a failure, and the next frame carrying that title
+  tries again.
+- **A title that is the bare prefix is no title at all.** A molecule with no topic yet titles as
+  `Superpowers: ` alone, which Rex's trim would store as the bare registry key — a name no process
+  can see. That is refused, and the refusal is in the bridge (`setLabel`); the two callers that
+  offer a title — the wiring, before the claim that may create the pane, and `publish` with the
+  topic it drew for — skip that one shape through `namesTopic`, so a widget without a topic keeps
+  the birth label and never spends the process's single warning on a rename nobody asked for.
+
 The extension's `Surface.publish(lines)` grows the title argument; the controller passes the title
 it derived from the same molecule state it rendered, so title and body can never describe two
 different molecules.
@@ -199,23 +217,35 @@ after a grace period, and the next frame with content re-creates it.**
 3. closes the layer through the owned-layer path as well (`session.close_layer`), because the pane
    leaving is the property we promise and the goodbye frame alone relies on the renderer being
    healthy;
-4. stops the frame watcher, **deletes `frame.json`**, **returns the feed to its unopened state so the
-   next create re-arms the watcher**, drops `own`, and leaves the process able to claim again — no
-   latch, no `abandoned` flag. The re-creation is then the ordinary path: the next `assert()` finds
-   no prefixed block and calls `claimByCreate()`, whose `open()` starts watching again.
+4. stops the frame watcher, **deletes `frame.json` and `geometry.json`**, **returns the feed to its
+   unopened state so the next create re-arms the watcher**, **forgets the last report the owner was
+   told about** (`reported = null`, the dedupe key that decides one re-render per report), drops
+   `own`, and leaves the process able to claim again — no latch, no `abandoned` flag. The
+   re-creation is then the ordinary path: the next `assert()` finds no prefixed block and calls
+   `claimByCreate()`, whose `open()` starts watching again.
 
 The controller-facing name is `Surface.idle()` — it takes the place of the `surface.clear()` call in
 `render()`'s clean-not-found branch — and `retire()` is the bridge primitive it reaches.
 
-The deletion in step 4 is not housekeeping. A fresh renderer reads `frame.json` as it starts, so a
-`close: true` frame left behind would end the next pane the instant it was born. Retire completes
-inside the owner's frame queue, so the unlink always lands before the frame that re-creates the
-pane, and the renderer already tolerates having no frame to read — that is its state before the
-first publish. `seq` keeps counting across panes within one process; only monotonicity matters, and
-a fresh file starting at a larger number is still monotonic.
+The two deletions in step 4 are not housekeeping. A fresh renderer reads `frame.json` as it starts,
+so a `close: true` frame left behind would end the next pane the instant it was born; and
+`geometry.json` is the dead pane's size — a line through a point the new pane was never at, whose
+row count a calibration then reads as the pane's own. Retire completes inside the owner's frame
+queue, so both unlinks always land before the frame that re-creates the pane, and the renderer
+already tolerates having no frame to read — that is its state before the first publish. `seq` keeps
+counting across panes within one process; only monotonicity matters, and a fresh file starting at a
+larger number is still monotonic.
 
-Two more resets belong to the same step, and both are invisible in a test that stubs the feed until
-the pane is actually re-created:
+**`create()` performs the same hand-back, not only `retire()`.** A pane also vanishes without a
+goodbye — a renderer crash, the human closing the floating block — and `claimByCreate()` is the one
+place every comeback passes through. So create deletes `geometry.json` and resets `reported` before
+it asks for the layer: a retire is only one of the two ways a pane comes back, and the next
+calibration must not read the previous pane's rows either way. (The file names and their removal
+live in `pane-protocol.mjs`, beside `writeFrame`/`writeGeometry`: `FRAME_FILE`, `GEOMETRY_FILE`,
+`removeFrame()`, `removeGeometry()` — one home, so the bridge never spells them out.)
+
+Three resets belong to the same step, and all are invisible in a test that stubs the feed until the
+pane is actually re-created:
 
 - **The watcher.** `open()` starts the geometry watcher on its first call only, so a retire that
   stopped it without reopening the feed would leave the re-created pane permanently deaf: no
@@ -225,6 +255,11 @@ the pane is actually re-created:
   `create()` puts every new layer at the default `bounds`. A comeback that kept the previous pane's
   solved height would solve a line from a point the pane is not at, and a realistic slope lands it
   on the minimum: a pane one or two rows tall. Create resets that height to `bounds[3]`.
+- **The re-render dedupe key.** `reported` is the last report the owner was told about, and reports
+  are compared by what they say rather than by their `seq` because a fresh renderer's counter starts
+  again. A comeback at the same bounds writes a report byte-identical to the dead pane's last one, so
+  a key left set would swallow it and the owner would never repaint at the pane it just made. The key
+  goes with the file, in `forgetGeometry()`.
 
 **Extension side.** The grace timer lives here, not in the bridge. The bridge is documented as
 having no timers, and that property is worth keeping: it is what makes it testable with an injected

@@ -197,8 +197,11 @@ function makeHarness({ window, whoami, jjRoot = "/repo", foreignWidget = false, 
           return ok({ layer_id: state.created.layerId, block_ids: [state.created.blockId], revision: 2 });
         }
         if (method === "session.set_block_label") {
-          // The pane's title IS its block label, so a relabel is what the tab paints next.
-          if (state.created) state.created.label = body.label;
+          // The pane's title IS its block label, so a relabel is what the tab paints next - and it
+          // is stored TRIMMED, exactly as the create above, because Rex trims every label it is
+          // given. A fake that kept a relabelled title verbatim would let a title that trims out of
+          // the registry key pass.
+          if (state.created) state.created.label = String(body.label ?? "").trim();
           return ok({ revision: 5 });
         }
         if (method === "session.close_layer") {
@@ -519,14 +522,23 @@ for (const [caseName, whoami] of [
   const secondLayer = h.state.created.layerId;
   assert.notEqual(secondLayer, firstLayer, "the re-created pane is a new layer");
   // The fresh pane reports its own size as its renderer starts, and the dead pane's report did not
-  // outlive the re-claim: `create()` clears it, so nothing here is solved from rows the new layer
-  // was never at. What arrives now is the new pane's first, real report.
+  // outlive the re-claim: `create()` clears it before the new layer exists. What arrives now is
+  // the new pane's first, real report - sixteen rows at the default bounds.
   h.report(60, rowsAt(PANE_BOUNDS[3]));
   await waitFor(() => h.methods("session.resize_layer").length === 4, "the new layer to be solved too");
   assert.equal(
     JSON.parse(h.methods("session.resize_layer")[2].at(-1)).layer_id,
     secondLayer,
     "the second pass resizes the pane that exists now",
+  );
+  // The assertion that carries the case's meaning: the second pass solves 0.2, which is where THIS
+  // pane's ten rows are (sixteen rows at the default 0.35, thirty at the 0.7 probe). A pass fed a
+  // report the new pane never made - ten rows measured against the 0.35 the new layer really is at
+  // - would solve 0.35 instead, and leave the pane sixteen rows tall for the rest of the session.
+  assert.equal(
+    JSON.parse(h.methods("session.resize_layer")[3].at(-1)).bounds[3],
+    0.2,
+    "the re-created pane is solved from its own rows, not from the dead pane's",
   );
   assert.deepEqual(h.warnings, []);
   await h.shutdown();
@@ -541,8 +553,11 @@ for (const [caseName, whoami] of [
 // requires.
 //
 // The report comes from inside the create (`reportOnCreate`), because that is the only moment a
-// fresh renderer's first report can be written: the bridge clears whatever the dead pane left
-// behind before the layer exists, so nothing on disk can predate the create.
+// fresh renderer's first report can be written: the bridge clears whatever a previous pane left
+// behind before the layer exists, so nothing on disk can predate the create. What the case asserts
+// is the solve that report produces: the probe at 0.7, the solved height of 0.2 that the pane's own
+// rows give (0.35 would be a solve fed by a report the pane never made), and the width that report
+// named, in the frame drawn for it.
 {
   const h = makeHarness({
     window: "window:adapter-preplaced",

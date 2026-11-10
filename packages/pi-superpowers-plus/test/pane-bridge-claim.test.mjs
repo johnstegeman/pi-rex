@@ -169,6 +169,9 @@ function bridge(fake, overrides = {}) {
 /** Let the relabel a publish asked for finish, since `publish` itself draws and returns. */
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
+/** The same, for a case whose fake holds its replies open: renames are chained, so a timer. */
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 // ---------- a labelled block in this window: silent, and nothing is created ----------
 {
   // The `result` envelope an older/other caller wraps the body in; the bare body the CLI prints
@@ -257,7 +260,6 @@ const settle = () => new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(await paneBridge.claim(), { role: "silent" });
   assert.equal(fake.count("session.close_layer"), 1);
   assert.equal(fake.body("session.new_layer").layout.block.label, OTHER_LABEL, "our pane carried our topic");
-  assert.equal(fake.count("session.close_layer"), 1);
   assert.deepEqual(fake.body("session.close_layer"), { session_id: SESSION, layer_id: "layer:mine" });
   // Losing a race is ordinary: the other process's widget is on screen.
   assert.deepEqual(warnings, []);
@@ -661,6 +663,113 @@ for (const body of [{}, { error: "internal: the session view broke" }, { windows
   assert.match(warnings[0], /title could not be set/);
   assert.match(warnings[0], /label was refused/);
   assert.deepEqual(readFrame(paneBridge.dir).lines, ["the next row"], "the widget is still drawing");
+}
+
+// ---------- two titles asked for in one tick: one rename at a time, and the last one wins ----------
+{
+  // A rename is a `rex` call of its own, so two frames published in the same tick would otherwise
+  // have both renames in flight at once - and Rex may apply the older one last, leaving the pane
+  // showing a title `currentLabel` has already moved past. Publishing the newer title again would
+  // then send nothing, because that is what `currentLabel` already says. Chaining each rename
+  // behind the one before it is what makes the title asked for LAST the one on screen.
+  const NEXT_LABEL = "Superpowers: the newer topic";
+  const fake = fakeRex({
+    "session.view": [ok(oneWindow([])), ok(oneWindow([block("block:b9", LABEL)]))],
+    "session.new_layer": newLayer("layer:mine", "block:b9"),
+    "session.set_block_label": ok({ revision: 9 }),
+  });
+  // The renames are held open long enough that two unchained ones would overlap, and what is
+  // counted is how many were ever in flight together.
+  let inFlight = 0;
+  let mostInFlight = 0;
+  const exec = async (cmd, args) => {
+    if (args[4] === "session.set_block_label") {
+      inFlight += 1;
+      mostInFlight = Math.max(mostInFlight, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      inFlight -= 1;
+    }
+    return fake.exec(cmd, args);
+  };
+  const { paneBridge, warnings } = bridge(fake, { exec });
+  paneBridge.publish(["row"], LABEL);
+  assert.deepEqual(await paneBridge.claim(), { role: "owner", blockId: "block:b9", layerId: "layer:mine" });
+
+  paneBridge.publish(["a row"], OTHER_LABEL);
+  paneBridge.publish(["a row"], NEXT_LABEL);
+  await wait(120);
+
+  assert.equal(fake.count("session.set_block_label"), 2, "both titles were sent, in turn");
+  assert.equal(mostInFlight, 1, "one rename in flight at a time, so Rex cannot apply them out of order");
+  assert.equal(fake.body("session.set_block_label", 0).label, OTHER_LABEL, "the first title asked for");
+  assert.equal(fake.body("session.set_block_label", 1).label, NEXT_LABEL, "the last title asked for is the last sent");
+  // And the title on the pane now is the newest one, so the next frame carrying it sends nothing.
+  paneBridge.publish(["a row"], NEXT_LABEL);
+  await wait(60);
+  assert.equal(fake.count("session.set_block_label"), 2, "the newest title is the one already on the pane");
+  assert.deepEqual(warnings, []);
+}
+
+// ---------- a refused relabel is retried by the next publish of the same title ----------
+{
+  // `currentLabel` moved to the new title before the reply arrived, so a failure that left it
+  // there would keep the shown title and `currentLabel` divergent for the life of the process: the
+  // pane keeps the old name, and re-publishing the title it never got would send nothing. The
+  // previous name goes back on a failure, so the next frame carrying that title tries again.
+  const fake = fakeRex({
+    "session.view": [ok(oneWindow([])), ok(oneWindow([block("block:b9", LABEL)]))],
+    "session.new_layer": newLayer("layer:mine", "block:b9"),
+    "session.set_block_label": [failed("bad_request: the label was refused"), ok({ revision: 9 })],
+  });
+  const { paneBridge, warnings } = bridge(fake);
+  paneBridge.publish(["row"], LABEL);
+  assert.deepEqual(await paneBridge.claim(), { role: "owner", blockId: "block:b9", layerId: "layer:mine" });
+
+  paneBridge.publish(["the next row"], OTHER_LABEL);
+  await settle();
+  await settle();
+  assert.equal(fake.count("session.set_block_label"), 1, "the first attempt was refused");
+
+  paneBridge.publish(["the next row"], OTHER_LABEL);
+  await settle();
+  await settle();
+  assert.equal(fake.count("session.set_block_label"), 2, "and the same title is retried, not skipped");
+  assert.equal(fake.body("session.set_block_label", 1).label, OTHER_LABEL, "the retry asks for the title again");
+
+  paneBridge.publish(["the next row"], OTHER_LABEL);
+  await settle();
+  await settle();
+  assert.equal(fake.count("session.set_block_label"), 2, "a title Rex accepted is not sent a third time");
+  assert.equal(warnings.length, 1, "the refusal cost one line, not one per frame");
+  assert.match(warnings[0], /title could not be set/);
+}
+
+// ---------- a topic-less title is no title at all: the guard lives in the publish ----------
+{
+  // A molecule with no topic yet titles as the bare prefix, and Rex's trim would store that as the
+  // registry key minus its space - a name no process can see. `publish` is the call that names the
+  // pane, so the guard lives there: the title is skipped in silence, the pane keeps the name it
+  // was born with, and the process's one warning is saved for a failure that is worth it.
+  const fake = fakeRex({
+    "session.view": [ok(oneWindow([])), ok(oneWindow([block("block:b9")]))],
+    "session.new_layer": newLayer("layer:mine", "block:b9"),
+  });
+  const { paneBridge, warnings } = bridge(fake);
+  paneBridge.publish(["row"], WIDGET_LABEL_PREFIX);
+  assert.deepEqual(await paneBridge.claim(), { role: "owner", blockId: "block:b9", layerId: "layer:mine" });
+
+  // And a frame that carries it again, now that the pane is live.
+  paneBridge.publish(["another row"], WIDGET_LABEL_PREFIX);
+  paneBridge.publish(["and another"], `${WIDGET_LABEL_PREFIX}  `);
+  await settle();
+  assert.equal(fake.count("session.set_block_label"), 0, "no rename was asked for");
+  assert.equal(
+    fake.body("session.new_layer").layout.block.label,
+    `${WIDGET_LABEL_PREFIX}widget`,
+    "the pane kept the birth label it was created under",
+  );
+  assert.deepEqual(readFrame(paneBridge.dir).lines, ["and another"], "and the frames are drawn anyway");
+  assert.deepEqual(warnings, [], "a widget without a topic is not a failure worth a line");
 }
 
 // ---------- a title without the prefix never renames the pane out of the registry ----------
