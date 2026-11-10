@@ -447,14 +447,14 @@ describe("createWorkspace — the repo's djo hooks", () => {
   /**
    * A `djo` that records what it was asked, where, and fails on demand.
    *
-   * The version probe answers 0 so the fixture is "installed"; `hook` exits with
-   * FAKE_DJO_HOOK_EXIT, and the stderr line it leaves behind is what the one
-   * warning has to quote.
+   * The version probe answers 0 so the fixture is "installed" unless
+   * FAKE_DJO_VERSION_EXIT says otherwise; `hook` exits with FAKE_DJO_HOOK_EXIT,
+   * and the stderr line it leaves behind is what the one warning has to quote.
    */
   const FAKE_DJO = `#!/bin/sh
 { printf 'cwd=%s' "$PWD"; for a in "$@"; do printf ' arg=%s' "$a"; done; printf '\\n'; } >> "$FAKE_DJO_LOG"
 case "$1" in
-  --version) exit 0 ;;
+  --version) exit "\${FAKE_DJO_VERSION_EXIT:-0}" ;;
   hook) echo "hook output" >&2; exit "\${FAKE_DJO_HOOK_EXIT:-0}" ;;
   copy-ignored) echo "copy output" >&2; exit "\${FAKE_DJO_COPY_EXIT:-0}" ;;
   *) exit 0 ;;
@@ -509,6 +509,7 @@ esac
     process.env.FAKE_DJO_LOG = logFile;
     delete process.env.FAKE_DJO_HOOK_EXIT;
     delete process.env.FAKE_DJO_COPY_EXIT;
+    delete process.env.FAKE_DJO_VERSION_EXIT;
     warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     printed = [warnSpy, vi.spyOn(console, "error").mockImplementation(() => {})];
     vi.resetModules();
@@ -522,14 +523,15 @@ esac
     delete process.env.FAKE_DJO_LOG;
     delete process.env.FAKE_DJO_HOOK_EXIT;
     delete process.env.FAKE_DJO_COPY_EXIT;
+    delete process.env.FAKE_DJO_VERSION_EXIT;
     for (const path of created) rmSync(path, { recursive: true, force: true });
     rmSync(binDir, { recursive: true, force: true });
     rmSync(repoDir, { recursive: true, force: true });
   });
 
   /** Create a workspace with the fresh module and track it for cleanup. */
-  async function createOne(agentId: string, pi: ExtensionAPI = realPi()) {
-    const ws = await mod.createWorkspace(pi, repoDir, agentId);
+  async function createOne(agentId: string, pi: ExtensionAPI = realPi(), caller = repoDir) {
+    const ws = await mod.createWorkspace(pi, caller, agentId);
     expect(ws).toBeDefined();
     created.push(ws!.path);
     return ws!;
@@ -635,5 +637,82 @@ esac
 
     expect(djoCalls()).toEqual([`cwd=${realpathSync(ws.path)} arg=hook arg=post-start`]);
     expect(warnings()).toEqual([]);
+  });
+
+  // `jj workspace list` QUOTES a name that needs it, so a caller in such a
+  // workspace lists as `"my feature" (current): …` — the name handed to djo must
+  // be the name, not jj's printing of it, or every spawn in that repo warns
+  // because `--from '"my feature"'` names no workspace.
+  it("passes a quoted caller name unquoted", async () => {
+    installFakeDjo();
+    const quotedRoot = mkdtempSync(join(tmpdir(), "pi-ws-quoted-"));
+    created.push(quotedRoot);
+    const quoted = join(quotedRoot, "my-feature");
+    jj(repoDir, "workspace", "add", quoted, "--name", "my feature");
+    // The fixture premise, pinned against the jj that is actually installed:
+    // without the quotes there is nothing to unquote and the case proves nothing.
+    expect(jj(quoted, "workspace", "list")).toContain('"my feature" (current):');
+
+    const ws = await createOne("djo-quoted", realPi(), quoted);
+
+    expect(djoCalls()).toEqual([
+      `cwd=${realpathSync(ws.path)} arg=hook arg=post-start`,
+      `cwd=${realpathSync(ws.path)} arg=copy-ignored arg=--from arg=my feature`,
+    ]);
+    expect(warnings()).toEqual([]);
+  });
+
+  // A name may contain the marker's own text: `a (current) b` lists as
+  // `"a (current) b": …`, and a marker search that stops at ` (current)` would
+  // read that sibling's line as a current workspace named `"a`.
+  it("does not let a sibling named like the marker steal the caller's name", async () => {
+    installFakeDjo();
+    const siblingRoot = mkdtempSync(join(tmpdir(), "pi-ws-marker-"));
+    created.push(siblingRoot);
+    const sibling = join(siblingRoot, "sibling");
+    jj(repoDir, "workspace", "add", sibling, "--name", "a (current) b");
+    expect(jj(repoDir, "workspace", "list").split("\n")[0]).toContain(" (current) b");
+
+    const ws = await createOne("djo-marker-sibling");
+
+    expect(djoCalls()).toEqual([
+      `cwd=${realpathSync(ws.path)} arg=hook arg=post-start`,
+      `cwd=${realpathSync(ws.path)} arg=copy-ignored arg=--from arg=default`,
+    ]);
+  });
+
+  // The marker is matched WITH its colon for this name: a caller genuinely named
+  // `x (current)` lists as `"x (current)" (current): …`, and only the delimited
+  // marker is the marker — the name's own text is followed by a quote.
+  it("reads a caller whose own name contains the marker", async () => {
+    installFakeDjo();
+    const markerRoot = mkdtempSync(join(tmpdir(), "pi-ws-named-marker-"));
+    created.push(markerRoot);
+    const named = join(markerRoot, "x-current");
+    jj(repoDir, "workspace", "add", named, "--name", "x (current)");
+    expect(jj(named, "workspace", "list")).toContain('"x (current)" (current):');
+
+    const ws = await createOne("djo-named-marker", realPi(), named);
+
+    expect(djoCalls()).toEqual([
+      `cwd=${realpathSync(ws.path)} arg=hook arg=post-start`,
+      `cwd=${realpathSync(ws.path)} arg=copy-ignored arg=--from arg=x (current)`,
+    ]);
+    expect(warnings()).toEqual([]);
+  });
+
+  // A `djo` that cannot say what it is is not a working one: no hook, no copy,
+  // and no output — the same silence a host without djo gets.
+  it("says nothing about a djo that cannot report its version", async () => {
+    installFakeDjo();
+    process.env.FAKE_DJO_VERSION_EXIT = "1";
+
+    const ws = await createOne("djo-unusable");
+
+    expect(existsSync(ws.path)).toBe(true);
+    expect(versionCalls().length).toBe(1); // it was asked once …
+    expect(djoCalls()).toEqual([]); // … and nothing followed
+    expect(warnings()).toEqual([]);
+    expect(printed[1]).not.toHaveBeenCalled();
   });
 });

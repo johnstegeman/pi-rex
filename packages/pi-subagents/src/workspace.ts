@@ -121,6 +121,15 @@ let djoVersion: boolean | undefined;
  * <description>`, so the caller's name is the text before the ` (current)`
  * marker — not the first field, and not the first line: the caller's workspace
  * is `default` only in a repo nobody has branched a workspace from.
+ *
+ * Two details of that printing matter. The marker is matched with its colon
+ * (` (current):`), because a workspace NAME may contain ` (current)` — a
+ * sibling called `a (current) b` lists as `"a (current) b": …`, and matching
+ * the marker alone would read that line as a current workspace named `"a` and
+ * hand it to `djo copy-ignored`. And jj quotes a name that needs it
+ * (`"my feature" (current): …`), so the name is unquoted before use: the
+ * quoted form names no workspace, and every spawn in such a repo would warn
+ * about a copy that could not run.
  */
 async function currentWorkspaceName(pi: ExtensionAPI, cwd: string): Promise<string | null> {
   let listing: string;
@@ -130,8 +139,18 @@ async function currentWorkspaceName(pi: ExtensionAPI, cwd: string): Promise<stri
     return null; // unreadable: the hook needs no source, so carry on without one
   }
   for (const line of listing.split("\n")) {
-    const marker = line.indexOf(" (current)");
-    if (marker > 0) return line.slice(0, marker).trim();
+    const marker = line.indexOf(" (current):");
+    if (marker <= 0) continue;
+    const printed = line.slice(0, marker).trim();
+    if (!printed.startsWith('"')) return printed;
+    try {
+      // jj escapes quotes and backslashes the way JSON does.
+      return JSON.parse(printed) as string;
+    } catch {
+      // A quoting style this parse does not know: the printed name is still a
+      // better source than nothing, and the copy it feeds is best effort.
+      return printed;
+    }
   }
   return null;
 }
