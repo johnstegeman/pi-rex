@@ -2274,12 +2274,17 @@ export default function piBeadsLean(pi: any) {
     ...beadsExposure(TOOL.molPour),
     label: "Beads molecule pour",
     description:
-      "Instantiate a proto formula as a persistent molecule (bd mol pour). Prints the root issue id from bd's output. Refuses when the workspace already has an unfinished molecule, naming it (root id, linked bead, progress) so the human can choose: carry on with it, or clear it with bd delete <root> --cascade --force. Repo-scoped like beads_create. A value containing a comma must be passed in the object form.",
+      "Instantiate a proto formula as a persistent molecule (bd mol pour). Prints the root issue id from bd's output. Refuses when the workspace already has an unfinished molecule, naming it (root id, linked bead, progress) so the human can choose: carry on with it, or clear it with bd delete <root> --cascade --force. A value containing a comma must be passed in the object form. Repo-scoped like beads_create.",
     parameters: {
       type: "object",
       properties: {
         proto: { type: "string", description: "Proto/formula id, e.g. superpowers-workflow" },
         vars: {
+          // A `description` beside `oneOf` is an annotation: it changes no validation, but it is
+          // the only copy pi's codemode declaration renders (it reads the property's own
+          // description, never a branch's), so it has to carry both forms on its own.
+          description:
+            "Variable name to value as an object, or comma-separated key=value pairs, e.g. topic=foo,owner=bar. A value containing a comma must use the object form.",
           oneOf: [
             { type: "string", description: "Comma-separated key=value pairs, e.g. topic=foo,owner=bar" },
             {

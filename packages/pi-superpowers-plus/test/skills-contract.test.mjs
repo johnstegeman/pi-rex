@@ -300,8 +300,9 @@ test("the brainstorming pour runs first and can refuse", () => {
 // every skill file, then pin the object form where the pour example lives.
 test('no shipped skill pours a topic through the comma-split string form', () => {
   const offenders = [];
+  // Every file `skillFiles()` yields — `.md` and `.js` alike: a script that emits the call
+  // teaches the same broken shape that prose does.
   for (const f of skillFiles()) {
-    if (!f.endsWith(".md")) continue;
     if (readFileSync(f, "utf8").includes('vars: "topic=')) offenders.push(f);
   }
   assert.deepEqual(offenders, [], 'a skill still teaches vars: "topic=<topic>", which a comma breaks');

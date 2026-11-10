@@ -110,6 +110,13 @@ test("beads_mol_pour declares vars as a string or an object of strings", () => {
     { type: "string" },
     "the object form admits string values only — bd --var cannot carry anything else",
   );
+  // The branch copy is what a direct-call model reads when it picks a form, so pin it too:
+  // the string branch must warn about the shape, the object branch about the comma.
+  assert.match(stringBranch.description ?? "", /key=value/, "the string branch says what it takes");
+  assert.match(objectBranch.description ?? "", /comma/, "the object branch says when to use it");
+  // pi's codemode declaration renders a property's comment from the property's OWN description;
+  // a branch description never reaches it. Without this the declaration loses its comment.
+  assert.match(vars.description ?? "", /comma|object/, "the vars property itself carries the guidance");
   assert.match(tool.description, /comma/, "the description names the comma hazard");
   assert.match(tool.description, /object form/, "the description says which form survives a comma");
 });
