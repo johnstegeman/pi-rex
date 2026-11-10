@@ -46,24 +46,84 @@ const oneWindow = (blocks, windowId = WINDOW, layerId = "layer:l1") =>
   viewOf([{ window_id: windowId, layers: [layer(blocks, layerId)] }]);
 const newLayer = (layerId, blockId) => ok({ layer_id: layerId, block_ids: [blockId], revision: 8 });
 
+/** The parsed `stdout` of a reply, or undefined when it is not the JSON object a body is. */
+function replyBodyOf(reply) {
+  if (typeof reply !== "object" || reply === null) return undefined;
+  try {
+    const parsed = JSON.parse(String(reply.stdout));
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * A fake `rex`: `routes` maps an API method to the body it answers with, one per call in array
  * form, the last repeating. A method with no route is a failure, so an unexpected call is visible
  * rather than silently answered. `calls` records `[cmd, ...args]` so a test can assert on the exact
  * invocation - including the JSON body the bridge built.
+ *
+ * REAL Rex reports the label it was given, so this fake keeps every label the bridge WROTE - a
+ * create's `layout.block.label`, a `set_block_label` payload - and paints the blocks it created with
+ * that label rather than with a friendly one from the route. A scenario's canned view says which
+ * blocks are in the tab and which have vanished; the label on OUR blocks comes from the bridge. A
+ * fake that answered with a prefixed label no matter what was sent would let a label that fails the
+ * registry key pass every case.
  */
 function fakeRex(routes) {
   const queues = new Map(Object.entries(routes).map(([method, replies]) => [method, [replies].flat()]));
   const calls = [];
+  /** The label this process wrote, per block id. A block it never wrote keeps its canned label. */
+  const written = new Map();
+
+  /** `body`, as Rex shows it: our own blocks wearing the label we sent them. */
+  function asRexShows(body) {
+    if (typeof body !== "object" || body === null) return body;
+    const shown = structuredClone(body);
+    const windows = Array.isArray(shown.windows)
+      ? shown.windows
+      : typeof shown.result === "object" && shown.result !== null && Array.isArray(shown.result.windows)
+        ? shown.result.windows
+        : [];
+    for (const window of windows) {
+      for (const layer of Array.isArray(window?.layers) ? window.layers : []) {
+        for (const painted of Array.isArray(layer?.blocks) ? layer.blocks : []) {
+          const label = written.get(painted?.block_id);
+          if (label !== undefined) painted.label = label;
+        }
+      }
+    }
+    return shown;
+  }
+
+  /** Remember the label a request wrote, keyed by the block it landed on. */
+  function remember(method, request, reply) {
+    if (typeof request !== "object" || request === null) return;
+    if (method === "session.set_block_label") {
+      written.set(request.block_id, request.label);
+      return;
+    }
+    if (method !== "session.new_layer") return;
+    const created = replyBodyOf(reply)?.block_ids;
+    const blockId = Array.isArray(created) ? created[0] : undefined;
+    const label = request.layout?.block?.label;
+    if (typeof blockId === "string" && typeof label === "string") written.set(blockId, label);
+  }
+
   const exec = async (cmd, args) => {
     calls.push([cmd, ...args]);
-    const queue = queues.get(args[4]);
-    if (queue === undefined) return failed(`unknown method ${args[4]}`);
+    const method = args[4];
+    const queue = queues.get(method);
+    if (queue === undefined) return failed(`unknown method ${method}`);
     // The last reply repeats: a scenario that reads the view more times than it listed is
     // still answered, rather than quietly failing for a reason the test did not intend.
     const reply = queue.length > 1 ? queue.shift() : queue[0];
     if (reply instanceof Error) throw reply;
-    return reply;
+    const request = typeof args[5] === "string" ? JSON.parse(args[5]) : undefined;
+    remember(method, request, reply);
+    if (method !== "session.view") return reply;
+    const body = replyBodyOf(reply);
+    return body === undefined ? reply : { ...reply, stdout: JSON.stringify(asRexShows(body)) };
   };
   return {
     exec,
@@ -125,7 +185,8 @@ const settle = () => new Promise((resolve) => setImmediate(resolve));
 
   // The request is the pane: this window, these bounds, unfocused, one labelled terminal whose
   // command is the renderer argv exactly as the caller gave it. No title has been published yet,
-  // so the block carries the bare prefix: the registry key before the sentence is known.
+  // so the block carries the bare prefix - the registry key itself, which `startsWith` accepts,
+  // rather than a trimmed spelling of it that would match nothing.
   assert.deepEqual(fake.body("session.new_layer"), {
     session_id: SESSION,
     window_id: WINDOW,
@@ -134,7 +195,7 @@ const settle = () => new Promise((resolve) => setImmediate(resolve));
     layout: {
       block: {
         flavor: "com.superlogical.terminal.shell",
-        label: WIDGET_LABEL_PREFIX.trimEnd(),
+        label: WIDGET_LABEL_PREFIX,
         options: { command: COMMAND, cwd: CWD, exit: { on_completion: true } },
       },
     },
@@ -464,6 +525,31 @@ for (const body of [{}, { error: "internal: the session view broke" }, { windows
   paneBridge.publish(["row"], LABEL);
   assert.deepEqual(await paneBridge.claim(), { role: "owner", blockId: "block:b9", layerId: "layer:mine" });
   assert.equal(fake.body("session.new_layer").layout.block.label, LABEL, "the created pane carries the title");
+  assert.deepEqual(warnings, []);
+}
+
+// ---------- a pane born before any title is published is still in the registry ----------
+{
+  // The first frame can arrive with no title at all - a molecule whose topic is not known yet. The
+  // block `create()` makes still has to satisfy the registry key, or this process's own
+  // verification read reports its pane as gone and gives the widget up, and a neighbour would not
+  // go silent on it either.
+  const fake = fakeRex({
+    "session.view": [ok(oneWindow([])), ok(oneWindow([block("block:b9")]))],
+    "session.new_layer": newLayer("layer:mine", "block:b9"),
+  });
+  const { paneBridge, warnings } = bridge(fake);
+  paneBridge.publish(["a row with no title"]);
+  const born = { role: "owner", blockId: "block:b9", layerId: "layer:mine" };
+  assert.deepEqual(await paneBridge.claim(), born, "the untitled pane verifies against the label it was born with");
+  assert.deepEqual(await paneBridge.assert(), born, "and the next trigger still owns it");
+  assert.equal(fake.count("session.new_layer"), 1, "one pane, never a second one");
+  assert.equal(fake.count("session.close_layer"), 0, "and the pane it made was never given up");
+
+  // And a second process in the same tab sees that untitled pane for what it is.
+  const neighbour = bridge(fake, { pid: 105 });
+  assert.deepEqual(await neighbour.paneBridge.claim(), { role: "silent" }, "a neighbour goes silent on it");
+  assert.equal(fake.count("session.new_layer"), 1, "and makes no pane of its own");
   assert.deepEqual(warnings, []);
 }
 

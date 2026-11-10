@@ -178,8 +178,15 @@ export function createPaneBridge(settings = {}) {
     geometryTimeout = GEOMETRY_TIMEOUT,
   } = settings;
 
-  /** The name the pane carries: its title, until a frame with a topic renames it. */
-  let currentLabel = labelPrefix.trimEnd();
+  /**
+   * The name the pane carries: its title, until a frame with a topic renames it.
+   *
+   * The bare PREFIX, trailing space and all - not the trimmed one - because this is what `create()`
+   * writes as the block's label, and `labelledBlocks` asks `startsWith(labelPrefix)`: a born pane
+   * that spelled it `Superpowers:` would match nothing, and this process would read its own pane as
+   * gone and abandon the widget on the verification read.
+   */
+  let currentLabel = labelPrefix;
   /** Our pane, once one exists: the ids that verify it and close it. */
   let own = null;
   /** A pane that could not be made. Nothing about that mends by asking again. */

@@ -324,9 +324,9 @@ for (const [caseName, whoami] of [
   assert.equal(request.window_id, "window:adapter-owner", "the pane belongs to this tab");
   assert.equal(request.focus, false, "the widget never steals focus");
   assert.deepEqual(request.bounds, PANE_BOUNDS, "the pane sits where the design puts it");
-  // No frame has carried a title yet, so the block is labelled with the bare registry prefix -
-  // the name it can never lose.
-  assert.equal(request.layout.block.label, WIDGET_LABEL_PREFIX.trimEnd(), "the registry label");
+  // No frame has carried a title yet, so the block wears the bare registry prefix - the key itself,
+  // trailing space and all, because a trimmed spelling would match nothing in the registry.
+  assert.equal(request.layout.block.label, WIDGET_LABEL_PREFIX, "the registry label");
   assert.equal(request.layout.block.flavor, "com.superlogical.terminal.shell");
   assert.deepEqual(request.layout.block.options.exit, { on_completion: true }, "the pane leaves with its renderer");
 
