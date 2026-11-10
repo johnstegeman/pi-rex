@@ -89,6 +89,31 @@ for (const tool of ["beads_create", "beads_update"]) {
   );
 }
 
+// `bd mol pour --var` is a repeatable key=value with no quoting, so the string form splits on
+// every comma a VALUE contains. The schema therefore has to offer the object form too, and the
+// description has to say which one survives a comma — otherwise the fix in `parseMolVars` is
+// unreachable through a validated tool call.
+test("beads_mol_pour declares vars as a string or an object of strings", () => {
+  const tool = registeredTools.find((t) => t.name === "beads_mol_pour");
+  assert.ok(tool, "the registration capture saw beads_mol_pour");
+  const vars = tool.parameters?.properties?.vars;
+  assert.ok(vars, "beads_mol_pour declares a vars parameter");
+  // The flat `{ type: "string" }` was the whole gap: nothing but a string could pass validation.
+  assert.equal(vars.type, undefined, "vars must not be declared as a bare string any more");
+  assert.ok(Array.isArray(vars.oneOf), "vars carries oneOf");
+  const stringBranch = vars.oneOf.find((b) => b?.type === "string");
+  const objectBranch = vars.oneOf.find((b) => b?.type === "object");
+  assert.ok(stringBranch, "vars offers the comma-separated string form");
+  assert.ok(objectBranch, "vars offers the object form");
+  assert.deepEqual(
+    objectBranch.additionalProperties,
+    { type: "string" },
+    "the object form admits string values only — bd --var cannot carry anything else",
+  );
+  assert.match(tool.description, /comma/, "the description names the comma hazard");
+  assert.match(tool.description, /object form/, "the description says which form survives a comma");
+});
+
 // Fields that exist only on beads_create. There is no update counterpart, so passing one
 // to beads_update is unusable on a direct call (pi holds the model to the schema; whether an
 // undeclared key even arrives depends on the provider) and rejected by the tool's own guard

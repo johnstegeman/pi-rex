@@ -2274,12 +2274,21 @@ export default function piBeadsLean(pi: any) {
     ...beadsExposure(TOOL.molPour),
     label: "Beads molecule pour",
     description:
-      "Instantiate a proto formula as a persistent molecule (bd mol pour). Prints the root issue id from bd's output. Refuses when the workspace already has an unfinished molecule, naming it (root id, linked bead, progress) so the human can choose: carry on with it, or clear it with bd delete <root> --cascade --force. Repo-scoped like beads_create.",
+      "Instantiate a proto formula as a persistent molecule (bd mol pour). Prints the root issue id from bd's output. Refuses when the workspace already has an unfinished molecule, naming it (root id, linked bead, progress) so the human can choose: carry on with it, or clear it with bd delete <root> --cascade --force. Repo-scoped like beads_create. A value containing a comma must be passed in the object form.",
     parameters: {
       type: "object",
       properties: {
         proto: { type: "string", description: "Proto/formula id, e.g. superpowers-workflow" },
-        vars: { type: "string", description: "Comma-separated key=value pairs, e.g. topic=foo,owner=bar" },
+        vars: {
+          oneOf: [
+            { type: "string", description: "Comma-separated key=value pairs, e.g. topic=foo,owner=bar" },
+            {
+              type: "object",
+              additionalProperties: { type: "string" },
+              description: "Variable name to value; use this form when a value may contain a comma",
+            },
+          ],
+        },
         repo: { type: "string", description: "Target repo (folder name or id prefix); defaults to the session cwd's repo" },
       },
       required: ["proto"],

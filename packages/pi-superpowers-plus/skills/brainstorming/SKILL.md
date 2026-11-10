@@ -34,7 +34,7 @@ on screen *before* you read any file, run any command, or look at the project in
 This is not a judgement call and it has no exception: an existing bead or epic does not
 release you from pouring:
 
-  beads_mol_pour({ proto: "superpowers-workflow", vars: "topic=<topic>" })
+  beads_mol_pour({ proto: "superpowers-workflow", vars: { topic: "<topic>" } })
 
 **If the pour refuses**, nothing was poured: this workspace already has a molecule, and the refusal
 names it — its root id, the bead it is linked to, and how far along it is. Stop, bring the refusal
