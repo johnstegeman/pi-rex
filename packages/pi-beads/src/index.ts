@@ -939,6 +939,45 @@ export default function piBeadsLean(pi: any) {
     return { steps, stepToGate };
   }
 
+  // The ONE place the `vars` parameter becomes `--var` fragments: the real pour and
+  // molKeyToId's dry run are both built from this array, so the two cannot diverge.
+  //
+  // `bd mol pour --var` is a repeatable key=value with no quoting, so a comma inside a
+  // value is indistinguishable from a pair separator. The string form therefore keeps
+  // splitting on commas, and a fragment that yields no '=' is rejected HERE — naming
+  // the fragment and the object form — instead of reaching bd, where it fails as
+  // `invalid variable format 'PR flow'` or silently truncates the topic.
+  function parseMolVars(vars: unknown): string[] | { error: string } {
+    if (vars === undefined || vars === null || vars === "") return [];
+    if (typeof vars === "string") {
+      const pairs: string[] = [];
+      for (const raw of vars.split(",")) {
+        const fragment = raw.trim();
+        if (fragment === "") continue;
+        if (!fragment.includes("="))
+          return {
+            error:
+              `vars is comma-separated key=value pairs, so a comma inside a value splits it: ` +
+              `"${fragment}" has no "=". Pass vars as an object instead, e.g. {"topic": "Design a, b"}`,
+          };
+        pairs.push(fragment);
+      }
+      return pairs;
+    }
+    if (typeof vars === "object" && !Array.isArray(vars)) {
+      const pairs: string[] = [];
+      for (const [key, value] of Object.entries(vars as Record<string, unknown>)) {
+        // --var cannot carry anything but text, and String(3) would hide the mistake
+        if (typeof value !== "string")
+          return { error: `vars.${key} must be a string, got ${typeof value}.` };
+        pairs.push(`${key}=${value}`);
+      }
+      return pairs;
+    }
+    const kind = Array.isArray(vars) ? "array" : typeof vars;
+    return { error: `vars must be a string or an object of strings, got ${kind}.` };
+  }
+
   // Resolve formula step/gate keys -> runtime ids AFTER a pour. All reads run against the
   // owning repo `dir` (freshest data, avoids umbrella aggregation staleness). Returns null
   // whenever the map is incomplete — the caller then hard-fails WITHOUT partial labels.
@@ -2251,6 +2290,10 @@ export default function piBeadsLean(pi: any) {
       const target = resolveCreateTarget(params?.repo, "pour");
       if ("error" in target) return textResult(target.error);
       const repoDir = target.dir;
+      // Parsed before any probe: invalid vars must never reach bd.
+      const parsed = parseMolVars(params?.vars);
+      if (!Array.isArray(parsed)) return textResult(parsed.error);
+      const varPairs: string[] = parsed;
       const wsKey = await resolveWorkspaceKey(activeCwd);
       const probe = await probeWorkspaceMolecules(wsKey, repoDir);
       if (!probe.failed && probe.molecules.length > 0) {
@@ -2265,8 +2308,6 @@ export default function piBeadsLean(pi: any) {
       const guardNote = probe.failed
         ? "\nworkspace molecule check failed — poured without the duplicate guard"
         : "";
-      const varPairs = String(params.vars ?? "")
-        .split(",").map((s: string) => s.trim()).filter(Boolean);
       const args = ["mol", "pour", String(params.proto)];
       for (const pair of varPairs) args.push("--var", pair);
       const r = await bd(args, repoDir);
