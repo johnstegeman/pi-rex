@@ -6,11 +6,21 @@
 // destroyed committed stack, a clobbered bookmark) are all jj behaviour, and a
 // stub would prove nothing about them.
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   cleanupWorkspace,
   createWorkspace,
@@ -22,6 +32,54 @@ import {
 
 const jj = (cwd: string, ...args: string[]) =>
   execFileSync("jj", args, { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+
+/**
+ * The whole file runs on a PATH this file builds itself: two binaries, no `djo`.
+ *
+ * `createWorkspace` runs the destination repo's `djo` hooks on every copy it
+ * makes, and `djo` is the human's tool — not a dependency of this package. With
+ * the inherited PATH, a host that has one (this machine does) runs the host's
+ * `djo hook post-start` and `copy-ignored` against a throwaway repo in every case
+ * below, while a host without one exercises a different path altogether: the
+ * suite would be testing the machine, not the module. One directory holding a
+ * `jj` symlink gives every host the same answer — no djo, so preparation is inert
+ * — and the cases that DO need a `djo` prepend their own fixture, which is then
+ * the only binary that can answer.
+ *
+ * `git` is the one other entry, and it is not optional: `jj workspace add` in a
+ * colocated repo shells out to the git process on PATH. Both are resolved once,
+ * from the host PATH, before the override.
+ *
+ * A missing `jj` or `git` is a failure stated in words, never a skip: the suite
+ * would otherwise pass by testing nothing.
+ */
+function requireOnPath(bin: string): string {
+  try {
+    const found = execFileSync("bash", ["-c", `command -v ${bin}`], { encoding: "utf-8" }).trim();
+    if (found !== "") return found;
+  } catch {
+    // fall through to the explicit error
+  }
+  throw new Error(`${bin} is required for this suite: workspace isolation IS jj behaviour`);
+}
+/** The isolated PATH entry: `jj`, the `git` it shells out to, and nothing else. */
+const jjOnlyBin = mkdtempSync(join(tmpdir(), "pi-ws-bin-"));
+for (const bin of ["jj", "git"]) symlinkSync(requireOnPath(bin), join(jjOnlyBin, bin));
+
+let hostPath: string | undefined;
+beforeEach(() => {
+  hostPath = process.env.PATH;
+  process.env.PATH = jjOnlyBin;
+});
+afterEach(() => {
+  // Assigning the string "undefined" when PATH was unset is not the same thing as
+  // having no PATH: delete the variable instead.
+  if (hostPath === undefined) delete process.env.PATH;
+  else process.env.PATH = hostPath;
+});
+afterAll(() => {
+  rmSync(jjOnlyBin, { recursive: true, force: true });
+});
 
 /**
  * Minimal stand-in for pi.exec(): runs the command for real, and — like the
@@ -469,12 +527,17 @@ esac
     process.env.PATH = `${binDir}:${savedPath}`;
   }
 
-  /** The real PATH minus every directory holding a `djo`: absent means absent. */
+  /**
+   * The PATH with no `djo` in it.
+   *
+   * Absence needs no derivation here: the file-level fixture path IS a `jj`
+   * symlink and nothing else (see the top of this file). Filtering the host PATH
+   * down to directories that hold no `djo` would also drop `jj` on a host where
+   * both share a bin directory, leaving the case unable to create the workspace
+   * it is meant to observe.
+   */
   function pathWithoutDjo(): string {
-    return (savedPath ?? "")
-      .split(":")
-      .filter((dir) => dir && !existsSync(join(dir, "djo")))
-      .join(":");
+    return jjOnlyBin;
   }
 
   /** Every recorded djo call, oldest first, minus the once-per-process probe. */
@@ -588,6 +651,27 @@ esac
     expect(printed[1]).not.toHaveBeenCalled();
   });
 
+  // The caller's workspace name is only ever consumed by `djo copy-ignored --from`,
+  // and reading it is a `jj workspace list` child process. Without djo nothing can
+  // read the result, so the spawn must not happen at all.
+  it("does not probe the caller's workspace name without djo", async () => {
+    process.env.PATH = pathWithoutDjo();
+    const real = realPi();
+    const commands: string[] = [];
+    const recording = {
+      exec: vi.fn(async (command: string, args: string[], options?: { cwd?: string; timeout?: number }) => {
+        commands.push(`${command} ${args.join(" ")}`);
+        return real.exec(command, args, options);
+      }),
+    } as unknown as ExtensionAPI;
+
+    const ws = await createOne("no-djo-no-name", recording);
+
+    expect(existsSync(ws.path)).toBe(true);
+    expect(commands.filter((line) => line === "jj workspace list")).toEqual([]);
+    expect(warnings()).toEqual([]);
+  });
+
   it("warns once about a failing hook and still returns the workspace", async () => {
     installFakeDjo();
     process.env.FAKE_DJO_HOOK_EXIT = "1";
@@ -659,6 +743,29 @@ esac
       `cwd=${realpathSync(ws.path)} arg=hook arg=post-start`,
       `cwd=${realpathSync(ws.path)} arg=copy-ignored arg=--from arg=my feature`,
     ]);
+    expect(warnings()).toEqual([]);
+  });
+
+  // A quoting style this parse does not know is NOT a workspace name. jj's printed
+  // text handed to `djo copy-ignored --from` names no workspace, so every spawn in
+  // such a repo would fail the copy and warn about it; no name copies nothing, and
+  // the hook — which needs no source — still runs.
+  it("skips the copy when a quoted caller name cannot be unquoted", async () => {
+    installFakeDjo();
+    const real = realPi();
+    const unparseable = {
+      exec: vi.fn(async (command: string, args: string[], options?: { cwd?: string; timeout?: number }) => {
+        const result = await real.exec(command, args, options);
+        if (command === "jj" && args.join(" ") === "workspace list") {
+          return { ...result, stdout: '"broken (current): /tmp/x abc def\n' };
+        }
+        return result;
+      }),
+    } as unknown as ExtensionAPI;
+
+    const ws = await createOne("djo-bad-quote", unparseable);
+
+    expect(djoCalls()).toEqual([`cwd=${realpathSync(ws.path)} arg=hook arg=post-start`]);
     expect(warnings()).toEqual([]);
   });
 

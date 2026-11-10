@@ -2060,6 +2060,7 @@ test("single-repo: beads_mol_pour stamps step:<key> on every step and gate", asy
   const s = await openSession("single", repoDir);
   resetLog();
   const r = await s.byName.get("beads_mol_pour").execute("c", { proto: "superpowers-workflow", vars: "topic=whatever" });
+
   assert.ok(okResult(r), JSON.stringify(r));
   assert.match(r.content[0].text, /Root issue: proj-m1/);
   assert.doesNotMatch(r.content[0].text, /workspace molecule check failed/);
@@ -2084,6 +2085,65 @@ test("single-repo: beads_mol_pour stamps step:<key> on every step and gate", asy
   assertNoInvocation(["update", "proj-m1", "--add-label", "step:superpowers-workflow"]);
   findInvocation(["mol", "pour", "superpowers-workflow", "--var", "topic=whatever", "--dry-run"]);
   assert.equal(invocations().filter((inv) => inv[0] === "update").length, 16);
+});
+
+// The parse has to be the first thing execute does, not merely the first thing after
+// the topology probe: `ensureTopology()` runs `bd info`/`bd where` whenever the
+// topology is not resolved yet, so on a cold or stale session an invalid value
+// would cost bd invocations before the error the caller needs. A session that was
+// never started (no session_start, hence no resolved topology) is that cold case.
+test("single-repo: beads_mol_pour parses vars before the topology probe", async () => {
+  process.env.FAKE_BD_MODE = "single";
+  const s = makePi();
+  resetLog();
+  const r = await s.byName.get("beads_mol_pour").execute("c", {
+    proto: "superpowers-workflow",
+    vars: "=x",
+  });
+  assert.match(r?.content?.[0]?.text ?? "", /has an empty key/);
+  assert.equal(invocations().length, 0, `bd must not run: ${JSON.stringify(invocations())}`);
+});
+
+// `=x` names no variable: bd answers `invalid variable format` for it, one layer
+// away from the caller's actual mistake.
+test("single-repo: beads_mol_pour rejects a string var with an empty key", async () => {
+  const s = await openSession("single", repoDir);
+  resetLog();
+  const r = await s.byName.get("beads_mol_pour").execute("c", {
+    proto: "superpowers-workflow",
+    vars: "=x",
+  });
+  assert.match(
+    r?.content?.[0]?.text ?? "",
+    /vars is comma-separated key=value pairs, so a comma inside a value splits it: "=x" has an empty key\. Pass vars as an object instead, e\.g\. \{"topic": "Design a, b"\}/,
+  );
+  assert.equal(invocations().length, 0, `bd must not run: ${JSON.stringify(invocations())}`);
+});
+
+// The object form is the documented way around the comma split, so its keys and
+// values have to arrive as the same pair the string form would have produced.
+test("single-repo: beads_mol_pour trims a padded object key and value", async () => {
+  const s = await openSession("single", repoDir);
+  resetLog();
+  const r = await s.byName.get("beads_mol_pour").execute("c", {
+    proto: "superpowers-workflow",
+    vars: { " topic ": " x " },
+  });
+  assert.ok(okResult(r), JSON.stringify(r));
+  assert.deepEqual(pourFragments(), { real: ["topic=x"], dry: ["topic=x"] });
+});
+
+// Trimming is what can empty a key, so the object form needs the same rejection:
+// forwarded, `--var " =x"` is a variable bd cannot name.
+test("single-repo: beads_mol_pour rejects an object key that trims to nothing", async () => {
+  const s = await openSession("single", repoDir);
+  resetLog();
+  const r = await s.byName.get("beads_mol_pour").execute("c", {
+    proto: "superpowers-workflow",
+    vars: { "   ": "x" },
+  });
+  assert.match(r?.content?.[0]?.text ?? "", /has an empty key/);
+  assert.equal(invocations().length, 0, `bd must not run: ${JSON.stringify(invocations())}`);
 });
 
 test("single-repo: beads_mol_pour fails loudly when the step map is incomplete", async () => {

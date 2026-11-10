@@ -111,6 +111,12 @@ const DJO_COPY_TIMEOUT_MS = 15_000;
  * usual answer is "no" and the caller must hear nothing about it. Asking once
  * keeps a host without djo from spawning a failing process probe for every
  * workspace it creates.
+ * Both answers are cached for the life of the process, deliberately: a `djo`
+ * installed mid-session stays invisible until the process restarts, and the
+ * 5-second probe can also lose a cold-start race against a `djo` that is still
+ * coming up. Neither is worth a second probe: re-asking per workspace would spawn
+ * a child process on every isolated spawn, on every host, to serve a tool that is
+ * normally absent. The fix for a mid-session install is a restart.
  */
 let djoVersion: boolean | undefined;
 
@@ -129,7 +135,8 @@ let djoVersion: boolean | undefined;
  * hand it to `djo copy-ignored`. And jj quotes a name that needs it
  * (`"my feature" (current): …`), so the name is unquoted before use: the
  * quoted form names no workspace, and every spawn in such a repo would warn
- * about a copy that could not run.
+ * about a copy that could not run. An unquote that fails answers `null`, for
+ * the same reason: the printed text names no workspace either.
  */
 async function currentWorkspaceName(pi: ExtensionAPI, cwd: string): Promise<string | null> {
   let listing: string;
@@ -147,9 +154,11 @@ async function currentWorkspaceName(pi: ExtensionAPI, cwd: string): Promise<stri
       // jj escapes quotes and backslashes the way JSON does.
       return JSON.parse(printed) as string;
     } catch {
-      // A quoting style this parse does not know: the printed name is still a
-      // better source than nothing, and the copy it feeds is best effort.
-      return printed;
+      // A quoting style this parse does not know. jj's printed text is not a
+      // workspace name: handed to `djo copy-ignored --from` it fails on every
+      // spawn in such a repo and warns about it. No name copies nothing and warns
+      // about nothing, while the hook — which needs no source — still runs.
+      return null;
     }
   }
   return null;
@@ -185,9 +194,13 @@ async function runDjo(pi: ExtensionAPI, cwd: string, args: string[], timeout: nu
  * ignored files over from the workspace the copy was made from.
  *
  * Silent and inert without `djo`: no output, no warning, and the caller gets the
- * same unprepared copy it always got.
+ * same unprepared copy it always got. Even the source workspace's name is not
+ * looked up then — that probe is a jj child process, and nothing would use it.
+ *
+ * Takes the CALLER's cwd, not the workspace path, because the name it copies
+ * ignored files FROM is the workspace the caller is in.
  */
-async function prepareWorkspace(pi: ExtensionAPI, path: string, sourceName: string | null): Promise<void> {
+async function prepareWorkspace(pi: ExtensionAPI, path: string, cwd: string): Promise<void> {
   if (djoVersion === undefined) {
     try {
       const probe = await pi.exec("djo", ["--version"], { cwd: path, timeout: 5000 });
@@ -197,6 +210,10 @@ async function prepareWorkspace(pi: ExtensionAPI, path: string, sourceName: stri
     }
   }
   if (!djoVersion) return;
+
+  // Only now, with a working `djo` in hand: this is a `jj workspace list` child
+  // process, and without djo nothing will ever read the name.
+  const sourceName = await currentWorkspaceName(pi, cwd);
 
   // In the new workspace, never the caller's: the hook prepares the copy the
   // agent will use, and a source-directory run would prepare the wrong tree.
@@ -240,11 +257,6 @@ export async function createWorkspace(
     // Rooted at @-, never at the working copy: the caller's uncommitted edit
     // must not leak into an isolated agent's copy.
     await jj(pi, cwd, ["workspace", "add", path, "--name", name, "-r", "@-"], 30000);
-    // The add copies tracked files and nothing else. The repo's own preparation
-    // is what makes the copy usable; it warns rather than throwing, so a broken
-    // hook cannot turn a created workspace into a failed spawn.
-    await prepareWorkspace(pi, path, await currentWorkspaceName(pi, cwd));
-    return { path, name, bookmark, baseChange, workPath: subdir ? join(path, subdir) : path };
   } catch {
     // A failed `add` can still have registered the workspace and created its
     // directory — a timeout kills jj, not what it already wrote — and nothing
@@ -259,6 +271,21 @@ export async function createWorkspace(
     rmSync(path, { recursive: true, force: true });
     return undefined;
   }
+
+  // The repo's own preparation is ADVISORY, and it runs outside the try above by
+  // construction: that catch forgets the workspace, so a throw here — impossible
+  // today, every await inside is wrapped — can never turn a warning-path bug into
+  // a created workspace the caller never hears about. The extra guard keeps it
+  // that way even if the code inside stops being throw-free.
+  try {
+    // The add copies tracked files and nothing else. The repo's own preparation
+    // is what makes the copy usable; it warns rather than throwing, so a broken
+    // hook cannot turn a created workspace into a failed spawn.
+    await prepareWorkspace(pi, path, cwd);
+  } catch {
+    /* preparation is best effort; the workspace exists and is usable either way */
+  }
+  return { path, name, bookmark, baseChange, workPath: subdir ? join(path, subdir) : path };
 }
 
 /**

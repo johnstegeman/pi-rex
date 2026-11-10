@@ -944,35 +944,64 @@ export default function piBeadsLean(pi: any) {
   //
   // `bd mol pour --var` is a repeatable key=value with no quoting, so a comma inside a
   // value is indistinguishable from a pair separator. The string form therefore keeps
-  // splitting on commas, and a fragment that yields no '=' is rejected HERE — naming
-  // the fragment and the object form — instead of reaching bd, where it fails as
-  // `invalid variable format 'PR flow'` or silently truncates the topic.
-  function parseMolVars(vars: unknown): string[] | { error: string } {
-    if (vars === undefined || vars === null || vars === "") return [];
+  // splitting on commas, and a fragment that yields no usable key=value pair is rejected
+  // HERE — naming the fragment and the object form — instead of reaching bd, where it
+  // fails as `invalid variable format 'PR flow'` or silently truncates the topic.
+  //
+  // Callers run this FIRST in the tool, before any probe (see beads_mol_pour): a value
+  // it rejects must cost no bd invocation at all, on a cold topology as much as a warm
+  // one.
+  //
+  // The result is an explicit union rather than a bare array: an array return would
+  // force the caller to discriminate on `Array.isArray`, and a third return shape
+  // added later would fall through to "no vars" and silently drop every pair.
+  type MolVarsParse = { pairs: string[] } | { error: string };
+  //
+  // One sentence for every rejected fragment, whichever form produced it — the
+  // string form split on a comma, or an object key read verbatim — because the
+  // requirement it states (a fragment is `key=value`) is the same and so is the
+  // remedy (the object form). `why` is the one clause that differs: what the
+  // offending fragment actually got wrong.
+  function varsFragmentError(fragment: string, why: string): { error: string } {
+    return {
+      error:
+        `vars is comma-separated key=value pairs, so a comma inside a value splits it: ` +
+        `"${fragment}" ${why}. Pass vars as an object instead, e.g. {"topic": "Design a, b"}`,
+    };
+  }
+  function parseMolVars(vars: unknown): MolVarsParse {
+    if (vars === undefined || vars === null || vars === "") return { pairs: [] };
     if (typeof vars === "string") {
       const pairs: string[] = [];
       for (const raw of vars.split(",")) {
         const fragment = raw.trim();
         if (fragment === "") continue;
-        if (!fragment.includes("="))
-          return {
-            error:
-              `vars is comma-separated key=value pairs, so a comma inside a value splits it: ` +
-              `"${fragment}" has no "=". Pass vars as an object instead, e.g. {"topic": "Design a, b"}`,
-          };
+        const eq = fragment.indexOf("=");
+        if (eq === -1) return varsFragmentError(fragment, 'has no "="');
+        // `=x` has no key: bd would read it as one variable with an empty name
+        // and answer `invalid variable format`, a layer further from the cause
+        // than this rejection is.
+        if (fragment.slice(0, eq).trim() === "") return varsFragmentError(fragment, "has an empty key");
         pairs.push(fragment);
       }
-      return pairs;
+      return { pairs };
     }
     if (typeof vars === "object" && !Array.isArray(vars)) {
       const pairs: string[] = [];
-      for (const [key, value] of Object.entries(vars as Record<string, unknown>)) {
+      for (const [rawKey, rawValue] of Object.entries(vars as Record<string, unknown>)) {
         // --var cannot carry anything but text, and String(3) would hide the mistake
-        if (typeof value !== "string")
-          return { error: `vars.${key} must be a string, got ${typeof value}.` };
+        if (typeof rawValue !== "string")
+          return { error: `vars.${rawKey} must be a string, got ${typeof rawValue}.` };
+        // Both sides are trimmed: `{" topic ": " x "}` is the same pair as
+        // `topic=x`, and forwarded verbatim it would name a key bd never defined.
+        const key = rawKey.trim();
+        const value = rawValue.trim();
+        // Only trimming can empty a key here, so this is the same rejection the
+        // string form's `=x` gets.
+        if (key === "") return varsFragmentError(`${key}=${value}`, "has an empty key");
         pairs.push(`${key}=${value}`);
       }
-      return pairs;
+      return { pairs };
     }
     const kind = Array.isArray(vars) ? "array" : typeof vars;
     return { error: `vars must be a string or an object of strings, got ${kind}.` };
@@ -2299,15 +2328,18 @@ export default function piBeadsLean(pi: any) {
       required: ["proto"],
     },
     async execute(_id: string, params: any, _signal?: any, _onUpdate?: any, ctx?: any) {
+      // Vars are parsed before ANYTHING else in this tool — above the topology probe
+      // and the proto check. `ensureTopology()` runs `bd info`/`bd where` whenever the
+      // topology is not resolved yet, so anything it precedes is only bd-free on a
+      // warm session; invalid vars must cost no bd call on a cold one either.
+      const parsed = parseMolVars(params?.vars);
+      if ("error" in parsed) return textResult(parsed.error);
+      const varPairs = parsed.pairs;
       await ensureTopology();
       if (!params?.proto) return textResult("proto is required");
       const target = resolveCreateTarget(params?.repo, "pour");
       if ("error" in target) return textResult(target.error);
       const repoDir = target.dir;
-      // Parsed before any probe: invalid vars must never reach bd.
-      const parsed = parseMolVars(params?.vars);
-      if (!Array.isArray(parsed)) return textResult(parsed.error);
-      const varPairs: string[] = parsed;
       const wsKey = await resolveWorkspaceKey(activeCwd);
       const probe = await probeWorkspaceMolecules(wsKey, repoDir);
       if (!probe.failed && probe.molecules.length > 0) {
