@@ -171,13 +171,19 @@ Consequences, all deliberate:
 - The `allDone` branch — `✓ Superpowers: <topic> — finished` — becomes an **empty body**. With the
   title already naming the topic, a one-line body repeating it is the redundancy this change
   exists to remove, and "finished" is exactly the state whose pane should go away (§1.4).
-- The `done/total` fraction no longer appears anywhere. The per-step rows carry the progress, and
-  the title carries the topic; if the fraction turns out to be missed, it is a change to the title
-  with its own decision, not something to smuggle back into the body. *(Flagged for review — this
-  is the one piece of information this design drops, and it is the human's call.)*
+- The `done/total` fraction no longer appears anywhere. **Settled:** the human asked for the title
+  `Superpowers: <topic>` and nothing else, so the fraction is dropped with the phase rather than
+  moved into the title. The per-step rows still carry the progress.
 
 The rows' existing pinned-row behaviour, the `+N more…` tail and the width truncation are
 untouched.
+
+**An empty body is never a frame.** The controller asks the surface to retire whenever the body it
+would publish has no rows, and that is one condition, not three: the clean-not-found path, an
+all-done molecule (`allDone` now renders nothing), and a state that resolves to zero rows all arrive
+at `surface.idle()`. Publishing an empty array is not a publish at all — it draws nothing, creates
+nothing, and does not cancel a pending retirement. The rule the pane's birth already followed
+tightens to match: **a pane is born on the first frame that has a row**, never on an empty one.
 
 ## 1.4 Nothing to show ⇒ the pane leaves, and comes back by itself
 
@@ -186,9 +192,6 @@ path, and the pane stays on screen showing nothing. New rule: **an idle widget r
 after a grace period, and the next frame with content re-creates it.**
 
 **Bridge side.** `clear()` becomes `retire()`, which:
-The controller-facing name is `Surface.idle()` — it takes the place of the `surface.clear()` call in
-`render()`'s clean-not-found branch — and `retire()` is the bridge primitive it reaches.
-
 1. does nothing when this process owns no pane (a process that owns nothing has nothing to retire,
    and the tab stays free for whoever draws next);
 2. writes the goodbye frame — `close: true` — so the renderer exits and `exit.on_completion` closes
@@ -196,9 +199,13 @@ The controller-facing name is `Surface.idle()` — it takes the place of the `su
 3. closes the layer through the owned-layer path as well (`session.close_layer`), because the pane
    leaving is the property we promise and the goodbye frame alone relies on the renderer being
    healthy;
-4. stops the frame watcher, **deletes `frame.json`**, drops `own`, and leaves the process able to
-   claim again — no latch, no `abandoned` flag. The re-creation is then the ordinary path: the
-   next `assert()` finds no prefixed block and calls `claimByCreate()`.
+4. stops the frame watcher, **deletes `frame.json`**, **returns the feed to its unopened state so the
+   next create re-arms the watcher**, drops `own`, and leaves the process able to claim again — no
+   latch, no `abandoned` flag. The re-creation is then the ordinary path: the next `assert()` finds
+   no prefixed block and calls `claimByCreate()`, whose `open()` starts watching again.
+
+The controller-facing name is `Surface.idle()` — it takes the place of the `surface.clear()` call in
+`render()`'s clean-not-found branch — and `retire()` is the bridge primitive it reaches.
 
 The deletion in step 4 is not housekeeping. A fresh renderer reads `frame.json` as it starts, so a
 `close: true` frame left behind would end the next pane the instant it was born. Retire completes
@@ -206,6 +213,18 @@ inside the owner's frame queue, so the unlink always lands before the frame that
 pane, and the renderer already tolerates having no frame to read — that is its state before the
 first publish. `seq` keeps counting across panes within one process; only monotonicity matters, and
 a fresh file starting at a larger number is still monotonic.
+
+Two more resets belong to the same step, and both are invisible in a test that stubs the feed until
+the pane is actually re-created:
+
+- **The watcher.** `open()` starts the geometry watcher on its first call only, so a retire that
+  stopped it without reopening the feed would leave the re-created pane permanently deaf: no
+  `geometry.json`, no `SIGWINCH` repaint, and every calibration pass timing out on a report that
+  never comes. Retire therefore reopens the feed, and the comeback watches it again.
+- **The calibration origin.** `calibrate()` solves from the height it believes the pane is at, and
+  `create()` puts every new layer at the default `bounds`. A comeback that kept the previous pane's
+  solved height would solve a line from a point the pane is not at, and a realistic slope lands it
+  on the minimum: a pane one or two rows tall. Create resets that height to `bounds[3]`.
 
 **Extension side.** The grace timer lives here, not in the bridge. The bridge is documented as
 having no timers, and that property is worth keeping: it is what makes it testable with an injected
@@ -263,8 +282,10 @@ dependent for the first time:
   text; an identical title calls it zero times; a 400-character topic is clamped to 128 characters
   and still relabels.
 - **Retire:** idle → grace → `close: true` frame plus `session.close_layer`; a publish inside the
-  grace cancels it and no close is written; idle with no pane calls nothing; a publish after a
-  retire re-creates (one `new_layer`, and the new label is the new title).
+  grace cancels it and no close is written; idle with no pane calls nothing; an empty publish neither
+  creates a pane nor cancels a pending retire; a publish after a retire re-creates (one `new_layer`,
+  the new label is the new title, and the geometry watcher is live again — a `geometry.json` write
+  after the comeback reaches `onGeometry`).
 - **Renderer:** the header row is gone (the existing header assertions are rewritten, not deleted);
   a finished state renders zero rows; `maxLines: 10` yields ten widget rows when the view fits, and
   the pinned row and the tail still survive the smaller cut as they do today.
@@ -326,7 +347,13 @@ workspace directory:
 1. `djo hook post-start` — runs whatever the repo configured under `[hooks.post-start]` in
    `.config/wt.toml`. In this repo that becomes `djo copy-ignored --from main` **and**
    `npm install` (§3.3).
-2. `djo copy-ignored --from main` — carries the `.worktreeinclude` payload across.
+2. `djo copy-ignored --from <source>` — carries the `.worktreeinclude` payload across, where
+   `<source>` is **the workspace `createWorkspace` was called from**, derived by matching `jj
+   workspace root` against `jj workspace list`, not the literal name `main`. `--from` takes a
+   workspace name, and pi-rex ships into repos whose primary workspace is called something else; a
+   hardcoded `main` would make every isolated spawn in those repos log a warning and copy nothing.
+   A source that cannot be derived skips the copy silently — there is nothing to copy from, which is
+   not a failure.
 
 `djo switch` is not used at all: `rex-config-qvy` shows it dying in the wrapper layout on the
 installed 0.2.2, with the workspace half-created, and its fix is unmerged. The two calls above are
@@ -388,7 +415,7 @@ hooks do not.**
 ## 3.6 Tests
 
 - An injected `exec` that answers `djo --version` with 0 records `djo hook post-start` and
-  `djo copy-ignored --from main` **in that order and in the new workspace's directory**.
+  `djo copy-ignored --from <source>` **in that order and in the new workspace's directory**.
 - A missing `djo` (non-zero version probe) records no `djo` calls at all and still returns a
   workspace — and says nothing.
 - A failing hook (non-zero) still returns the workspace, and says one warning.
@@ -396,6 +423,17 @@ hooks do not.**
   as today.
 - The e2e isolation test (`workspace-isolation-e2e.test.ts`) gains a fake `djo` on `PATH` so the
   ordering and the silence are pinned against the real spawn path, not only the stub.
+- The copy is called with the caller's workspace name, and a repo whose workspace is not `main` still
+  copies (the test renames it). A `jj workspace list` that cannot be matched skips the copy and says
+  nothing.
+
+## 3.7 The skill that taught the failing call
+
+`skills/brainstorming/SKILL.md` tells the model to pour with `vars: "topic=<topic>"` — the exact
+shape that fails on a comma, and how this session hit the bug — and `skills-contract.test.mjs` gates
+that wording. The example moves to the object form (`vars: { topic: "<topic>" }`), and the tool's
+`vars` parameter description (`pi-beads/src/index.ts`) says "an object, or comma-separated key=value
+pairs". A skill that keeps teaching the broken call is the other half of this bead.
 
 ---
 
@@ -420,9 +458,8 @@ hooks do not.**
 1. **The title is the label; ownership matches a `Superpowers: ` prefix within our window.** The
    alternative — `session.own_block` as the registry — was rejected in the 2026-11-06 design and
    nothing here changes that.
-2. **`done/total` disappears with the phase.** The title is exactly `Superpowers: <topic>` as
-   instructed; the fraction was in the dropped row and does not come back anywhere. This is the one
-   piece of information the change removes — say the word and it joins the title.
+2. **`done/total` disappears with the phase.** Settled, not open: the title is exactly
+   `Superpowers: <topic>` as instructed, and the fraction does not come back anywhere.
 3. **The header is deleted from the renderer, not hidden behind an option.**
 4. **A finished molecule renders an empty body**, which is what lets §1.4 close the pane on it.
 5. **4000 ms grace, in the wiring file, not a setting.**
@@ -435,3 +472,11 @@ hooks do not.**
 9. **Teardown keeps `forget` + `rm`; no `djo remove`.** Post-start hooks run, teardown hooks do not.
 10. **`vars` keeps both forms.** The object is the comma-safe one; the string stays for the simple
     case and rejects a comma-bearing fragment instead of truncating it.
+11. **Empty means idle, everywhere.** One condition at the Surface boundary (no rows ⇒ `idle()`),
+    and an empty `publish` neither creates a pane nor cancels a retire. This came out of the builder
+    check: without it a finished molecule would have published `[]` and kept resurrecting the pane.
+12. **Retire reopens the feed and create resets the calibration origin.** Both were latent bugs the
+    builder check found; re-creating a pane is now routine, so they are in scope rather than later.
+13. **`djo copy-ignored --from` takes the caller's workspace name, derived, not `main`.**
+14. **The brainstorming skill's pour example moves to the object form**, and the tool's parameter
+    description with it — a skill that teaches the failing call is half of ve8.
