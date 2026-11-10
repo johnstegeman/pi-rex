@@ -119,6 +119,10 @@ function makeHarness({ window, whoami, jjRoot = "/repo", foreignWidget = false, 
   const warnings = [];
   const dir = stateDir(tmpdir(), window, process.pid);
   const state = { jjRoot, whoami, foreignWidget, molecules, created: null, creates: 0, geometrySeq: 0 };
+  // `reportOnCreate` makes the fake renderer report its size as it starts, which is where a fresh
+  // pane's first report really lands: inside the create, before the verification read tells this
+  // process the layer is its own. Null means the case reports for itself.
+  state.reportOnCreate = null;
 
   const ok = (body) => ({ code: 0, stdout: JSON.stringify(body), stderr: "" });
 
@@ -179,6 +183,17 @@ function makeHarness({ window, whoami, jjRoot = "/repo", foreignWidget = false, 
             // and match no registry key.
             label: String(body.layout?.block?.label ?? "").trim(),
           };
+          // The renderer this create just started writes its own first report, and that is where
+          // it really lands: inside the create, before the verification read below tells this
+          // process the layer is its own.
+          if (state.reportOnCreate !== null) {
+            state.geometrySeq += 1;
+            writeGeometry(dir, {
+              seq: state.geometrySeq,
+              cols: state.reportOnCreate.cols,
+              rows: rowsAt(PANE_BOUNDS[3]),
+            });
+          }
           return ok({ layer_id: state.created.layerId, block_ids: [state.created.blockId], revision: 2 });
         }
         if (method === "session.set_block_label") {
@@ -503,10 +518,10 @@ for (const [caseName, whoami] of [
 
   const secondLayer = h.state.created.layerId;
   assert.notEqual(secondLayer, firstLayer, "the re-created pane is a new layer");
-  // The fresh pane's first report is byte-identical to the last one the bridge recorded, so the
-  // owner's own dedupe drops it and `onGeometry` never fires: the solve has to come from the file
-  // the layer's geometry is actually written to, not from the event.
-  writeGeometry(h.dir, readGeometry(h.dir));
+  // The fresh pane reports its own size as its renderer starts, and the dead pane's report did not
+  // outlive the re-claim: `create()` clears it, so nothing here is solved from rows the new layer
+  // was never at. What arrives now is the new pane's first, real report.
+  h.report(60, rowsAt(PANE_BOUNDS[3]));
   await waitFor(() => h.methods("session.resize_layer").length === 4, "the new layer to be solved too");
   assert.equal(
     JSON.parse(h.methods("session.resize_layer")[2].at(-1)).layer_id,
@@ -520,9 +535,14 @@ for (const [caseName, whoami] of [
 
 // ---------- a report that landed before ownership is still solved ----------
 // The renderer is spawned by the create, so nothing orders its first geometry report against the
-// verification read that tells this process the layer is its own: the report is on disk before
-// there is an owner to hear it, and no event will ever fire for it. The solve is kicked from the
-// file on the first publish, which is what the plan's "two resize_layer calls" requires.
+// verification read that tells this process the layer is its own: the report lands while there is
+// no owner to hear it, and the event it raised reached a surface that draws nothing yet. The solve
+// is kicked from the file on the first publish, which is what the plan's "two resize_layer calls"
+// requires.
+//
+// The report comes from inside the create (`reportOnCreate`), because that is the only moment a
+// fresh renderer's first report can be written: the bridge clears whatever the dead pane left
+// behind before the layer exists, so nothing on disk can predate the create.
 {
   const h = makeHarness({
     window: "window:adapter-preplaced",
@@ -531,8 +551,9 @@ for (const [caseName, whoami] of [
   warnSink = h.warnings;
   widget(h.pi);
   await h.start({ cwd: "/repo", ui: h.ui() });
-  // Written while no pane, and no watch, exists yet.
-  h.report(60, rowsAt(PANE_BOUNDS[3]));
+  // The renderer this create starts reports its size as it comes up, which is before the
+  // verification read that tells this process the layer is its own.
+  h.state.reportOnCreate = { cols: 60 };
 
   h.subs["beads:changed"][0]();
   await waitFor(() => h.methods("session.new_layer").length === 1, "the first pane");

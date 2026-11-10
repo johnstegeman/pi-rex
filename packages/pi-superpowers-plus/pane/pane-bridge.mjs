@@ -405,6 +405,33 @@ export function createPaneBridge(settings = {}) {
     }
   }
 
+  /**
+   * Forget the size report a pane that is no longer here wrote.
+   *
+   * `calibrate()` pairs the height this bridge believes the pane is at with the rows on disk, so a
+   * report that outlives its pane is a line through a point the new pane was never at - and the rows
+   * it then settles at are what later passes take for the pane's own, so the wrong row count is for
+   * good. The dedupe key goes with the file: a fresh renderer's first report can be byte-identical
+   * to the dead one's - a comeback at the same bounds is exactly that - and a key left set would
+   * swallow it, so the owner would never repaint at the pane it just made.
+   *
+   * Two callers, one hand-back: `retire()` says goodbye and `create()` makes a pane whose
+   * predecessor may not have said anything at all (a crashed renderer, a human closing the pane).
+   * A file that is already gone is the ordinary case, not a failure.
+   */
+  function forgetGeometry() {
+    try {
+      unlinkSync(join(statePath, GEOMETRY_FILE));
+    } catch (error) {
+      if (error?.code !== "ENOENT") {
+        warnOnce(
+          `the widget's ${GEOMETRY_FILE} could not be removed, so the next pane would be calibrated against a dead pane's rows: ${messageOf(error)}`,
+        );
+      }
+    }
+    reported = null;
+  }
+
   /** One `session.new_layer` request in the caller's own window, unfocused, with a real command. */
   async function create() {
     // Every new layer is made at `bounds`, whatever height the pane before it was solved to.
@@ -412,6 +439,11 @@ export function createPaneBridge(settings = {}) {
     // that kept the retired pane's solved height would solve a line from a point the pane is not
     // at - a realistic slope lands that on the minimum, a pane one or two rows tall.
     height = Number(bounds[3]);
+    // And the report the pane before it left behind goes now, before the layer exists: this is the
+    // one place both comebacks pass through, and a pane that vanished without a `retire()` - a
+    // renderer crash, the human closing the floating pane - litters one that the next calibration
+    // would read as this pane's own size.
+    forgetGeometry();
     const request = {
       session_id: sessionId,
       window_id: windowId,
@@ -881,30 +913,18 @@ export function createPaneBridge(settings = {}) {
       await closeOwn();
       stopWatching();
       dirState = "new";
-      // Both files the pane left behind go, because both are a message from a program that has
-      // gone and both would be read as if it were still here. `frame.json` carries `close: true`,
-      // which a fresh renderer reads as it starts and ends on. `geometry.json` is the dead pane's
-      // last size, and `calibrate()` pairs the height it believes the pane is at - `bounds`, since
-      // `create()` puts every layer there - with those rows: a line through a point the new pane
-      // was never at, which settles it at the wrong row count for good, because the rows it then
-      // settles at are what later passes take for its own.
-      for (const [file, consequence] of [
-        [FRAME_FILE, "so the next pane would die on it"],
-        [GEOMETRY_FILE, "so the next pane would be calibrated against a dead pane's rows"],
-      ]) {
-        try {
-          unlinkSync(join(statePath, file));
-        } catch (error) {
-          if (error?.code !== "ENOENT") {
-            warnOnce(`the widget's ${file} could not be removed, ${consequence}: ${messageOf(error)}`);
-          }
+      // `frame.json` is the one file the retire has to remove itself: it carries `close: true`, and a
+      // fresh renderer reads it as it starts and ends on it. The dead pane's size report is the same
+      // hand-back `create()` performs, because a retire is only one of the two ways a pane comes
+      // back - and the next calibration must not read this pane's rows either way.
+      try {
+        unlinkSync(join(statePath, FRAME_FILE));
+      } catch (error) {
+        if (error?.code !== "ENOENT") {
+          warnOnce(`the widget's ${FRAME_FILE} could not be removed, so the next pane would die on it: ${messageOf(error)}`);
         }
       }
-      // The dedupe key describes the last report this bridge was told about, and the new pane's
-      // first report can be byte-identical to the retired one's - a fresh renderer at the same
-      // bounds, which is exactly what a comeback is. Left set, that report is swallowed and the
-      // owner never repaints at the pane it just made.
-      reported = null;
+      forgetGeometry();
     },
 
     /**

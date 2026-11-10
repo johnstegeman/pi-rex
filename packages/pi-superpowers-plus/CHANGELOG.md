@@ -134,11 +134,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The in-TUI molecule widget is gone — it is a Rex floating pane now (breaking).**
   `ui.setWidget("beads-mol", …)`, the widget factory that fed it and the "no Rex, no widget"
   fallback are deleted: the active workflow step is drawn in **one floating pane per Rex tab**,
-  top right, ten rows including the header, created on the first frame there is something to show
-  rather than at pi startup, and nothing appears in any pi TUI — not the root
-  session, not an extra split, not a subagent child. The tab's pane is owned by one process at a
-  time and ownership is re-asserted before every frame, through `rex whoami --json` and
-  `session.new_layer`/`session.view` (`pi-superpowers-plus/pane/`) — the pane itself is the
+  top right, ten rows — one of them the `+N more…` tail when the steps overflow — created on the
+  first frame there is something to show rather than at pi startup, and nothing appears in any pi
+  TUI — not the root session, not an extra split, not a subagent child. The tab's pane is owned by
+  one process at a time and ownership is re-asserted before every frame, through `rex whoami --json`
+  and `session.new_layer`/`session.view` (`pi-superpowers-plus/pane/`) — the pane itself is the
   registry, so the next process to draw takes the tab once its owner's pane exits. The
   owner renders the lines with `ctx.ui.theme` and writes them to `frame.json`, and the pane reports
   its own size back in `geometry.json` under `$TMPDIR/pi-rex/widgets/window-<uuid>/<pid>/`. The
@@ -156,11 +156,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- **A pane born before its first title stays inside the registry key.** The label a pane is created
-  with is the bare `Superpowers: ` prefix — trailing space and all — not the trimmed
-  `Superpowers:`, because ownership is matched with `startsWith("Superpowers: ")`: the trimmed form
-  matched nothing, so a process read its own fresh pane as gone and abandoned the widget on the
-  verification read that exists to catch duplicates.
+- **A pane's birth label is one Rex's trim cannot ruin.** Rex trims whitespace from both ends of a
+  block label, and ownership is matched with `startsWith("Superpowers: ")`, so the bare
+  `Superpowers: ` prefix is the one shape that cannot be a label: stored as `Superpowers:`, it
+  carries no trailing space, matches no key, and the process reads its own fresh pane as gone —
+  abandoning the widget on the verification read that exists to catch duplicates. So a pane is
+  born under `Superpowers: widget` (the prefix and one fallback word), the real title reaches the
+  bridge before the claim rather than as a relabel after it, and `setLabel` refuses a title whose
+  *trimmed* form does not carry the prefix, because writing one would rename our own block out of
+  the registry key.
 - **The molecule pour now refuses — and reports — when the workspace already has an unfinished
   molecule**, so a session never silently creates a second one. The refusal names the existing
   molecule's root id, the bead it is linked to, and how far along it is, then offers both ways

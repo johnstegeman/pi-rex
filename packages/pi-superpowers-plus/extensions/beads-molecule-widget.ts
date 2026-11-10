@@ -25,7 +25,7 @@ import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import type { ExecResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { createPaneBridge } from "../pane/pane-bridge.mjs";
+import { WIDGET_LABEL_PREFIX, createPaneBridge } from "../pane/pane-bridge.mjs";
 import { PANE_FALLBACK_COLS } from "../pane/pane-layout.mjs";
 import { readGeometry, stateDir } from "../pane/pane-protocol.mjs";
 import { resolveRenderArgv } from "../pane/pane-runtime.mjs";
@@ -300,16 +300,19 @@ export default function (pi: ExtensionAPI, options: { idleGraceMs?: number } = {
       // moment. A title handed over after the claim would be a relabel - a second `rex` call that
       // can be refused - and the pane would be born anonymous in the meantime. The controller has
       // a title whenever it has rows (`moleculeWidgetTitle` is null only for a body that draws
-      // nothing), so this is the ordinary path and not a hint.
-      if (title !== null) pane?.setLabel(title);
+      // nothing), so this is the ordinary path and not a hint. A molecule with no topic yet titles
+      // as `Superpowers: ` alone, which `setLabel` refuses - Rex's trim would store it as the bare
+      // registry key - and the refusal spends this process's one warning on a no-op, so an empty
+      // topic is left to the birth label instead.
+      if (title !== null && title.trim() !== WIDGET_LABEL_PREFIX.trim()) pane?.setLabel(title);
       void queue.enqueue(async () => {
         const tab = pane;
         if (tab === null || !(await reassert())) return; // another process owns this tab: draw nothing
         tab.publish(lines, title);
-        // The height is solved from the geometry on disk, not only from the report event: the
-        // pane's first report can land while the create is still being verified - before this
-        // process knows the layer is its own - and a re-created pane's byte-identical first report
-        // is deduped away, so an event that arrives is not the same thing as an event that is seen.
+        // The height is solved from the geometry on disk, not only from the report event: a pane's
+        // first report can land while the create is still being verified - before this process knows
+        // the layer is its own - so an event that arrives is not the same thing as an event that
+        // reaches a surface which draws.
         if (ownedLayer !== calibratedLayer) calibratePane(rowsOf(readGeometry(tab.dir)));
       });
     },
