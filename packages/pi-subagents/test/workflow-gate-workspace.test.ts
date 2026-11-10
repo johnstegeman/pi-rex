@@ -62,6 +62,11 @@ interface ExecResult {
  * command — from `gate`, recording what the directory looked like at that
  * instant. Sampling inside the call is the point: afterwards the workspace is
  * gone, so a post-hoc `existsSync` would prove nothing either way.
+ *
+ * `djo` is answered as NOT INSTALLED, which is also most hosts: the workspace
+ * path probes it once and then stays silent, so a repo-preparation call can never
+ * be counted as a gate run. These tests are about where the gate ran, not about
+ * what prepared the copy — `workspace.test.ts` owns that.
  */
 function makePi(
   gate: (command: string, cwd: string) => ExecResult | Promise<ExecResult> = () => execOk("3 passing"),
@@ -81,6 +86,9 @@ function makePi(
           return { stdout: err.stdout ?? "", stderr: err.stderr ?? "", code: err.status ?? 1, killed: false };
         }
       }
+      // Not installed: the one silent answer prepareWorkspace() gives, so the
+      // calls it would make never reach the gate recorder below.
+      if (command === "djo") return { stdout: "", stderr: "djo: not found", code: 1, killed: false };
       const cwd = options?.cwd ?? "";
       gateRuns.push({
         command: args[args.length - 1],

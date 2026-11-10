@@ -17,7 +17,7 @@
  * env var to leave it alone — the pre-publish smoke sets PI_E2E_LIVE globally.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Context } from "@earendil-works/pi-ai";
@@ -33,6 +33,18 @@ const MARKER_FILE = "agent-work.txt";
 /** Emitted by the child once its edit has landed. */
 const CHILD_MARKER = "CHILD-EDITED-ITS-TREE";
 const CHILD_PROMPT = "Create the marker file.";
+
+/**
+ * A `djo` that records what it was asked and where, so the extension's own spawn is
+ * observable. The version probe answers 0 — "installed" — and every other call exits 0.
+ *
+ * It has to go FIRST on PATH: a real `djo` lives on this machine, and a case that let it
+ * answer would pass on that binary's silence while pinning nothing about this code.
+ */
+const FAKE_DJO = `#!/bin/sh
+{ printf 'cwd=%s' "$PWD"; for a in "$@"; do printf ' arg=%s' "$a"; done; printf '\\n'; } >> "$FAKE_DJO_LOG"
+exit 0
+`;
 
 const jj = (cwd: string, ...args: string[]): string =>
   execFileSync("jj", args, { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -185,5 +197,55 @@ describe("workspace isolation e2e (real jj, real pi-mono, faux model)", () => {
     // Silent by design — no per-result note, which is why the tool description
     // drops the isolation bullet alongside the parameter (see index.ts).
     expect(result).not.toContain("Changes are on bookmark");
+  });
+
+  // What an isolated workspace is *prepared with* is the destination repo's business, and the
+  // chain is `jj workspace add` → `djo hook post-start` → `djo copy-ignored --from <caller's
+  // workspace>`. test/workspace.test.ts pins that ordering against an injected `exec`; this
+  // pins it against the spawn a real run makes. The fake goes first on PATH so the log is the
+  // extension's own doing — a real `djo` on this machine would answer just as silently, and
+  // the case would pass having tested nothing.
+  it("runs the repo's djo hooks inside the workspace it just made", async () => {
+    const repo = initJjRepo();
+    repos.push(repo);
+    const binDir = mkdtempSync(join(tmpdir(), "ws-iso-djo-"));
+    const log = join(binDir, "calls.log");
+    writeFileSync(join(binDir, "djo"), FAKE_DJO);
+    chmodSync(join(binDir, "djo"), 0o755);
+
+    const savedPath = process.env.PATH;
+    process.env.FAKE_DJO_LOG = log;
+    process.env.PATH = `${binDir}:${savedPath ?? ""}`;
+    let calls: string[];
+    try {
+      run = await runPrintMode({
+        prompt: "Delegate the work.",
+        cwd: repo,
+        respond: respondSpawning("workspace"),
+        live: false,
+      });
+      // Minus the once-per-process `--version` probe, which is not preparation.
+      calls = existsSync(log)
+        ? readFileSync(log, "utf-8")
+            .split("\n")
+            .filter((line) => line !== "" && !line.endsWith("arg=--version"))
+        : [];
+    } finally {
+      process.env.PATH = savedPath;
+      delete process.env.FAKE_DJO_LOG;
+      rmSync(binDir, { recursive: true, force: true });
+    }
+
+    // Both calls, in this order, and nothing between them or after it.
+    expect(calls).toHaveLength(2);
+    const workspacePath = /^cwd=(.+?) arg=hook arg=post-start$/.exec(calls[0])?.[1];
+    expect(workspacePath, calls[0]).toBeTruthy();
+    // In the NEW workspace: the copy the agent will use, named `pi-agent-*` by
+    // createWorkspace and never the caller's own checkout.
+    expect(workspacePath!.split("/").pop()).toMatch(/^pi-agent-.+-[0-9a-f]{8}$/);
+    expect(workspacePath).not.toBe(repo);
+    // The source is the workspace this run was called FROM — a fixture repo whose only
+    // workspace is jj's `default` — not the literal `main` a hardcoded call would name.
+    expect(calls[1]).toBe(`cwd=${workspacePath} arg=copy-ignored arg=--from arg=default`);
   });
 });

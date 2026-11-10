@@ -11,6 +11,23 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The molecule pane names itself after the molecule, and leaves the tab when it has nothing to
+  show.** The pane's title is `Superpowers: <topic>` — the widget's first row moved into the title,
+  with the phase dropped rather than kept — so the body spends its ten rows on content, a finished
+  molecule renders no rows at all, and an empty body is never published as a frame (the controller
+  asks for idle instead). Because the label *is* the ownership key (any block in our own Rex window
+  whose label starts with `Superpowers: `), the title travels with the frame that produced it: a
+  pane is born already inside the registry, a changed topic relabels the live block instead of
+  re-creating it, and a title that would not carry the prefix is refused with one warning rather
+  than renaming our own block out of the key — which would have left the next claim free to put a
+  second pane in the tab. A title is clamped to Rex's 128-character label limit, so a long topic
+  ends in `…` instead of failing to be set. A pane also lives only while there is something to
+  show: a body with no rows means idle, the pane retires after a four-second grace unless a frame
+  arrives first, and the grace is a deadline rather than a countdown — further empty renders do not
+  restart it. The next frame with content claims a fresh pane, with its geometry watch live again
+  and its height re-solved from the bounds it is really at, so a comeback is not the two-row pane a
+  stale calibration would have given it.
+
 - **`set_phase` is a direct tool call, never part of a codemode script.** The three SDD prompt
   templates introduced it in prose and switched to "from a codemode script" in the next line, so
   models merged the call into the script and pi answered `ReferenceError: set_phase is not
@@ -139,6 +156,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A pane born before its first title stays inside the registry key.** The label a pane is created
+  with is the bare `Superpowers: ` prefix — trailing space and all — not the trimmed
+  `Superpowers:`, because ownership is matched with `startsWith("Superpowers: ")`: the trimmed form
+  matched nothing, so a process read its own fresh pane as gone and abandoned the widget on the
+  verification read that exists to catch duplicates.
 - **The molecule pour now refuses — and reports — when the workspace already has an unfinished
   molecule**, so a session never silently creates a second one. The refusal names the existing
   molecule's root id, the bead it is linked to, and how far along it is, then offers both ways
