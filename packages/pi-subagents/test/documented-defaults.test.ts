@@ -9,7 +9,7 @@
 // is why this lives in its own file: resetModules is file-wide and hostile to
 // suites that hold module references across tests.
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -109,4 +109,37 @@ describe("documented defaults (README:441)", () => {
     const { DEFAULT_STALL_TIMEOUT_MS } = await import("../src/workflow/runtime.js");
     expect(getWorkflowStallTimeoutSecs() * 1000).toBe(DEFAULT_STALL_TIMEOUT_MS);
   }, HEAVY_REIMPORT_MS);
+});
+
+// The other half of the isolation promise, and the one part of it that is NOT in this package:
+// `createWorkspace` runs the destination repo's own `djo hook post-start`, and what that hook
+// does is the repo's business. Here it is `.config/wt.toml` at the repo root. A copy needs it,
+// because neither of the other two mechanisms reaches a dependency tree: `.worktreeinclude` is
+// literal top-level paths with no globs and, where the file exists, is the whole list
+// `djo copy-ignored` copies — so the `packages/*/node_modules` this repo runs from are neither
+// nameable there nor carried by the copy. The package never installs anything itself: it runs
+// the repo's hook, and this repo's hook installs.
+//
+// Deliberately a file assertion over the hook the human owns rather than a claim in prose: the
+// docs describe what djo presence buys, and this is what makes that description true here.
+describe("this repo's djo post-start hook (<repo>/.config/wt.toml)", () => {
+  // This is the one assertion in the package that reads a file OUTSIDE it, and it only
+  // applies inside the pi-rex monorepo: a standalone `pi-subagents` checkout has no
+  // repo root above it, so the path below does not exist there. The existence check
+  // exists to say exactly that, with the path, instead of dying on a bare ENOENT.
+  it("installs dependencies in a fresh workspace", () => {
+    // test/ -> packages/pi-subagents -> packages -> the repo root, where the hook lives.
+    const hookPath = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", ".config", "wt.toml");
+    expect(
+      existsSync(hookPath),
+      `the post-start hook is missing at ${hookPath} — this assertion only applies inside the pi-rex monorepo`,
+    ).toBe(true);
+    const toml = readFileSync(hookPath, "utf8");
+    // Each `[section]` and the lines under it, so `install` is read from the post-start table
+    // and not from whatever else the file grows later.
+    const sections = toml.split(/^\[/m);
+    const postStart = sections.find((chunk) => chunk.startsWith("hooks.post-start]"));
+    expect(postStart, `${hookPath} declares no [hooks.post-start] table`).toBeDefined();
+    expect(postStart).toMatch(/^install\s*=\s*"npm install"\s*$/m);
+  });
 });

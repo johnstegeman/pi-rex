@@ -17,7 +17,7 @@
  * env var to leave it alone — the pre-publish smoke sets PI_E2E_LIVE globally.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Context } from "@earendil-works/pi-ai";
@@ -33,6 +33,32 @@ const MARKER_FILE = "agent-work.txt";
 /** Emitted by the child once its edit has landed. */
 const CHILD_MARKER = "CHILD-EDITED-ITS-TREE";
 const CHILD_PROMPT = "Create the marker file.";
+
+/**
+ * A `djo` that records what it was asked and where, so the extension's own spawn is
+ * observable. The version probe answers 0 — "installed" — and every other call exits 0.
+ *
+ * It has to go FIRST on PATH, because a real `djo` lives on this machine: whichever
+ * `djo` resolves first is the one that answers, and the real one writes no
+ * `$FAKE_DJO_LOG`. That failure mode is loud — the log stays empty and the case
+ * fails — but only a fixture that is first on PATH measures this code.
+ */
+const FAKE_DJO = `#!/bin/sh
+{ printf 'cwd=%s' "$PWD"; for a in "$@"; do printf ' arg=%s' "$a"; done; printf '\\n'; } >> "$FAKE_DJO_LOG"
+exit 0
+`;
+
+/**
+ * Any `djo` call the extension made, oldest first, minus the once-per-process
+ * `--version` probe (not preparation).
+ */
+function readDjoCalls(log: string): string[] {
+  return existsSync(log)
+    ? readFileSync(log, "utf-8")
+        .split("\n")
+        .filter((line) => line !== "" && !line.endsWith("arg=--version"))
+    : [];
+}
 
 const jj = (cwd: string, ...args: string[]): string =>
   execFileSync("jj", args, { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -185,5 +211,66 @@ describe("workspace isolation e2e (real jj, real pi-mono, faux model)", () => {
     // Silent by design — no per-result note, which is why the tool description
     // drops the isolation bullet alongside the parameter (see index.ts).
     expect(result).not.toContain("Changes are on bookmark");
+  });
+
+  // What an isolated workspace is *prepared with* is the destination repo's business, and the
+  // chain is `jj workspace add` → `djo hook post-start` → `djo copy-ignored --from <caller's
+  // workspace>`. test/workspace.test.ts pins that ordering against an injected `exec`; this
+  // pins it against the spawn a real run makes. The hazard is order, not silence: whichever
+  // `djo` resolves first answers, and only the fake writes `$FAKE_DJO_LOG` — so the fixture has
+  // to be first on PATH. A real `djo` ahead of it runs instead, and the empty log then fails this
+  // case loudly rather than letting it pass on a foreign binary's good behaviour.
+  it("runs the repo's djo hooks inside the workspace it just made", async () => {
+    const repo = initJjRepo();
+    repos.push(repo);
+    const binDir = mkdtempSync(join(tmpdir(), "ws-iso-djo-"));
+    const log = join(binDir, "calls.log");
+    writeFileSync(join(binDir, "djo"), FAKE_DJO);
+    chmodSync(join(binDir, "djo"), 0o755);
+
+    const savedPath = process.env.PATH;
+    process.env.FAKE_DJO_LOG = log;
+    process.env.PATH = `${binDir}:${savedPath ?? ""}`;
+    let calls: string[];
+    let afterDispose: string[];
+    try {
+      run = await runPrintMode({
+        prompt: "Delegate the work.",
+        cwd: repo,
+        respond: respondSpawning("workspace"),
+        live: false,
+      });
+      // Minus the once-per-process `--version` probe, which is not preparation.
+      calls = readDjoCalls(log);
+      // Teardown, in the open: the read above happened while the run was still
+      // alive, so a `djo` call made by the dispose hook would land AFTER it and be
+      // invisible there. Reading again once the workspace is disposed is what makes
+      // "no preparation after the copy" checkable rather than asserted.
+      await run.dispose();
+      run = undefined;
+      afterDispose = readDjoCalls(log);
+    } finally {
+      // Assigning the string "undefined" when PATH was unset is not the same thing
+      // as having no PATH: delete the variable instead.
+      if (savedPath === undefined) delete process.env.PATH;
+      else process.env.PATH = savedPath;
+      delete process.env.FAKE_DJO_LOG;
+      rmSync(binDir, { recursive: true, force: true });
+    }
+
+    // The two preparations, in this order — and, asserted below, the whole of them.
+    expect(calls).toHaveLength(2);
+    const workspacePath = /^cwd=(.+?) arg=hook arg=post-start$/.exec(calls[0])?.[1];
+    expect(workspacePath, calls[0]).toBeTruthy();
+    // In the NEW workspace: the copy the agent will use, named `pi-agent-*` by
+    // createWorkspace and never the caller's own checkout.
+    expect(workspacePath!.split("/").pop()).toMatch(/^pi-agent-.+-[0-9a-f]{8}$/);
+    expect(workspacePath).not.toBe(repo);
+    // The source is the workspace this run was called FROM — a fixture repo whose only
+    // workspace is jj's `default` — not the literal `main` a hardcoded call would name.
+    expect(calls[1]).toBe(`cwd=${workspacePath} arg=copy-ignored arg=--from arg=default`);
+    // Teardown hooks do not run either: the same log, read again after the
+    // workspace was disposed, still names exactly these two calls.
+    expect(afterDispose).toEqual(calls);
   });
 });

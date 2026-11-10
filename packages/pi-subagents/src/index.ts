@@ -1677,7 +1677,7 @@ export default function (pi: ExtensionAPI) {
   // With no per-result note by design, the model would have every reason to go
   // on reporting a `pi-agent-*` bookmark that was never created.
   const isolationGuideline = isWorkspaceIsolationEnabled()
-    ? `\n- Use isolation: "workspace" to give the agent its own jj workspace (safe parallel file modifications); leave it unset, or pass "off", for none. The workspace is removed when the agent finishes; if it made changes, they are bookmarked and the bookmark is named in the result.`
+    ? `\n- Use isolation: "workspace" to give the agent its own jj workspace (safe parallel file modifications); leave it unset, or pass "off", for none. The workspace is removed when the agent finishes; if it made changes, they are bookmarked and the bookmark is named in the result. Where the destination repo has \`djo\` on PATH, the copy is prepared by the repo's own post-start hooks and its ignored-file payload; without \`djo\` nothing is prepared, so run your own install.`
     : "";
 
   const isolationCompactGuideline = isWorkspaceIsolationEnabled()

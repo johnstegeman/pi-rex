@@ -15,8 +15,7 @@
 /** Where the widget pane sits: top right, `[x, y, width, height]` as fractions of the window. */
 export const PANE_BOUNDS = [0.63, 0.02, 0.36, 0.35];
 
-/** The widget is deliberately small: ten rows, header included. */
-/** The widget is deliberately small: ten rows, header included. */
+/** The widget is deliberately small: ten rows, one of them the `+N more…` tail on overflow. */
 export const PANE_ROWS = 10;
 
 /**

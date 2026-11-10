@@ -1,2 +1,9 @@
 [hooks.post-start]
+# djo 0.2.2 runs every key in this table CONCURRENTLY, not in the order they are written here
+# (measured, one fixture: three sleep-1 hooks declared zzz/aaa/mmm all started within 3ms).
+# The two below touch nothing in common — `copy` writes the `.worktreeinclude` payload (the
+# `.env` files at the repo root) and `install` writes root `node_modules` — so the order they
+# declare in means nothing. One hook that had to run after the other would have to be a single
+# command.
 copy = "djo copy-ignored --from main"
+install = "npm install"

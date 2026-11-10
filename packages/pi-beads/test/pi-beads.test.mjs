@@ -1952,10 +1952,115 @@ test("single-repo: beads_mol_pour builds argv (--var split) and emits", async ()
   assert.equal(s.emitted.length, before + 2);
 });
 
+// beads_mol_pour's `vars` becomes repeated `--var` flags, and the real pour and
+// molKeyToId's `--dry-run` must receive the same fragments. These helpers read the
+// fragments back out of the logged argv so each case can compare the two pair lists
+// directly instead of trusting the argv shape twice.
+function pourCalls() {
+  return invocations().filter((inv) => inv[0] === "mol" && inv[1] === "pour");
+}
+function varFragments(inv) {
+  return inv.flatMap((a, i) => (a === "--var" ? [inv[i + 1]] : []));
+}
+// both invocations' pairs, asserting each happened exactly once (a missing pour or a
+// missing dry run is a failure, never an empty list that compares equal by accident).
+function pourFragments() {
+  const calls = pourCalls();
+  const real = calls.filter((inv) => !inv.includes("--dry-run"));
+  const dry = calls.filter((inv) => inv.includes("--dry-run"));
+  assert.equal(real.length, 1, `expected one real pour; got ${JSON.stringify(calls)}`);
+  assert.equal(dry.length, 1, `expected one dry run; got ${JSON.stringify(calls)}`);
+  return { real: varFragments(real[0]), dry: varFragments(dry[0]) };
+}
+
+test("single-repo: beads_mol_pour takes an object var, so a comma needs no escaping", async () => {
+  const s = await openSession("single", repoDir);
+  resetLog();
+  const r = await s.byName.get("beads_mol_pour").execute("c", {
+    proto: "superpowers-workflow",
+    vars: { topic: "Design a, b" },
+  });
+  assert.ok(okResult(r), JSON.stringify(r));
+  const { real, dry } = pourFragments();
+  assert.deepEqual(real, ["topic=Design a, b"], "the comma stays inside one pair");
+  assert.deepEqual(dry, real, "the dry run carries byte-identical fragments");
+});
+
+test("single-repo: beads_mol_pour rejects a comma-bearing string var before any bd call", async () => {
+  const s = await openSession("single", repoDir);
+  resetLog();
+  const r = await s.byName.get("beads_mol_pour").execute("c", {
+    proto: "superpowers-workflow",
+    vars: "topic=Design a, b",
+  });
+  assert.match(
+    r?.content?.[0]?.text ?? "",
+    /vars is comma-separated key=value pairs, so a comma inside a value splits it: "b" has no "="\. Pass vars as an object instead, e\.g\. \{"topic": "Design a, b"\}/,
+  );
+  assert.equal(invocations().length, 0, `bd must not run: ${JSON.stringify(invocations())}`);
+});
+
+test("single-repo: beads_mol_pour rejects a non-string object value by key", async () => {
+  const s = await openSession("single", repoDir);
+  resetLog();
+  const r = await s.byName.get("beads_mol_pour").execute("c", {
+    proto: "superpowers-workflow",
+    vars: { topic: 3 },
+  });
+  const text = r?.content?.[0]?.text ?? "";
+  assert.match(text, /vars\.topic must be a string, got number\./, text);
+  assert.equal(invocations().length, 0, `bd must not run: ${JSON.stringify(invocations())}`);
+});
+
+// An array is the plausible mistake for "repeated pairs", and Object.entries would turn
+// it into `0=topic=a,b` — a fragment with an '=' that bd would accept and misread.
+test("single-repo: beads_mol_pour rejects a vars value that is neither a string nor an object", async () => {
+  const s = await openSession("single", repoDir);
+  resetLog();
+  const r = await s.byName.get("beads_mol_pour").execute("c", {
+    proto: "superpowers-workflow",
+    vars: ["topic=foo,bar"],
+  });
+  const text = r?.content?.[0]?.text ?? "";
+  assert.match(text, /vars must be a string or an object of strings, got array\./, text);
+  assert.equal(invocations().length, 0, `bd must not run: ${JSON.stringify(invocations())}`);
+});
+
+test("single-repo: beads_mol_pour still splits a plain string var into two pairs", async () => {
+  const s = await openSession("single", repoDir);
+  resetLog();
+  const r = await s.byName.get("beads_mol_pour").execute("c", {
+    proto: "superpowers-workflow",
+    vars: "topic=foo,owner=bar",
+  });
+  assert.ok(okResult(r), JSON.stringify(r));
+  const { real, dry } = pourFragments();
+  assert.deepEqual(real, ["topic=foo", "owner=bar"]);
+  assert.deepEqual(dry, real, "the dry run carries byte-identical fragments");
+});
+
+test("single-repo: beads_mol_pour splits a var on its first '=' and omits --var with no vars", async () => {
+  const s = await openSession("single", repoDir);
+  resetLog();
+  const r = await s.byName.get("beads_mol_pour").execute("c", {
+    proto: "superpowers-workflow",
+    vars: "topic=a=b",
+  });
+  assert.ok(okResult(r), JSON.stringify(r));
+  assert.deepEqual(pourFragments(), { real: ["topic=a=b"], dry: ["topic=a=b"] });
+
+  resetLog();
+  const bare = await s.byName.get("beads_mol_pour").execute("c", { proto: "superpowers-workflow" });
+  assert.ok(okResult(bare), JSON.stringify(bare));
+  assert.deepEqual(pourFragments(), { real: [], dry: [] });
+  assert.ok(!pourCalls().some((inv) => inv.includes("--var")), "no --var flag without vars");
+});
+
 test("single-repo: beads_mol_pour stamps step:<key> on every step and gate", async () => {
   const s = await openSession("single", repoDir);
   resetLog();
   const r = await s.byName.get("beads_mol_pour").execute("c", { proto: "superpowers-workflow", vars: "topic=whatever" });
+
   assert.ok(okResult(r), JSON.stringify(r));
   assert.match(r.content[0].text, /Root issue: proj-m1/);
   assert.doesNotMatch(r.content[0].text, /workspace molecule check failed/);
@@ -1980,6 +2085,65 @@ test("single-repo: beads_mol_pour stamps step:<key> on every step and gate", asy
   assertNoInvocation(["update", "proj-m1", "--add-label", "step:superpowers-workflow"]);
   findInvocation(["mol", "pour", "superpowers-workflow", "--var", "topic=whatever", "--dry-run"]);
   assert.equal(invocations().filter((inv) => inv[0] === "update").length, 16);
+});
+
+// The parse has to be the first thing execute does, not merely the first thing after
+// the topology probe: `ensureTopology()` runs `bd info`/`bd where` whenever the
+// topology is not resolved yet, so on a cold or stale session an invalid value
+// would cost bd invocations before the error the caller needs. A session that was
+// never started (no session_start, hence no resolved topology) is that cold case.
+test("single-repo: beads_mol_pour parses vars before the topology probe", async () => {
+  process.env.FAKE_BD_MODE = "single";
+  const s = makePi();
+  resetLog();
+  const r = await s.byName.get("beads_mol_pour").execute("c", {
+    proto: "superpowers-workflow",
+    vars: "=x",
+  });
+  assert.match(r?.content?.[0]?.text ?? "", /has an empty key/);
+  assert.equal(invocations().length, 0, `bd must not run: ${JSON.stringify(invocations())}`);
+});
+
+// `=x` names no variable: bd answers `invalid variable format` for it, one layer
+// away from the caller's actual mistake.
+test("single-repo: beads_mol_pour rejects a string var with an empty key", async () => {
+  const s = await openSession("single", repoDir);
+  resetLog();
+  const r = await s.byName.get("beads_mol_pour").execute("c", {
+    proto: "superpowers-workflow",
+    vars: "=x",
+  });
+  assert.match(
+    r?.content?.[0]?.text ?? "",
+    /vars is comma-separated key=value pairs, so a comma inside a value splits it: "=x" has an empty key\. Pass vars as an object instead, e\.g\. \{"topic": "Design a, b"\}/,
+  );
+  assert.equal(invocations().length, 0, `bd must not run: ${JSON.stringify(invocations())}`);
+});
+
+// The object form is the documented way around the comma split, so its keys and
+// values have to arrive as the same pair the string form would have produced.
+test("single-repo: beads_mol_pour trims a padded object key and value", async () => {
+  const s = await openSession("single", repoDir);
+  resetLog();
+  const r = await s.byName.get("beads_mol_pour").execute("c", {
+    proto: "superpowers-workflow",
+    vars: { " topic ": " x " },
+  });
+  assert.ok(okResult(r), JSON.stringify(r));
+  assert.deepEqual(pourFragments(), { real: ["topic=x"], dry: ["topic=x"] });
+});
+
+// Trimming is what can empty a key, so the object form needs the same rejection:
+// forwarded, `--var " =x"` is a variable bd cannot name.
+test("single-repo: beads_mol_pour rejects an object key that trims to nothing", async () => {
+  const s = await openSession("single", repoDir);
+  resetLog();
+  const r = await s.byName.get("beads_mol_pour").execute("c", {
+    proto: "superpowers-workflow",
+    vars: { "   ": "x" },
+  });
+  assert.match(r?.content?.[0]?.text ?? "", /has an empty key/);
+  assert.equal(invocations().length, 0, `bd must not run: ${JSON.stringify(invocations())}`);
 });
 
 test("single-repo: beads_mol_pour fails loudly when the step map is incomplete", async () => {

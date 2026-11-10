@@ -15,6 +15,7 @@ import {
   GATE_TO_REVIEW_STEP,
   isWrapUpStep,
   moleculeWidgetLines,
+  moleculeWidgetTitle,
   phaseFor,
   topicFor,
   topicPrefix,
@@ -113,8 +114,10 @@ assert.ok(
 assert.equal(topicFor(poured), TOPIC, "topicFor resolves the topic from the poured conversation step");
 assert.equal(phaseFor(poured), "brainstorming", "a fresh pour is in the brainstorming phase");
 
+// The topic reaches the screen through the pane's title; the body carries only step rows.
+assert.equal(moleculeWidgetTitle(poured), `Superpowers: ${TOPIC}`, "the pane's title carries the topic");
 const lines = moleculeWidgetLines(poured, 200);
-assert.ok(lines[0].includes(TOPIC), `header carries the topic: ${lines[0]}`);
+assert.ok(!lines.some((l) => l.includes("Superpowers:")), `the body carries no header row: ${lines.join(" | ")}`);
 for (const key of BRAINSTORM_VIEW) {
   assert.ok(
     lines.some((l) => l.includes(titleOf(key))),

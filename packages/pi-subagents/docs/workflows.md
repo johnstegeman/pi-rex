@@ -242,7 +242,7 @@ Spawns one subagent and resolves to its final text — or, with `schema`, to a v
 | `agentType` | string | Which agent definition to use. Defaults to `general-purpose`; built-ins are `general-purpose`, `Explore`, `Plan`, plus your custom agents |
 | `model` | string | `provider/modelId`, or fuzzy like `haiku` |
 | `effort` | string | `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. Omitted, the agent definition's own `thinking` decides, then the parent's |
-| `isolation` | `"workspace"` | Run in a throwaway jj workspace, created from `@-`. Only when agents write files in parallel and would collide — it costs setup time and disk per agent, and the copy carries no ignored files (no `node_modules`) |
+| `isolation` | `"workspace"` | Run in a throwaway jj workspace, created from `@-`. Only when agents write files in parallel and would collide — it costs setup time and disk per agent. With `djo` on `PATH` the copy is then prepared by the repo itself: `djo hook post-start` runs its `[hooks.post-start]` (in this repo, a `djo copy-ignored` and an `npm install`), and `djo copy-ignored --from` carries the `.worktreeinclude` payload across; teardown hooks never run, since the workspace goes with `jj workspace forget` + `rm`. Without `djo` it is a bare `jj workspace add` copy — no ignored files, no dependency tree — so run your own install |
 | `gate` | string | A shell command run after the agent finishes; a non-zero exit fails the agent and its output becomes the error |
 | `resume` | string | Continue the child that ran under that label instead of starting fresh |
 | `schema` | object | A JSON Schema with an object root. Resolves to the validated object instead of text |
