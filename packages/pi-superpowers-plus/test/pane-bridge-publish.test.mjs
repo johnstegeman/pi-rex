@@ -28,7 +28,7 @@ const SESSION = "session:s";
 const WINDOW = "window:w1";
 const LAYER = "layer:mine";
 const BLOCK = "block:b1";
-const LABEL = "superpowers-widget";
+const LABEL = "Superpowers: widget pane title";
 // The renderer argv arrives from the caller; this module never resolves it.
 const COMMAND = ["/opt/m/pi/1.5.0/pi/pi", "/p/pane/widget-pane.mjs"];
 const CWD = "/ws/pi-rex";

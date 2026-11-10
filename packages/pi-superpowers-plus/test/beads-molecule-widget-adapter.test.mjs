@@ -21,10 +21,13 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { displayWidth } from "../extensions/beads-molecule-widget.mjs";
 import widget, { createTaskChain } from "../extensions/beads-molecule-widget.ts";
+import { WIDGET_LABEL_PREFIX } from "../pane/pane-bridge.mjs";
 import { PANE_BOUNDS, PANE_ROWS } from "../pane/pane-layout.mjs";
 import { readFrame, readGeometry, stateDir, windowSlug, writeGeometry } from "../pane/pane-protocol.mjs";
 
-const LABEL = "superpowers-widget";
+// The block's label is the registry key: any label carrying this prefix, in this window, is a
+// widget to the bridge - so the fake paints the block it created with a prefixed one.
+const LABEL = `${WIDGET_LABEL_PREFIX}widget pane title`;
 
 // A colour code costs the pane no cells, and the pane clamps a line by its displayed width with the
 // escapes left aside - so the width check here measures the plain twin of each line.
@@ -321,7 +324,9 @@ for (const [caseName, whoami] of [
   assert.equal(request.window_id, "window:adapter-owner", "the pane belongs to this tab");
   assert.equal(request.focus, false, "the widget never steals focus");
   assert.deepEqual(request.bounds, PANE_BOUNDS, "the pane sits where the design puts it");
-  assert.equal(request.layout.block.label, LABEL, "the dedupe label");
+  // No frame has carried a title yet, so the block is labelled with the bare registry prefix -
+  // the name it can never lose.
+  assert.equal(request.layout.block.label, WIDGET_LABEL_PREFIX.trimEnd(), "the registry label");
   assert.equal(request.layout.block.flavor, "com.superlogical.terminal.shell");
   assert.deepEqual(request.layout.block.options.exit, { on_completion: true }, "the pane leaves with its renderer");
 

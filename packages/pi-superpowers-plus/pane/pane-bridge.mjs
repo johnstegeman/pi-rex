@@ -5,11 +5,15 @@
 // extension — and only one of them may own the pane. The rest draw nothing at all.
 //
 // The pane is the registry, so ownership is asked of Rex rather than of a lockfile: before
-// creating anything, read `session.view` and ask whether THIS window already holds a block
-// labelled `superpowers-widget`. Found means silent — no create, no `bd`, nothing drawn. Nothing
-// found means create one and then re-read the view, because two processes can both find nothing
-// and both create. The check runs again before every render (`assert()`), so a pane lost to a
-// crash comes back on the next trigger and a duplicate stands down on the next trigger.
+// creating anything, read `session.view` and ask whether THIS window already holds a block whose
+// label starts with `Superpowers: `. Found means silent — no create, no `bd`, nothing drawn.
+// Nothing found means create one and then re-read the view, because two processes can both find
+// nothing and both create. The check runs again before every render (`assert()`), so a pane lost
+// to a crash comes back on the next trigger and a duplicate stands down on the next trigger.
+//
+// The label is the pane's title — `Superpowers: <topic>` — and a prefix rather than an exact
+// string, because the topic is the one thing two processes in a tab do not share. Owners of the
+// same pane can disagree about everything after the prefix and still agree that it is there.
 //
 // Three rules, each for a different moment:
 //   mayOwn           the read-only half of the question, asked before a process binds anything:
@@ -54,6 +58,8 @@ import { MAX_HEIGHT, PANE_BOUNDS, PANE_ROWS, solveHeightFraction } from "./pane-
 import { FRAME_VERSION, readGeometry, stateDir, writeFrame } from "./pane-protocol.mjs";
 
 const REX = "rex";
+/** The registry key: a widget is any block in our window whose label starts with this prefix. */
+export const WIDGET_LABEL_PREFIX = "Superpowers: ";
 // At api_revision 11 this is the only flavor a pane can be: a terminal, drawn by a program we
 // start with `options.command`. There is no custom-UI block.
 const FLAVOR = "com.superlogical.terminal.shell";
@@ -63,6 +69,9 @@ const GEOMETRY_TIMEOUT = 2000;
 
 /** Not the owner: create nothing, close nothing, draw nothing. */
 const SILENT = Object.freeze({ role: "silent" });
+
+/** Rex caps a block label at 128 characters, so a title is clamped to that before it is sent. */
+const LABEL_MAX = 128;
 
 function isObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -96,6 +105,17 @@ function countOf(value) {
 
 function reportKey(geometry) {
   return JSON.stringify(geometry);
+}
+
+/**
+ * A title as Rex will accept it: its block labels are capped at 128 characters.
+ *
+ * The clamp is ours rather than Rex's, so an overlong topic never makes the create or the
+ * relabel fail. The ellipsis says the text was cut, which a silent truncation would not.
+ */
+function clampLabel(label) {
+  const chars = Array.from(label);
+  return chars.length <= LABEL_MAX ? label : `${chars.slice(0, LABEL_MAX - 1).join("")}…`;
 }
 
 /**
@@ -136,9 +156,9 @@ function windowsOf(body) {
  * Open the widget pane bridge. `exec(cmd, args)` is the only way out of this module.
  *
  * `command` is the renderer argv the caller resolved (this module deliberately does not know how
- * an interpreter is chosen) and `cwd` is what the block's program runs in; `label` and `bounds`
- * are the pane's identity and geometry. `warn` receives one human-readable line per failed
- * widget, never more.
+ * an interpreter is chosen) and `cwd` is what the block's program runs in; `labelPrefix` and
+ * `bounds` are the pane's identity and geometry. `warn` receives one human-readable line per
+ * failed widget, never more.
  */
 export function createPaneBridge(settings = {}) {
   const {
@@ -148,7 +168,7 @@ export function createPaneBridge(settings = {}) {
     command,
     cwd = process.cwd(),
     warn = () => {},
-    label = "superpowers-widget",
+    labelPrefix = WIDGET_LABEL_PREFIX,
     bounds = PANE_BOUNDS,
     // The owner's real pid, which the pane uses to notice it has outlived its owner: a frame
     // that carries a made-up one would keep a dead widget on the tab.
@@ -158,6 +178,8 @@ export function createPaneBridge(settings = {}) {
     geometryTimeout = GEOMETRY_TIMEOUT,
   } = settings;
 
+  /** The name the pane carries: its title, until a frame with a topic renames it. */
+  let currentLabel = labelPrefix.trimEnd();
   /** Our pane, once one exists: the ids that verify it and close it. */
   let own = null;
   /** A pane that could not be made. Nothing about that mends by asking again. */
@@ -239,7 +261,7 @@ export function createPaneBridge(settings = {}) {
     return windows;
   }
 
-  /** Every block labelled as the widget in OUR window, with the layer that holds it. */
+  /** Every block whose label is a widget's, in OUR window, with the layer that holds it. */
   function labelledBlocks(windows) {
     const found = [];
     for (const window of windows) {
@@ -248,7 +270,9 @@ export function createPaneBridge(settings = {}) {
         if (!isObject(layer)) continue;
         const layerId = text(layer.layer_id);
         for (const block of Array.isArray(layer.blocks) ? layer.blocks : []) {
-          if (!isObject(block) || block.label !== label) continue;
+          // The prefix, not an exact label: two processes in one tab name different topics.
+          if (!isObject(block) || typeof block.label !== "string") continue;
+          if (!block.label.startsWith(labelPrefix)) continue;
           const blockId = text(block.block_id);
           if (blockId !== undefined) found.push({ blockId, layerId });
         }
@@ -272,6 +296,37 @@ export function createPaneBridge(settings = {}) {
       JSON.stringify({ session_id: sessionId, layer_id: layerId }),
     ]);
     return reply.ok ? { closed: true } : { closed: false, reason: reply.reason };
+  }
+
+  /**
+   * Give the pane its name: the human reads the block's label as its title.
+   *
+   * Called from `publish` with the topic the frame was rendered for, and never from the claim: a
+   * process that has not published yet has no topic, so a pane it creates carries the bare prefix
+   * until the first frame renames it. One call per change - a repeated title is not a relabel -
+   * and a refused relabel costs one warning and leaves the old title on screen, because a status
+   * surface that stops drawing over its own name would be the worse failure.
+   */
+  function setLabel(label) {
+    const next = clampLabel(label);
+    if (next === currentLabel) return;
+    currentLabel = next;
+    const blockId = own?.blockId;
+    if (blockId === undefined) return;
+    void relabel(blockId, next);
+  }
+
+  /** One `session.set_block_label`: the live pane's new title. Never a throw. */
+  async function relabel(blockId, label) {
+    const reply = await call([
+      "api",
+      "call",
+      "-s",
+      sessionId,
+      "session.set_block_label",
+      JSON.stringify({ session_id: sessionId, block_id: blockId, label }),
+    ]);
+    if (!reply.ok) warnOnce(`the widget's title could not be set: ${reply.reason}`);
   }
 
   /** Stand down: forget our pane and take it off the screen. */
@@ -298,7 +353,7 @@ export function createPaneBridge(settings = {}) {
       layout: {
         block: {
           flavor: FLAVOR,
-          label,
+          label: currentLabel,
           options: {
             command,
             cwd,
@@ -701,8 +756,16 @@ export function createPaneBridge(settings = {}) {
     /** The width the pane last reported, or null before it has reported anything. */
     width,
 
-    /** Show `lines` in the pane: ANSI already rendered and already truncated to `width()`. */
-    publish(lines) {
+    /**
+     * Show `lines` in the pane, titled `title` when the frame knows one.
+     *
+     * Both are applied before anything is drawn: the title is the pane's name in the registry,
+     * and a frame that carries none keeps the name the last one gave it, so a render that
+     * forgot to pass a topic never leaves the pane nameless.
+     */
+    publish(lines, title) {
+      const name = text(title);
+      if (name !== undefined) setLabel(name);
       publishFrame(Array.isArray(lines) ? lines : [], false);
     },
 

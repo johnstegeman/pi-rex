@@ -2,27 +2,36 @@
 // splits, and every subagent, each a real pi process loading this extension - so exactly one of
 // them may own the widget, and the others must draw nothing at all.
 //
-// Ownership is therefore asked of Rex itself: does THIS window already hold a block labelled
-// `superpowers-widget`? Found means silent. Nothing found means create one, then re-read the view,
-// because two processes can both find nothing and both create. The check runs again before every
-// render, so a raced duplicate, a vanished pane and a foreign pane all converge on the next trigger.
+// Ownership is therefore asked of Rex itself: does THIS window already hold a block whose label
+// starts with `Superpowers: `? Found means silent. Nothing found means create one, then re-read the
+// view, because two processes can both find nothing and both create. The check runs again before
+// every render, so a raced duplicate, a vanished pane and a foreign pane all converge on the next
+// trigger. The prefix, not an exact label, is the key: two processes in one tab rarely share a
+// topic, and they must still see each other's pane.
 //
 // The fake is a transport, not a decision: every reply below is a body the real `rex api call`
 // prints, and every assertion is about the ids the bridge returns and the bytes it sent.
 import nodeAssert from "node:assert/strict";
-import { createPaneBridge } from "../pane/pane-bridge.mjs";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { WIDGET_LABEL_PREFIX, createPaneBridge } from "../pane/pane-bridge.mjs";
 import { PANE_BOUNDS } from "../pane/pane-layout.mjs";
+import { readFrame } from "../pane/pane-protocol.mjs";
 import { countAssertions } from "./assertions.mjs";
 
 const { assert, assertions } = countAssertions(nodeAssert);
 
 const SESSION = "session:s";
 const WINDOW = "window:w1";
-const LABEL = "superpowers-widget";
+const LABEL = "Superpowers: widget pane title";
+const OTHER_LABEL = "Superpowers: a different topic";
 // The renderer argv arrives from the caller; the bridge never resolves it, so a placeholder is
 // the whole of what this test has to know about it.
 const COMMAND = ["/opt/m/pi/1.5.0/pi/pi", "/p/pane/widget-pane.mjs"];
 const CWD = "/ws/pi-rex";
+
+const ROOT = mkdtempSync(join(tmpdir(), "pane-bridge-claim-"));
 
 const ok = (body) => ({ code: 0, stdout: JSON.stringify(body), stderr: "" });
 const failed = (message) => ({ code: 1, stdout: "", stderr: `Error: ${message}` });
@@ -70,7 +79,7 @@ function bridge(fake, overrides = {}) {
     sessionId: SESSION,
     windowId: WINDOW,
     pid: 101,
-    tmpdir: "/tmp/bridge-test",
+    tmpdir: ROOT,
     warn: (message) => warnings.push(message),
     command: COMMAND,
     cwd: CWD,
@@ -78,6 +87,9 @@ function bridge(fake, overrides = {}) {
   });
   return { paneBridge, warnings };
 }
+
+/** Let the relabel a publish asked for finish, since `publish` itself draws and returns. */
+const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 // ---------- a labelled block in this window: silent, and nothing is created ----------
 {
@@ -109,7 +121,8 @@ function bridge(fake, overrides = {}) {
   assert.equal(fake.count("session.view"), 2);
 
   // The request is the pane: this window, these bounds, unfocused, one labelled terminal whose
-  // command is the renderer argv exactly as the caller gave it.
+  // command is the renderer argv exactly as the caller gave it. No title has been published yet,
+  // so the block carries the bare prefix: the registry key before the sentence is known.
   assert.deepEqual(fake.body("session.new_layer"), {
     session_id: SESSION,
     window_id: WINDOW,
@@ -118,7 +131,7 @@ function bridge(fake, overrides = {}) {
     layout: {
       block: {
         flavor: "com.superlogical.terminal.shell",
-        label: LABEL,
+        label: WIDGET_LABEL_PREFIX.trimEnd(),
         options: { command: COMMAND, cwd: CWD, exit: { on_completion: true } },
       },
     },
@@ -153,14 +166,18 @@ function bridge(fake, overrides = {}) {
 // ---------- a raced double-create: the larger block id gives way ----------
 {
   // Both processes found nothing and both created. The verification read sees both, and the
-  // tie-break is the id: the larger one closes its own layer and reports silence.
+  // tie-break is the id: the larger one closes its own layer and reports silence. The two panes
+  // carry different topics, as two processes in one tab do.
   const fake = fakeRex({
-    "session.view": [ok(oneWindow([])), ok(oneWindow([block("block:b1"), block("block:b9")]))],
+    "session.view": [ok(oneWindow([])), ok(oneWindow([block("block:b1", LABEL), block("block:b9", OTHER_LABEL)]))],
     "session.new_layer": newLayer("layer:mine", "block:b9"),
     "session.close_layer": ok({ revision: 9 }),
   });
   const { paneBridge, warnings } = bridge(fake);
+  paneBridge.publish(["row"], OTHER_LABEL);
   assert.deepEqual(await paneBridge.claim(), { role: "silent" });
+  assert.equal(fake.count("session.close_layer"), 1);
+  assert.equal(fake.body("session.new_layer").layout.block.label, OTHER_LABEL, "our pane carried our topic");
   assert.equal(fake.count("session.close_layer"), 1);
   assert.deepEqual(fake.body("session.close_layer"), { session_id: SESSION, layer_id: "layer:mine" });
   // Losing a race is ordinary: the other process's widget is on screen.
@@ -170,10 +187,11 @@ function bridge(fake, overrides = {}) {
 // ---------- the smaller id keeps its pane, and leaves the loser to close itself ----------
 {
   const fake = fakeRex({
-    "session.view": [ok(oneWindow([])), ok(oneWindow([block("block:b1"), block("block:b9")]))],
+    "session.view": [ok(oneWindow([])), ok(oneWindow([block("block:b1", LABEL), block("block:b9", OTHER_LABEL)]))],
     "session.new_layer": newLayer("layer:mine", "block:b1"),
   });
   const { paneBridge } = bridge(fake);
+  paneBridge.publish(["row"], LABEL);
   assert.deepEqual(await paneBridge.claim(), { role: "owner", blockId: "block:b1", layerId: "layer:mine" });
   assert.equal(fake.count("session.close_layer"), 0);
 }
@@ -397,5 +415,129 @@ for (const body of [{}, { error: "internal: the session view broke" }, { windows
   assert.equal(fake.count("session.new_layer"), 0);
   assert.equal(warnings.length, 1);
 }
+
+// ---------- a differently-titled widget is still the widget ----------
+{
+  // Two processes in one tab rarely share a topic - a second pour, or one process mid `bd update`
+  // - and both must still see the other's pane, or the tab grows a second widget.
+  const fake = fakeRex({ "session.view": ok(oneWindow([block("block:b9", OTHER_LABEL)])) });
+  const { paneBridge, warnings } = bridge(fake);
+  assert.deepEqual(await paneBridge.claim(), { role: "silent" });
+  assert.equal(fake.count("session.new_layer"), 0, "a widget under another title is still a widget");
+  assert.deepEqual(warnings, []);
+}
+
+// ---------- a label without the prefix is nobody's widget ----------
+{
+  // The old literal, and any other label a neighbour put on the tab, is not a superpowers widget:
+  // neither silences a process nor makes an owner stand down.
+  const fake = fakeRex({
+    "session.view": [
+      ok(oneWindow([block("block:b9", "superpowers-widget"), block("block:b8", "reviewer")])),
+      ok(oneWindow([block("block:b9", "superpowers-widget"), block("block:b8", "reviewer"), block("block:b1", LABEL)])),
+    ],
+    "session.new_layer": newLayer("layer:mine", "block:b1"),
+  });
+  const { paneBridge, warnings } = bridge(fake);
+  paneBridge.publish(["row"], LABEL);
+  assert.deepEqual(await paneBridge.claim(), { role: "owner", blockId: "block:b1", layerId: "layer:mine" });
+  assert.equal(fake.count("session.new_layer"), 1, "an unprefixed neighbour does not take the tab");
+
+  // And it never takes the tab back from the owner either: `assert()` re-reads the same view.
+  assert.deepEqual(await paneBridge.assert(), { role: "owner", blockId: "block:b1", layerId: "layer:mine" });
+  assert.equal(fake.count("session.close_layer"), 0, "an unprefixed neighbour never stands an owner down");
+  assert.deepEqual(warnings, []);
+}
+
+// ---------- the create is labelled with the title ----------
+{
+  // The pane is born on the first frame there is something to show, so that frame's title is the
+  // block's label from the start: the human reads it as the pane's title.
+  const fake = fakeRex({
+    "session.view": [ok(oneWindow([])), ok(oneWindow([block("block:b9", LABEL)]))],
+    "session.new_layer": newLayer("layer:mine", "block:b9"),
+  });
+  const { paneBridge, warnings } = bridge(fake);
+  paneBridge.publish(["row"], LABEL);
+  assert.deepEqual(await paneBridge.claim(), { role: "owner", blockId: "block:b9", layerId: "layer:mine" });
+  assert.equal(fake.body("session.new_layer").layout.block.label, LABEL, "the created pane carries the title");
+  assert.deepEqual(warnings, []);
+}
+
+// ---------- a changed title relabels the live pane, once ----------
+{
+  // `session.set_block_label` retitles a running block, so a changed topic costs one call and
+  // never a re-created pane - and a frame that repeats the title costs none.
+  const fake = fakeRex({
+    "session.view": [ok(oneWindow([])), ok(oneWindow([block("block:b9", OTHER_LABEL)]))],
+    "session.new_layer": newLayer("layer:mine", "block:b9"),
+    "session.set_block_label": ok({ revision: 9 }),
+  });
+  const { paneBridge, warnings } = bridge(fake);
+  paneBridge.publish(["row"], LABEL);
+  assert.deepEqual(await paneBridge.claim(), { role: "owner", blockId: "block:b9", layerId: "layer:mine" });
+  await settle();
+  assert.equal(fake.count("session.set_block_label"), 0, "the create already carried the title");
+
+  paneBridge.publish(["row"], OTHER_LABEL);
+  await settle();
+  assert.equal(fake.count("session.set_block_label"), 1, "one call for the change");
+  assert.deepEqual(fake.body("session.set_block_label"), {
+    session_id: SESSION,
+    block_id: "block:b9",
+    label: OTHER_LABEL,
+  });
+
+  paneBridge.publish(["row"], OTHER_LABEL);
+  await settle();
+  assert.equal(fake.count("session.set_block_label"), 1, "the same title again sends nothing");
+  assert.equal(fake.count("session.new_layer"), 1, "and never a second pane");
+  assert.deepEqual(warnings, []);
+}
+
+// ---------- a refused relabel: one warning, and the widget keeps drawing ----------
+{
+  // A status surface that stopped drawing because its own name was refused would be the worse
+  // failure: the pane keeps the old title on the tab and this frame lands on it anyway.
+  const fake = fakeRex({
+    "session.view": [ok(oneWindow([])), ok(oneWindow([block("block:b9", LABEL)]))],
+    "session.new_layer": newLayer("layer:mine", "block:b9"),
+    "session.set_block_label": failed("bad_request: the label was refused"),
+  });
+  const { paneBridge, warnings } = bridge(fake);
+  paneBridge.publish(["row"], LABEL);
+  assert.deepEqual(await paneBridge.claim(), { role: "owner", blockId: "block:b9", layerId: "layer:mine" });
+
+  paneBridge.publish(["the next row"], OTHER_LABEL);
+  await settle();
+  assert.equal(fake.count("session.set_block_label"), 1, "the relabel was attempted");
+  assert.equal(warnings.length, 1, "and said so once");
+  assert.match(warnings[0], /title could not be set/);
+  assert.match(warnings[0], /label was refused/);
+  assert.deepEqual(readFrame(paneBridge.dir).lines, ["the next row"], "the widget is still drawing");
+}
+
+// ---------- an overlong title is clamped before Rex sees it ----------
+{
+  // Rex caps a block label at 128 characters. The clamp is ours, so an overlong topic never makes
+  // the create or the relabel fail.
+  const long = `${WIDGET_LABEL_PREFIX}${"t".repeat(200)}`;
+  const clamped = `${WIDGET_LABEL_PREFIX}${"t".repeat(128 - WIDGET_LABEL_PREFIX.length - 1)}…`;
+  const fake = fakeRex({
+    "session.view": [ok(oneWindow([])), ok(oneWindow([block("block:b9", clamped)]))],
+    "session.new_layer": newLayer("layer:mine", "block:b9"),
+  });
+  const { paneBridge, warnings } = bridge(fake);
+  paneBridge.publish(["row"], long);
+  assert.deepEqual(await paneBridge.claim(), { role: "owner", blockId: "block:b9", layerId: "layer:mine" });
+  const label = fake.body("session.new_layer").layout.block.label;
+  assert.equal(label.length, 128, "the label Rex is given fits its cap");
+  assert.equal(label, clamped, "the topic is cut, and the cut is visible");
+  assert.deepEqual(warnings, []);
+}
+
+// The state directories this file wrote frames into are the test's own: nothing is left behind.
+rmSync(ROOT, { recursive: true, force: true });
+
 
 console.log(`pane-bridge-claim: ${assertions()} assertions passed`);
