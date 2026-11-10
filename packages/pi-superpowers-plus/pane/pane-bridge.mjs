@@ -991,7 +991,9 @@ export function createPaneBridge(settings = {}) {
       try {
         removeFrame(statePath);
       } catch (error) {
-        warnOnce(`the widget's ${FRAME_FILE} could not be removed, so the next pane would die on it: ${messageOf(error)}`);
+        warnOnce(
+          `the widget's ${FRAME_FILE} could not be removed, so the next pane would die on it: ${messageOf(error)}`,
+        );
       }
       forgetGeometry();
     },

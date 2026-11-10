@@ -141,11 +141,7 @@ try {
   assert.deepEqual(readdirSync(gone), [], "nothing is left behind");
   // A removal that fails for any other reason is the caller's to report, as with a read: a
   // directory where the file should be is `EISDIR` on Linux and `EPERM` on macOS.
-  assert.throws(
-    () => removeFrame(blocked),
-    /EISDIR|EPERM/i,
-    "a frame that cannot be removed is not an absent frame",
-  );
+  assert.throws(() => removeFrame(blocked), /EISDIR|EPERM/i, "a frame that cannot be removed is not an absent frame");
   assert.throws(
     () => removeGeometry(blocked),
     /EISDIR|EPERM/i,

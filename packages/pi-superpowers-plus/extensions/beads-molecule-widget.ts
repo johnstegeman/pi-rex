@@ -25,7 +25,7 @@ import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import type { ExecResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { namesTopic, createPaneBridge } from "../pane/pane-bridge.mjs";
+import { createPaneBridge, namesTopic } from "../pane/pane-bridge.mjs";
 import { PANE_FALLBACK_COLS } from "../pane/pane-layout.mjs";
 import { readGeometry, stateDir } from "../pane/pane-protocol.mjs";
 import { resolveRenderArgv } from "../pane/pane-runtime.mjs";

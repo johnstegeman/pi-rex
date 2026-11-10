@@ -541,9 +541,7 @@ const bstate = {
 // A real frame (parseMoleculeObject) carries the pour-time `step:<key>` labels, never a
 // `step_key` field — that label is what `topicFor` resolves the conversation step by.
 const CONVERSATION = (topic) => ({
-  steps: [
-    { id: "c1", labels: ["step:conversation"], title: `Draw out intent: ${topic}`, step_status: "in_progress" },
-  ],
+  steps: [{ id: "c1", labels: ["step:conversation"], title: `Draw out intent: ${topic}`, step_status: "in_progress" }],
   current_step: { id: "c1", labels: ["step:conversation"], step_status: "in_progress" },
   doneCount: 0,
   total: 1,
@@ -1362,7 +1360,10 @@ assert.ok(
   `theme-colored step title (got '${themed.join(" | ")}')`,
 );
 const plain = moleculeWidgetLines(bstate, 120);
-assert.ok(plain.some((line) => line.includes("Play back understanding")), "absent theme renders plain text");
+assert.ok(
+  plain.some((line) => line.includes("Play back understanding")),
+  "absent theme renders plain text",
+);
 assert.ok(!plain.some((line) => line.includes("PLAY BACK UNDERSTANDING")), "the plain render is unpainted");
 
 // ---------- createChangeCoalescer: leading-edge fire, single trailing timer ----------

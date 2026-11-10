@@ -15,7 +15,7 @@ import nodeAssert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { WIDGET_LABEL_PREFIX, createPaneBridge } from "../pane/pane-bridge.mjs";
+import { createPaneBridge, WIDGET_LABEL_PREFIX } from "../pane/pane-bridge.mjs";
 import { PANE_BOUNDS } from "../pane/pane-layout.mjs";
 import { readFrame } from "../pane/pane-protocol.mjs";
 import { countAssertions } from "./assertions.mjs";

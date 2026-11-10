@@ -298,7 +298,7 @@ test("the brainstorming pour runs first and can refuse", () => {
 // `vars: "topic=<topic>"` is the one shape that cannot carry a topic with a comma in it.
 // The skill teaches an agent; whatever it teaches is what gets called. Pin the absence across
 // every skill file, then pin the object form where the pour example lives.
-test('no shipped skill pours a topic through the comma-split string form', () => {
+test("no shipped skill pours a topic through the comma-split string form", () => {
   const offenders = [];
   // Every file `skillFiles()` yields — `.md` and `.js` alike: a script that emits the call
   // teaches the same broken shape that prose does.

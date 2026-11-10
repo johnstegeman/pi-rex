@@ -472,9 +472,13 @@ try {
     // The goodbye frame is what ends the pane on screen, and it is deleted as soon as the close
     // below is answered - so it is read from inside that request, where it is still on disk.
     const framesAtClose = [];
-    const { paneBridge, fake, warnings } = bridge(120, {}, {
-      "session.close_layer": () => framesAtClose.push(readFrame(dir)),
-    });
+    const { paneBridge, fake, warnings } = bridge(
+      120,
+      {},
+      {
+        "session.close_layer": () => framesAtClose.push(readFrame(dir)),
+      },
+    );
     await paneBridge.claim();
     paneBridge.publish(["x"]);
 
@@ -629,7 +633,11 @@ try {
       null,
       "a fresh pane that has not reported yet has no height to solve from",
     );
-    assert.equal(fake.count("session.resize_layer"), resizes, "and nothing was resized on the strength of a dead pane's rows");
+    assert.equal(
+      fake.count("session.resize_layer"),
+      resizes,
+      "and nothing was resized on the strength of a dead pane's rows",
+    );
 
     await paneBridge.close();
   }
@@ -653,7 +661,11 @@ try {
     await paneBridge.claim();
     writeGeometry(dir, { seq: 1, cols: 44, rows: AFFINE(PANE_BOUNDS[3]) });
     assert.equal(await paneBridge.calibrate(), PANE_ROWS, "the first pane settles at ten rows");
-    assert.equal(fake.body("session.resize_layer", 1).bounds[3], 0.2, "solved to 0.2, so a stale report would solve from 0.2");
+    assert.equal(
+      fake.body("session.resize_layer", 1).bounds[3],
+      0.2,
+      "solved to 0.2, so a stale report would solve from 0.2",
+    );
 
     // The size the dead pane last reported, which is what a stale geometry.json holds: ten rows at
     // the 0.2 it was solved to, read by the next calibration as ten rows at the 0.35 it is not.
@@ -687,7 +699,11 @@ try {
       null,
       "a re-created pane that has not reported yet has no height to solve from",
     );
-    assert.equal(fake.count("session.resize_layer"), resizes, "and nothing is resized on the strength of a dead pane's rows");
+    assert.equal(
+      fake.count("session.resize_layer"),
+      resizes,
+      "and nothing is resized on the strength of a dead pane's rows",
+    );
 
     // The dedupe key went with the file: the re-created pane's first report is byte-identical to
     // the dead one's last, and it still reaches the owner - which is what makes it repaint at the

@@ -871,7 +871,7 @@ for (const [caseName, whoami] of [
   // 240 ms would have moved it to 540 ms, and this case would then see nothing for another 300 ms.
   await waitFor(() => h.methods("session.close_layer").length === 1, "the idle pane to retire");
   const took = Date.now() - armedAt;
-  assert.ok(took < grace * 4 / 3, `the deadline held through the empty renders: retired after ${took}ms`);
+  assert.ok(took < (grace * 4) / 3, `the deadline held through the empty renders: retired after ${took}ms`);
   assert.equal(h.methods("session.new_layer").length, 1, "and once: no pane was re-created");
 
   // Still one close, however long we keep watching: the extra empty renders did not leave timers.
