@@ -1543,6 +1543,15 @@ for (const [caseName, stdout] of [
   assert.equal(surface.lastLines(), null, `${caseName}: no frame is left behind`);
 }
 
+// ---------- surface: an empty body asks for idle even before the pane has a width ----------
+{
+  // Whether there is anything to show cannot depend on geometry: a finished workflow whose pane has
+  // not reported a width yet still has nothing to draw, and it must not keep its pane over it.
+  const { surface } = await boundSurface({ width: null, stdout: rawFinished("bd-mol-A") });
+  assert.equal(surface.published.length, 0, "a zero-width surface is never published to");
+  assert.equal(surface.idled, 1, "but a molecule with nothing to show still asks for idle");
+}
+
 // ---------- surface: a frame carries the pane's title ----------
 {
   const { surface } = await boundSurface({ stdout: RAW_A });

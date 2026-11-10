@@ -295,9 +295,11 @@ export default function (pi: ExtensionAPI, options: { idleGraceMs?: number } = {
       // A widget with nothing to show is no reason to make a pane: a process that owns none has
       // nothing to retire, and the tab stays free for whoever draws in it next.
       if (!ownsPane) return;
-      // One grace at a time: an empty render re-arming it replaces the timer rather than stacking
-      // a second one behind it.
-      cancelIdle();
+      // The grace is a deadline, not a countdown: an empty render means "still nothing to show",
+      // not "start the wait again". Re-arming here would let a trigger storm - a `beads:changed`
+      // from elsewhere, a per-turn refresh - hold a finished workflow's pane on the tab forever.
+      // Only a frame moves the deadline, and that is `publish`'s cancel.
+      if (idleTimer !== null) return;
       idleTimer = setTimeout(() => {
         idleTimer = null;
         void queue.enqueue(async () => {

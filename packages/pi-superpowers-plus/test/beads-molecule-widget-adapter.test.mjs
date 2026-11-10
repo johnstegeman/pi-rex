@@ -46,11 +46,18 @@ async function waitFor(check, what) {
   assert.fail(`timed out waiting for ${what}`);
 }
 
-/** Wait until `count()` stops growing: one refresh is several bd calls, not one. */
-async function settles(count) {
+/**
+ * Wait until `count()` stops growing: one refresh is several bd calls, not one.
+ *
+ * `every` is the poll interval. It is 10 ms by default, which is what a case that is only waiting
+ * for a refresh to finish wants; a case timed against a grace a few milliseconds wide has to poll
+ * tighter, because the wait itself would otherwise eat the window it is measuring.
+ */
+async function settles(count, { every = 10 } = {}) {
   let last = count();
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    await new Promise((resolve) => setTimeout(resolve, 10));
+  // About a second of patience, however tightly the caller polls.
+  for (let attempt = 0; attempt < Math.ceil(1000 / every); attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, every));
     const now = count();
     if (now === last) return;
     last = now;
@@ -739,16 +746,20 @@ for (const [caseName, whoami] of [
     whoami: { session_id: "session:s", window_id: "window:adapter-idle-cancel" },
   });
   warnSink = h.warnings;
-  // A grace long enough that the idle frame and the repaint answering it both land well inside it.
-  widget(h.pi, { idleGraceMs: 150 });
+  widget(h.pi, { idleGraceMs: 20 });
   await h.start({ cwd: "/repo", ui: h.ui() });
   h.subs["beads:changed"][0]();
   await waitFor(() => h.methods("session.new_layer").length === 1, "the first pane");
   await waitFor(() => (h.frame()?.lines?.length ?? 0) > 0, "the first frame");
 
+  // The empty refresh has to have FINISHED before the answering frame is drawn, or the grace was
+  // never armed and the case would pass without cancelling anything. The poll is tight because the
+  // grace is only 20 ms wide: a 10 ms wait would spend half of it proving the first half happened.
+  const queried = h.calls("bd").length;
   h.state.molecules = "[]";
   await h.agentStart({ cwd: "/repo", ui: h.ui() });
-  await tick(); // the empty render has run and armed the grace
+  await settles(() => h.calls("bd").length, { every: 1 });
+  assert.ok(h.calls("bd").length > queried, "the empty refresh really queried bd");
   const quiet = h.frame().seq;
 
   // The workflow is there again before the grace expires: the frame is what cancels it.
@@ -768,6 +779,55 @@ for (const [caseName, whoami] of [
   // The cancel was a cancel, not a retire followed by a re-create: the pane still has its first
   // layer, and shutdown is the only close.
   assert.equal(h.methods("session.close_layer").length, 1, "shutdown closes the surviving pane once");
+}
+
+// ---------- the grace is a deadline, not a countdown: empty renders inside it do not move it ----------
+// A trigger storm is the ordinary case - `beads:changed` from another process, the per-turn resync,
+// a `superpowers:phase` event - and every one of them re-renders the same empty body. If an empty
+// render re-armed the grace, a finished workflow's pane would stay on the tab for as long as the
+// storm lasted; the deadline is what the human was promised, so only a frame may move it.
+{
+  const grace = 300;
+  const h = makeHarness({
+    window: "window:adapter-idle-deadline",
+    whoami: { session_id: "session:s", window_id: "window:adapter-idle-deadline" },
+  });
+  warnSink = h.warnings;
+  widget(h.pi, { idleGraceMs: grace });
+  await h.start({ cwd: "/repo", ui: h.ui() });
+  h.subs["beads:changed"][0]();
+  await waitFor(() => h.methods("session.new_layer").length === 1, "the first pane");
+  await waitFor(() => (h.frame()?.lines?.length ?? 0) > 0, "the first frame");
+
+  // The workflow ends: this render is the one that starts the clock.
+  h.state.molecules = "[]";
+  const armedAt = Date.now();
+  await h.agentStart({ cwd: "/repo", ui: h.ui() });
+  await settles(() => h.calls("bd").length, { every: 1 });
+  assert.equal(h.methods("session.close_layer").length, 0, "nothing is closed when the grace starts");
+
+  // Two more empty renders, both well inside the grace. Each is a storm trigger that renders the
+  // same nothing; neither may start the wait over.
+  for (const at of [120, 240]) {
+    await new Promise((resolve) => setTimeout(resolve, Math.max(0, armedAt + at - Date.now())));
+    await h.agentStart({ cwd: "/repo", ui: h.ui() });
+    await settles(() => h.calls("bd").length, { every: 1 });
+    assert.equal(h.methods("session.close_layer").length, 0, `the pane is still there ${at}ms in`);
+  }
+
+  // The pane goes on the deadline it was given, not on one pushed out by the storm: a re-arm at
+  // 240 ms would have moved it to 540 ms, and this case would then see nothing for another 300 ms.
+  await waitFor(() => h.methods("session.close_layer").length === 1, "the idle pane to retire");
+  const took = Date.now() - armedAt;
+  assert.ok(took < grace * 4 / 3, `the deadline held through the empty renders: retired after ${took}ms`);
+  assert.equal(h.methods("session.new_layer").length, 1, "and once: no pane was re-created");
+
+  // Still one close, however long we keep watching: the extra empty renders did not leave timers.
+  await new Promise((resolve) => setTimeout(resolve, grace));
+  assert.equal(h.methods("session.close_layer").length, 1, "the pane is retired exactly once");
+  assert.deepEqual(h.warnings, []);
+  await h.shutdown();
+  h.cleanup();
 }
 
 // ---------- shutdown during an armed grace: one close, and no timer left running ----------

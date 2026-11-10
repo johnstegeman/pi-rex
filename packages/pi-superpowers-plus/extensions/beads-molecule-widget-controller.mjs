@@ -1,4 +1,4 @@
-import { PANE_ROWS } from "../pane/pane-layout.mjs";
+import { PANE_FALLBACK_COLS, PANE_ROWS } from "../pane/pane-layout.mjs";
 import {
   applyErrorFrame,
   applyMoleculeFrame,
@@ -95,12 +95,13 @@ export function createMoleculeWidgetController({
         return;
       }
       const width = surface.width();
-      // The pane surface answers a fallback width until the pane reports its own, so the first frame
-      // is drawn at that and repainted at the real width when the report lands. This guard is for
-      // callers that can answer a non-positive width (a TUI surface that has no columns yet): never
-      // publish a zero-width frame, and let their next render catch up.
-      if (!(width > 0)) return;
-      const lines = moleculeWidgetLines(activeMolecule, width - 1, theme, { maxLines: PANE_ROWS });
+      // Whether there is anything to show does not depend on how wide the pane is, and that answer
+      // must not wait for geometry: a widget with nothing left to show has to go idle even before
+      // its pane has reported a width. So the rows are laid out at the width the renderer falls
+      // back to when the surface can answer no usable width at all.
+      const lines = moleculeWidgetLines(activeMolecule, (width > 0 ? width : PANE_FALLBACK_COLS) - 1, theme, {
+        maxLines: PANE_ROWS,
+      });
       // Every empty body - the clean not-found, an all-done molecule, a state that resolves to no
       // view row - leaves no rows behind, and a frame with no rows is not a frame. There is
       // deliberately no fallback row here: the pane's whole purpose is to show what is left to do.
@@ -108,6 +109,11 @@ export function createMoleculeWidgetController({
         surface.idle();
         return;
       }
+      // The pane surface answers a fallback width until the pane reports its own, so the first frame
+      // is drawn at that and repainted at the real width when the report lands. This guard is for
+      // callers that can answer a non-positive width (a TUI surface that has no columns yet): never
+      // publish a zero-width frame, and let their next render catch up.
+      if (!(width > 0)) return;
       surface.publish(lines, moleculeWidgetTitle(activeMolecule));
     } catch (err) {
       warn("[pi-superpowers-plus] molecule widget render failed:", sanitizeLogText(err?.message ?? err));
