@@ -6,7 +6,7 @@
 // destroyed committed stack, a clobbered bookmark) are all jj behaviour, and a
 // stub would prove nothing about them.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -428,3 +428,212 @@ describe("workspace — chain shapes and failed creation", () => {
 function leftoverAgentWorkspaces(agentId: string): string[] {
   return readdirSync(tmpdir()).filter((name) => name.startsWith(`pi-agent-${agentId}-`));
 }
+
+// A new workspace is a copy of tracked files and nothing else, so an isolated
+// agent that needs `npm test` lands without a dependency tree. The repo's own
+// `djo` is what prepares it — and `djo` is the human's tool, absent on most
+// hosts, so its absence has to be silent while its failures must never cost the
+// spawn its workspace.
+describe("createWorkspace — the repo's djo hooks", () => {
+  let repoDir: string;
+  let binDir: string;
+  let logFile: string;
+  let savedPath: string | undefined;
+  let created: string[];
+  /** What the code under test printed: warnings and errors are both captured. */
+  let warnSpy: ReturnType<typeof vi.spyOn>;
+  let printed: ReturnType<typeof vi.spyOn>[];
+
+  /**
+   * A `djo` that records what it was asked, where, and fails on demand.
+   *
+   * The version probe answers 0 so the fixture is "installed"; `hook` exits with
+   * FAKE_DJO_HOOK_EXIT, and the stderr line it leaves behind is what the one
+   * warning has to quote.
+   */
+  const FAKE_DJO = `#!/bin/sh
+{ printf 'cwd=%s' "$PWD"; for a in "$@"; do printf ' arg=%s' "$a"; done; printf '\\n'; } >> "$FAKE_DJO_LOG"
+case "$1" in
+  --version) exit 0 ;;
+  hook) echo "hook output" >&2; exit "\${FAKE_DJO_HOOK_EXIT:-0}" ;;
+  copy-ignored) echo "copy output" >&2; exit "\${FAKE_DJO_COPY_EXIT:-0}" ;;
+  *) exit 0 ;;
+esac
+`;
+
+  /** Install the fixture as the first `djo` on PATH; jj stays where it was. */
+  function installFakeDjo(): void {
+    const file = join(binDir, "djo");
+    writeFileSync(file, FAKE_DJO);
+    chmodSync(file, 0o755);
+    process.env.PATH = `${binDir}:${savedPath}`;
+  }
+
+  /** The real PATH minus every directory holding a `djo`: absent means absent. */
+  function pathWithoutDjo(): string {
+    return (savedPath ?? "")
+      .split(":")
+      .filter((dir) => dir && !existsSync(join(dir, "djo")))
+      .join(":");
+  }
+
+  /** Every recorded djo call, oldest first, minus the once-per-process probe. */
+  function djoCalls(): string[] {
+    if (!existsSync(logFile)) return [];
+    return readFileSync(logFile, "utf-8")
+      .split("\n")
+      .filter((line) => line && !line.endsWith("arg=--version"));
+  }
+
+  function versionCalls(): string[] {
+    if (!existsSync(logFile)) return [];
+    return readFileSync(logFile, "utf-8")
+      .split("\n")
+      .filter((line) => line.endsWith("arg=--version"));
+  }
+
+  function warnings(): string[] {
+    return warnSpy.mock.calls.map((call: unknown[]) => call.map(String).join(" "));
+  }
+
+  // A fresh module per test: the `djo --version` answer is cached for the life of
+  // the module, and this block installs and removes djo between tests — the
+  // cache has to start empty or "no djo" would reuse the previous test's answer.
+  let mod: typeof import("../src/workspace.js");
+  beforeEach(async () => {
+    repoDir = mkRepo();
+    binDir = mkdtempSync(join(tmpdir(), "pi-djo-bin-"));
+    logFile = join(binDir, "calls.log");
+    savedPath = process.env.PATH;
+    created = [];
+    process.env.FAKE_DJO_LOG = logFile;
+    delete process.env.FAKE_DJO_HOOK_EXIT;
+    delete process.env.FAKE_DJO_COPY_EXIT;
+    warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    printed = [warnSpy, vi.spyOn(console, "error").mockImplementation(() => {})];
+    vi.resetModules();
+    mod = await import("../src/workspace.js");
+  });
+
+  afterEach(() => {
+    for (const spy of printed) spy.mockRestore();
+    if (savedPath === undefined) delete process.env.PATH;
+    else process.env.PATH = savedPath;
+    delete process.env.FAKE_DJO_LOG;
+    delete process.env.FAKE_DJO_HOOK_EXIT;
+    delete process.env.FAKE_DJO_COPY_EXIT;
+    for (const path of created) rmSync(path, { recursive: true, force: true });
+    rmSync(binDir, { recursive: true, force: true });
+    rmSync(repoDir, { recursive: true, force: true });
+  });
+
+  /** Create a workspace with the fresh module and track it for cleanup. */
+  async function createOne(agentId: string, pi: ExtensionAPI = realPi()) {
+    const ws = await mod.createWorkspace(pi, repoDir, agentId);
+    expect(ws).toBeDefined();
+    created.push(ws!.path);
+    return ws!;
+  }
+
+  it("runs the hook and the copy in the new workspace, from the caller's name", async () => {
+    installFakeDjo();
+    // A sibling that sorts BEFORE `default` in `jj workspace list`, so the
+    // caller's own line is not the first one: the name handed to djo has to come
+    // from the ` (current)` marker, not from "the first line".
+    const siblingRoot = mkdtempSync(join(tmpdir(), "pi-ws-sibling-"));
+    created.push(siblingRoot);
+    const sibling = join(siblingRoot, "sibling");
+    jj(repoDir, "workspace", "add", sibling, "--name", "aaa-sibling");
+    expect(
+      jj(repoDir, "workspace", "list")
+        .split("\n")
+        .findIndex((line) => line.startsWith("default (current)")),
+    ).toBe(1);
+
+    const ws = await createOne("djo-hooks");
+
+    // In order, and in the workspace — not in the caller's directory: a hook run
+    // in the source would prepare the wrong copy (or fail on a dirty @).
+    // The fixture logs the shell's `$PWD`, which is the physical directory — on
+    // macOS `tmpdir()` is a symlink, so both sides are realpath'd.
+    const at = realpathSync(ws.path);
+    expect(djoCalls()).toEqual([
+      `cwd=${at} arg=hook arg=post-start`,
+      `cwd=${at} arg=copy-ignored arg=--from arg=default`,
+    ]);
+    expect(warnings()).toEqual([]);
+  });
+
+  it("probes djo --version once for the whole process", async () => {
+    installFakeDjo();
+
+    await createOne("djo-probe-1");
+    await createOne("djo-probe-2");
+
+    expect(versionCalls().length).toBe(1);
+    expect(djoCalls().length).toBe(4);
+  });
+
+  it("says nothing and still returns the workspace without djo", async () => {
+    // Every directory holding a djo is gone; jj is not, so creation still works.
+    process.env.PATH = pathWithoutDjo();
+
+    const ws = await createOne("no-djo");
+
+    expect(existsSync(ws.path)).toBe(true);
+    expect(djoCalls()).toEqual([]);
+    expect(warnings()).toEqual([]);
+    expect(printed[1]).not.toHaveBeenCalled();
+  });
+
+  it("warns once about a failing hook and still returns the workspace", async () => {
+    installFakeDjo();
+    process.env.FAKE_DJO_HOOK_EXIT = "1";
+
+    const ws = await createOne("djo-hook-fails");
+
+    // The unprepared copy is what the agent got before this existed: worth one
+    // warning, never the spawn's workspace.
+    expect(existsSync(ws.path)).toBe(true);
+    const hookWarnings = warnings().filter((line) => line.includes("djo hook post-start"));
+    expect(hookWarnings.length).toBe(1);
+    expect(hookWarnings[0]).toContain("hook output"); // the stderr line, named
+    // And the copy still ran: one failure does not cancel the other step.
+    expect(djoCalls().filter((line) => line.includes("copy-ignored")).length).toBe(1);
+  });
+
+  it("warns once about a failing copy and still returns the workspace", async () => {
+    installFakeDjo();
+    process.env.FAKE_DJO_COPY_EXIT = "2";
+
+    const ws = await createOne("djo-copy-fails");
+
+    expect(existsSync(ws.path)).toBe(true);
+    const copyWarnings = warnings().filter((line) => line.includes("djo copy-ignored"));
+    expect(copyWarnings.length).toBe(1);
+    expect(copyWarnings[0]).toContain("copy output");
+    // The hook succeeded, so it has nothing to say: one warning, not two.
+    expect(warnings().length).toBe(1);
+  });
+
+  it("runs the hook and skips the copy when no workspace is marked current", async () => {
+    installFakeDjo();
+    // A listing without the marker — the caller's workspace name is unknown, so
+    // there is nothing to copy from; the hook needs no source and still runs.
+    const real = realPi();
+    const unmarked = {
+      exec: vi.fn(async (command: string, args: string[], options?: { cwd?: string; timeout?: number }) => {
+        const result = await real.exec(command, args, options);
+        if (command === "jj" && args.join(" ") === "workspace list") {
+          return { ...result, stdout: result.stdout.replace(/ \(current\)/g, "") };
+        }
+        return result;
+      }),
+    } as unknown as ExtensionAPI;
+
+    const ws = await createOne("djo-no-current", unmarked);
+
+    expect(djoCalls()).toEqual([`cwd=${realpathSync(ws.path)} arg=hook arg=post-start`]);
+    expect(warnings()).toEqual([]);
+  });
+});

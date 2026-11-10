@@ -100,6 +100,93 @@ async function jj(pi: ExtensionAPI, cwd: string, args: string[], timeout: number
   return result.stdout.trim();
 }
 
+/** A post-start hook builds things; a copy of the ignored files is only I/O. */
+const DJO_HOOK_TIMEOUT_MS = 120_000;
+const DJO_COPY_TIMEOUT_MS = 15_000;
+
+/**
+ * Whether `djo` is installed, asked once per process.
+ *
+ * `djo` is the human's tool — it is NOT a dependency of this package — so the
+ * usual answer is "no" and the caller must hear nothing about it. Asking once
+ * keeps a host without djo from spawning a failing process probe for every
+ * workspace it creates.
+ */
+let djoVersion: boolean | undefined;
+
+/**
+ * The name of the jj workspace `cwd` belongs to, or `null` when jj marks none.
+ *
+ * `jj workspace list` prints `<name>[ (current)]: <path> <change> <commit>
+ * <description>`, so the caller's name is the text before the ` (current)`
+ * marker — not the first field, and not the first line: the caller's workspace
+ * is `default` only in a repo nobody has branched a workspace from.
+ */
+async function currentWorkspaceName(pi: ExtensionAPI, cwd: string): Promise<string | null> {
+  let listing: string;
+  try {
+    listing = await jj(pi, cwd, ["workspace", "list"], 5000);
+  } catch {
+    return null; // unreadable: the hook needs no source, so carry on without one
+  }
+  for (const line of listing.split("\n")) {
+    const marker = line.indexOf(" (current)");
+    if (marker > 0) return line.slice(0, marker).trim();
+  }
+  return null;
+}
+
+/**
+ * One `djo` call, at most one warning.
+ *
+ * A hook or copy that failed leaves the copy exactly as bare as `jj workspace
+ * add` made it — the workspace the agent got before any of this existed — so it
+ * is worth saying once and never worth failing the spawn over.
+ */
+async function runDjo(pi: ExtensionAPI, cwd: string, args: string[], timeout: number): Promise<void> {
+  let failure: string;
+  try {
+    const result = await pi.exec("djo", args, { cwd, timeout });
+    if (!result.killed && result.code === 0) return;
+    failure = result.killed ? `timed out after ${timeout}ms` : `exit ${result.code}`;
+    const firstLine = result.stderr.trim().split("\n")[0].trim();
+    if (firstLine) failure += `: ${firstLine}`;
+  } catch (err) {
+    failure = err instanceof Error ? err.message : String(err);
+  }
+  console.warn(`[pi-subagents] djo ${args.join(" ")} failed (${failure}); the agent's workspace is unprepared`);
+}
+
+/**
+ * Run the destination repo's own preparation, when it has one.
+ *
+ * `jj workspace add` copies tracked files and nothing else, so an isolated agent
+ * asked to run `npm test` starts without a dependency tree. This repo's
+ * `post-start` hook is what builds one, and `copy-ignored` is what brings the
+ * ignored files over from the workspace the copy was made from.
+ *
+ * Silent and inert without `djo`: no output, no warning, and the caller gets the
+ * same unprepared copy it always got.
+ */
+async function prepareWorkspace(pi: ExtensionAPI, path: string, sourceName: string | null): Promise<void> {
+  if (djoVersion === undefined) {
+    try {
+      const probe = await pi.exec("djo", ["--version"], { cwd: path, timeout: 5000 });
+      djoVersion = !probe.killed && probe.code === 0;
+    } catch {
+      djoVersion = false;
+    }
+  }
+  if (!djoVersion) return;
+
+  // In the new workspace, never the caller's: the hook prepares the copy the
+  // agent will use, and a source-directory run would prepare the wrong tree.
+  await runDjo(pi, path, ["hook", "post-start"], DJO_HOOK_TIMEOUT_MS);
+  if (sourceName !== null) {
+    await runDjo(pi, path, ["copy-ignored", "--from", sourceName], DJO_COPY_TIMEOUT_MS);
+  }
+}
+
 /**
  * Create a temporary jj workspace for an agent.
  * Returns the workspace, or undefined if not in a repo (or if it cannot be made).
@@ -134,6 +221,10 @@ export async function createWorkspace(
     // Rooted at @-, never at the working copy: the caller's uncommitted edit
     // must not leak into an isolated agent's copy.
     await jj(pi, cwd, ["workspace", "add", path, "--name", name, "-r", "@-"], 30000);
+    // The add copies tracked files and nothing else. The repo's own preparation
+    // is what makes the copy usable; it warns rather than throwing, so a broken
+    // hook cannot turn a created workspace into a failed spawn.
+    await prepareWorkspace(pi, path, await currentWorkspaceName(pi, cwd));
     return { path, name, bookmark, baseChange, workPath: subdir ? join(path, subdir) : path };
   } catch {
     // A failed `add` can still have registered the workspace and created its
