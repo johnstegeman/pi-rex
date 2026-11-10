@@ -26,6 +26,9 @@ const SESSION = "session:s";
 const WINDOW = "window:w1";
 const LABEL = "Superpowers: widget pane title";
 const OTHER_LABEL = "Superpowers: a different topic";
+// Pinned as a literal: every other expectation is computed from the constant, and a trailing space
+// lost there would keep this whole file green while breaking the boundary with the widget's title.
+assert.equal(WIDGET_LABEL_PREFIX, "Superpowers: ", "the registry key keeps its trailing space");
 // The renderer argv arrives from the caller; the bridge never resolves it, so a placeholder is
 // the whole of what this test has to know about it.
 const COMMAND = ["/opt/m/pi/1.5.0/pi/pi", "/p/pane/widget-pane.mjs"];
@@ -515,6 +518,34 @@ for (const body of [{}, { error: "internal: the session view broke" }, { windows
   assert.match(warnings[0], /title could not be set/);
   assert.match(warnings[0], /label was refused/);
   assert.deepEqual(readFrame(paneBridge.dir).lines, ["the next row"], "the widget is still drawing");
+}
+
+// ---------- a title without the prefix never renames the pane out of the registry ----------
+{
+  // The label IS the registry key, so an unprefixed title written as the label would hide our own
+  // pane from `labelledBlocks`: the next assert would find no widget in this tab and claim a second
+  // one. The title is refused, the frame is still drawn, and the pane keeps the name it had.
+  const fake = fakeRex({
+    "session.view": [ok(oneWindow([])), ok(oneWindow([block("block:b9", LABEL)]))],
+    "session.new_layer": newLayer("layer:mine", "block:b9"),
+  });
+  const { paneBridge, warnings } = bridge(fake);
+  paneBridge.publish(["row"], LABEL);
+  assert.deepEqual(await paneBridge.claim(), { role: "owner", blockId: "block:b9", layerId: "layer:mine" });
+
+  paneBridge.publish(["a row under a title with no prefix"], "Widget pane title");
+  // Whitespace alone is no more a widget's name than a sentence without the prefix is.
+  paneBridge.publish(["a row under a blank title"], "   ");
+  await settle();
+  assert.equal(fake.count("session.set_block_label"), 0, "neither title was written as the label");
+  assert.deepEqual(readFrame(paneBridge.dir).lines, ["a row under a blank title"], "the widget still draws");
+
+  // Rex still shows the block under the label it had, because nothing rewrote it.
+  assert.deepEqual(await paneBridge.assert(), { role: "owner", blockId: "block:b9", layerId: "layer:mine" });
+  assert.equal(fake.count("session.new_layer"), 1, "and no second widget takes the tab");
+  assert.equal(warnings.length, 1, "one line for the refused title, not one per frame");
+  assert.match(warnings[0], /does not carry/);
+  assert.match(warnings[0], /Widget pane title/);
 }
 
 // ---------- an overlong title is clamped before Rex sees it ----------

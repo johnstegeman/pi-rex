@@ -306,9 +306,19 @@ export function createPaneBridge(settings = {}) {
    * until the first frame renames it. One call per change - a repeated title is not a relabel -
    * and a refused relabel costs one warning and leaves the old title on screen, because a status
    * surface that stops drawing over its own name would be the worse failure.
+   *
+   * A title that does not carry the prefix is refused outright: the label IS the registry key, so
+   * writing one would rename our own block out of it, and the next `assert()` would find no widget
+   * in this tab and claim a second one — the duplicate this module exists to prevent.
    */
   function setLabel(label) {
     const next = clampLabel(label);
+    if (!next.startsWith(labelPrefix)) {
+      warnOnce(
+        `the widget's title ${JSON.stringify(next)} does not carry ${JSON.stringify(labelPrefix)}, so the pane was not renamed`,
+      );
+      return;
+    }
     if (next === currentLabel) return;
     currentLabel = next;
     const blockId = own?.blockId;
@@ -759,9 +769,10 @@ export function createPaneBridge(settings = {}) {
     /**
      * Show `lines` in the pane, titled `title` when the frame knows one.
      *
-     * Both are applied before anything is drawn: the title is the pane's name in the registry,
-     * and a frame that carries none keeps the name the last one gave it, so a render that
-     * forgot to pass a topic never leaves the pane nameless.
+     * The title is offered before the frame is written, so a pane created by this frame is born
+     * with it - but renaming a live pane is a `rex` call of its own: it can land after the paint,
+     * and it can be refused, in which case the old name stays. A frame that carries no title keeps
+     * that name too, so a render that forgot to pass a topic never leaves the pane nameless.
      */
     publish(lines, title) {
       const name = text(title);
