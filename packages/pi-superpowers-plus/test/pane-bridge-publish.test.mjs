@@ -157,6 +157,27 @@ async function waitFor(predicate, label, ms = 4000) {
 }
 
 try {
+  // ---------- the factory's own defaults: nobody passes `tmpdir` or `cwd` ----------
+  // Every caller - the wiring and every helper in this file - passes both, so a broken default is
+  // invisible to all of them: only a bridge opened with neither can see it. What it derives is
+  // this process's own directory under the real temp dir, which is why it is cleaned up here.
+  {
+    const paneBridge = createPaneBridge({
+      exec: fakeRex().exec,
+      sessionId: SESSION,
+      windowId: WINDOW,
+      pid: 110,
+      command: COMMAND,
+      warn: () => {},
+    });
+    assert.equal(
+      paneBridge.dir,
+      stateDir(tmpdir(), WINDOW, 110),
+      "the default state directory is this pid's, under the real temp dir",
+    );
+    rmSync(paneBridge.dir, { recursive: true, force: true });
+  }
+
   // ---------- a frame before the pane reports: the width is unknown, and that is not a crash ----------
   // The owner can render before geometry.json exists (the pane may still be starting). The frame
   // is written with no width; the pane clamps to its own, and the next geometry re-renders.

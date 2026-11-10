@@ -744,6 +744,39 @@ for (const body of [{}, { error: "internal: the session view broke" }, { windows
   assert.match(warnings[0], /title could not be set/);
 }
 
+// ---------- a `warn` that throws does not wedge the rename chain ----------
+//
+// `call` is throw-free, but the line a refusal produces goes on to the caller's `warn`, which is
+// not: an exception there would reject the chain, and every rename asked for afterwards would then
+// never run - silently, for the life of the process, with the pane frozen on whatever title it
+// happened to wear. A throw is therefore read as the refusal it accompanies.
+{
+  const AFTER_THROW = "Superpowers: the title after the throw";
+  const fake = fakeRex({
+    "session.view": [ok(oneWindow([])), ok(oneWindow([block("block:b9", LABEL)]))],
+    "session.new_layer": newLayer("layer:mine", "block:b9"),
+    "session.set_block_label": [failed("bad_request: the label was refused"), ok({ revision: 9 })],
+  });
+  const { paneBridge } = bridge(fake, {
+    warn: () => {
+      throw new Error("the caller's warn threw");
+    },
+  });
+  paneBridge.publish(["row"], LABEL);
+  assert.deepEqual(await paneBridge.claim(), { role: "owner", blockId: "block:b9", layerId: "layer:mine" });
+
+  // Refused, and saying so throws out of the caller's own `warn`.
+  paneBridge.publish(["the next row"], OTHER_LABEL);
+  await settle();
+  assert.equal(fake.count("session.set_block_label"), 1, "the refused relabel was attempted");
+
+  // The next title is still sent: the throw did not become the chain's answer.
+  paneBridge.publish(["the next row"], AFTER_THROW);
+  await settle();
+  assert.equal(fake.count("session.set_block_label"), 2, "the rename after the refused one still ran");
+  assert.equal(fake.body("session.set_block_label", 1).label, AFTER_THROW, "and it is the title this frame asked for");
+}
+
 // ---------- a topic-less title is no title at all: the guard lives in the publish ----------
 {
   // A molecule with no topic yet titles as the bare prefix, and Rex's trim would store that as the

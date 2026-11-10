@@ -521,9 +521,11 @@ for (const [caseName, whoami] of [
 
   const secondLayer = h.state.created.layerId;
   assert.notEqual(secondLayer, firstLayer, "the re-created pane is a new layer");
-  // The fresh pane reports its own size as its renderer starts, and the dead pane's report did not
-  // outlive the re-claim: `create()` clears it before the new layer exists. What arrives now is
-  // the new pane's first, real report - sixteen rows at the default bounds.
+  // The fresh pane reports its own size as its renderer starts. Both panes in this harness sit at
+  // PANE_BOUNDS[3] and report the same ten rows, so this report is byte-identical to the dead
+  // pane's: nothing here can tell a cleared report from a stale one, and that the report really is
+  // the new pane's is pinned in test/pane-bridge-publish.test.mjs, by the case "a re-claim that is
+  // not a retire starts from no report at all".
   h.report(60, rowsAt(PANE_BOUNDS[3]));
   await waitFor(() => h.methods("session.resize_layer").length === 4, "the new layer to be solved too");
   assert.equal(
@@ -531,7 +533,7 @@ for (const [caseName, whoami] of [
     secondLayer,
     "the second pass resizes the pane that exists now",
   );
-  // The assertion that carries the case's meaning: the second pass solves 0.2, which is where THIS
+  // What is left to check here is the arithmetic of the pass: it solves 0.2, which is where THIS
   // pane's ten rows are (sixteen rows at the default 0.35, thirty at the 0.7 probe). A pass fed a
   // report the new pane never made - ten rows measured against the 0.35 the new layer really is at
   // - would solve 0.35 instead, and leave the pane sixteen rows tall for the rest of the session.

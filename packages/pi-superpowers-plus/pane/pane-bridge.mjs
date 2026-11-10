@@ -62,6 +62,9 @@
 // (`create()` puts every layer at `bounds`, so the dead pane's solved height is not where the new
 // one is).
 import { mkdirSync, watch } from "node:fs";
+// The temp dir the default `tmpdir` setting derives from: every caller passes one, but a bridge
+// opened without it still has to work, so the default is part of the factory's contract.
+import { tmpdir as systemTempDir } from "node:os";
 import { MAX_HEIGHT, PANE_BOUNDS, PANE_ROWS, solveHeightFraction } from "./pane-layout.mjs";
 import {
   FRAME_FILE,
@@ -390,7 +393,9 @@ export function createPaneBridge(settings = {}) {
       return;
     }
     if (next === currentLabel) return;
-    // The name this pane really has, so a refused relabel can put it back: see `rename`.
+    // What `currentLabel` says right now, which is what a refused relabel puts back: see `rename`.
+    // It is not necessarily a name this pane has ever worn - the title before this one may itself
+    // be an in-flight rename Rex has not confirmed, so `previous` can be a name the pane never got.
     const previous = currentLabel;
     currentLabel = next;
     const blockId = own?.blockId;
@@ -407,20 +412,39 @@ export function createPaneBridge(settings = {}) {
    * because it is what `currentLabel` already says. The chain is the whole fix: each rename
    * starts when the one before it has answered.
    *
-   * A refused rename puts `previous` back, which is the name the pane really still has. Without
-   * that, `currentLabel` would stay ahead of the pane for the life of the process and the next
-   * publish of the same title would send nothing - so the one thing a failure must not do is
-   * look like a success that already happened. Only the newest answer speaks for the label: a
-   * later title asked for while this one was in flight has already moved past both names.
+   * A refused rename puts `previous` back, which is `currentLabel` as it stood when this title was
+   * asked for. That is not necessarily a name the pane has ever worn: a title asked for while this
+   * one was in flight was never confirmed either, so two refusals in a row can restore a name the
+   * pane never had. What the restore is for is narrower than that: without it, `currentLabel` would
+   * stay ahead of the pane for the life of the process and the next publish of the same title would
+   * send nothing - so the one thing a failure must not do is look like a success that already
+   * happened. Only the newest answer speaks for the label: a later title asked for while this one
+   * was in flight has already moved past both names.
+   *
+   * The chain must not be able to wedge. `call` is throw-free, but the one line a refusal produces
+   * goes on to the caller's `warn`, which is not, and a rejected `relabelChain` would drop every
+   * rename asked for afterwards, silently, for the life of the process. A throw is read as the
+   * refusal it accompanies: it says the title was not set, which is exactly what the restore above
+   * wants to hear.
    */
   function rename(blockId, previous, label) {
     relabelChain = relabelChain.then(async () => {
-      if (await relabel(blockId, label)) return;
-      if (currentLabel === label) currentLabel = previous;
+      let set = false;
+      try {
+        set = await relabel(blockId, label);
+      } catch {
+        set = false;
+      }
+      if (!set && currentLabel === label) currentLabel = previous;
     });
   }
 
-  /** One `session.set_block_label`: the live pane's new title. Never a throw. */
+  /**
+   * One `session.set_block_label`: the live pane's new title.
+   *
+   * `call` never throws, so the only throw of its own is the caller's `warn` going up from the
+   * refusal line - and `rename`, its one caller, reads a throw as the refusal it is.
+   */
   async function relabel(blockId, label) {
     const reply = await call([
       "api",

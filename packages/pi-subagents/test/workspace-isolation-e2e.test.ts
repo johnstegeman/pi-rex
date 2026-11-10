@@ -216,11 +216,10 @@ describe("workspace isolation e2e (real jj, real pi-mono, faux model)", () => {
   // What an isolated workspace is *prepared with* is the destination repo's business, and the
   // chain is `jj workspace add` → `djo hook post-start` → `djo copy-ignored --from <caller's
   // workspace>`. test/workspace.test.ts pins that ordering against an injected `exec`; this
-  // pins it against the spawn a real run makes. The fake goes first on PATH so the log is the
   // pins it against the spawn a real run makes. The hazard is order, not silence: whichever
-  // `djo` resolves first answers, so the fixture must be first — a real `djo` earlier on PATH
-  // runs instead and writes no `$FAKE_DJO_LOG`, which fails this case loudly on its empty log
-  // rather than letting it pass on a foreign binary's good behaviour.
+  // `djo` resolves first answers, and only the fake writes `$FAKE_DJO_LOG` — so the fixture has
+  // to be first on PATH. A real `djo` ahead of it runs instead, and the empty log then fails this
+  // case loudly rather than letting it pass on a foreign binary's good behaviour.
   it("runs the repo's djo hooks inside the workspace it just made", async () => {
     const repo = initJjRepo();
     repos.push(repo);

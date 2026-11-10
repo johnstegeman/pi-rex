@@ -132,7 +132,7 @@ describe("this repo's djo post-start hook (<repo>/.config/wt.toml)", () => {
     const hookPath = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", ".config", "wt.toml");
     expect(
       existsSync(hookPath),
-      `${hookPath} does not exist — this assertion only applies inside the pi-rex monorepo (x/.config/wt.toml)`,
+      `the post-start hook is missing at ${hookPath} — this assertion only applies inside the pi-rex monorepo`,
     ).toBe(true);
     const toml = readFileSync(hookPath, "utf8");
     // Each `[section]` and the lines under it, so `install` is read from the post-start table
