@@ -7,6 +7,7 @@
 // shared store, and the store's dirname twice is the wrapper. Never git.
 import assert from "node:assert/strict";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -25,10 +26,11 @@ const FORMULA = "superpowers-workflow.formula.toml";
 // What jj writes into a colocated workspace's `.jj/repo`: a relative path to the shared store.
 const REPO_POINTER = "../../.jj/repo\n";
 
-// A git shim ahead on PATH that touches a marker and fails: the entry must never spawn it.
+// A `git` ahead on PATH that touches a marker and fails: the entry must never spawn it.
 const SHIM_DIR = mkdtempSync(join(tmpdir(), "fshadow-shim-"));
 const GIT_MARKER = join(SHIM_DIR, "git-ran");
-writeFileSync(join(SHIM_DIR, "git"), `#!/bin/sh\ntouch ${JSON.stringify(GIT_MARKER)}\nexit 1\n`, { mode: 0o755 });
+writeFileSync(join(SHIM_DIR, "git"), `#!/bin/sh\ntouch ${JSON.stringify(GIT_MARKER)}\nexit 1\n`);
+chmodSync(join(SHIM_DIR, "git"), 0o755);
 process.env.PATH = `${SHIM_DIR}:${process.env.PATH}`;
 
 /**
@@ -79,7 +81,7 @@ const captureWarn = () => {
 };
 
 const jjCalls = (calls) => calls.filter((c) => c[0] === "jj");
-const otherCalls = (calls) => calls.filter((c) => c[0] !== "jj");
+const gitCalls = (calls) => calls.filter((c) => c[0] === "git");
 
 const realIo = {
   statRepoPointer: (file) => {
@@ -208,7 +210,7 @@ const realIo = {
     assert.ok(warnings[0].includes(s.source), "names the packaged path");
     assert.match(warnings[0], /bd reads the repo-local copy/);
     assert.equal(jjCalls(calls).length, 1, "one jj call at most");
-    assert.equal(otherCalls(calls).length, 0, "the probe asks jj, never anything else");
+    assert.equal(gitCalls(calls).length, 0, "the probe asks jj, never git");
     assert.equal(
       readFileSync(s.repoPath, "utf8"),
       "stale copy with no wrap-up step\n",
@@ -239,7 +241,7 @@ const realIo = {
     );
     assert.ok(warnings[0].includes(s.source), "names the packaged path");
     assert.equal(jjCalls(calls).length, 1, "one jj call at most");
-    assert.equal(otherCalls(calls).length, 0, "the probe asks jj, never anything else");
+    assert.equal(gitCalls(calls).length, 0, "the probe asks jj, never git");
   } finally {
     rmSync(s.dir, { recursive: true, force: true });
   }

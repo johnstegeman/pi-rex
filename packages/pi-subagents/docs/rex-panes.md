@@ -35,7 +35,7 @@ One pane per spawn, created in the parent's own Rex session and window, never in
 
 ### The trust flag
 
-`-a` or `-na` answers the question pi would otherwise ask a human — "do you trust this project?" — and a pane has nobody to ask. `-a` is passed only when the parent session trusts its own project *and* the child works in it (a workspace spawn counts: it is the parent's own copy), because the flag trusts the project-local `.pi` files of the directory the child starts in. A spawn whose `cwd` is some other repo gets `-na`, so that repo's `.pi` files are not trusted on the parent's behalf; that child sees what an untrusted session sees, which confines it more rather than less.
+`-a` or `-na` answers the question pi would otherwise ask a human — "do you trust this project?" — and a pane has nobody to ask. `-a` is passed only when the parent session trusts its own project *and* the child works in it (a worktree spawn counts: it is the parent's own copy), because the flag trusts the project-local `.pi` files of the directory the child starts in. A spawn whose `cwd` is some other repo gets `-na`, so that repo's `.pi` files are not trusted on the parent's behalf; that child sees what an untrusted session sees, which confines it more rather than less.
 
 ## How a run settles
 
@@ -95,7 +95,7 @@ Confinement is reproduced as `pi` flags, because the child is a normal `pi` and 
 | `allowed_subagents` | The child registers the nested `Agent` / `get_subagent_result` / `steer_subagent` tools when the type opts in and it is below the depth cap. The cap crosses the process boundary, so a fresh `pi` cannot reset recursion |
 | `prompt_mode` | `replace` → `--system-prompt <file>`; `append` → `--append-system-prompt <file>` |
 | `memory` | Composed into the prompt (a file the agent is told about), read-only when the agent has no write tools |
-| `isolation: workspace` | The workspace is created by the parent before the run, and the pane's `cwd` is that workspace, so opening the capsule puts you in the tree the agent is actually editing |
+| `isolation: worktree` | The worktree is created by the parent before the run, and the pane's `cwd` is that worktree, so opening the capsule puts you in the tree the agent is actually editing |
 | `enabled`, `description`, `display_name`, `color`, `run_in_background`, `inherit_context` | Unchanged — dispatch and display, not the child's process |
 
 **`config_cwd` is the one key with no pane equivalent.** A child discovers project config (agents, settings, skills) from its own working directory, and a terminal block can set a `cwd` but no second config root. Child mode logs one warning per spawn naming both paths:

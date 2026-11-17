@@ -29,20 +29,12 @@ import {
   type ToolActivity,
 } from "./agent-runner.js";
 import { getAgentConfig } from "./agent-types.js";
-import { normaliseIsolation } from "./isolation.js";
 import { assignHandle, handleBase } from "./mention.js";
 import { describeModel, resolveRunInvocation } from "./model-resolver.js";
 import type { AgentInvocation, AgentRecord, AgentTombstone, IsolationMode, MentionResolution, RunHandle, SubagentType, ThinkingLevel } from "./types.js";
 import { addUsage, type LifetimeUsage } from "./usage.js";
 import type { CompiledSchema } from "./workflow/json-schema.js";
-import {
-  cleanupWorkspace,
-  createWorkspace,
-  isWorkspaceIsolationEnabled,
-  pruneWorkspaces,
-  type WorkspaceCleanupResult,
-  type WorkspaceInfo,
-} from "./workspace.js";
+import { cleanupWorktree, createWorktree, isWorktreeIsolationEnabled, pruneWorktrees, } from "./worktree.js";
 
 export type OnAgentComplete = (record: AgentRecord) => void;
 export type OnAgentStart = (record: AgentRecord) => void;
@@ -350,20 +342,20 @@ interface SpawnOptions {
    * compiled schema. Set only by the workflow host, for `agent({ schema })`.
    */
   structuredOutput?: CompiledSchema;
-  /** Isolation mode — "workspace" creates a temp jj workspace for the agent. */
+  /** Isolation mode — "worktree" creates a temp git worktree for the agent. */
   isolation?: IsolationMode;
   /**
    * Working directory for the agent (absolute path). Default: parent session
    * cwd. The agent's tools operate here, but .pi config (extensions, skills,
    * settings, memory) still loads from the parent session's project — the
    * target directory's `.pi` extensions never execute. With isolation:
-   * "workspace", the workspace is created FROM this directory and the
-   * bookmark lands in that repo.
+   * "worktree", the worktree is created FROM this directory and the result
+   * branch lands in that repo.
    */
   cwd?: string;
   /**
-   * Last chance to look at an isolated agent's workspace, awaited immediately
-   * before it is bookmarked and removed.
+   * Last chance to look at an isolated agent's worktree, awaited immediately
+   * before it is committed to a branch and removed.
    *
    * Exists because that removal happens inside the settle path, before
    * `spawnAndWait` resolves: by the time a caller has the finished record, the
@@ -371,12 +363,12 @@ interface SpawnOptions {
    * or verify that tree — a workflow `gate` is the motivating case — has to run
    * here or it silently inspects the main tree instead.
    *
-   * Fires only on the normal settle path, and only when a workspace was created.
+   * Fires only on the normal settle path, and only when a worktree was created.
    * Not on the error path and not on the stop-during-copy guard: those are
    * already failing, and delaying cleanup there would leak a copy for no gain.
-   * A rejection is swallowed — the hook can never keep the workspace alive.
+   * A rejection is swallowed — the hook can never keep the worktree alive.
    */
-  onBeforeWorkspaceCleanup?: (workspacePath: string) => Promise<void>;
+  onBeforeWorktreeCleanup?: (worktreePath: string) => Promise<void>;
   /** Resolved invocation snapshot captured for UI display. */
   invocation?: AgentInvocation;
   /** Parent abort signal — when aborted, the subagent is also stopped. */
@@ -501,19 +493,14 @@ export class AgentManager {
    * WeakMap because it must not keep a record alive past its own eviction.
    */
   private recordRunners = new WeakMap<AgentRecord, ManagerRunner>();
-  /**
-   * The jj workspaces this manager created, keyed by the repo they came from —
-   * so dispose() can prune them all, not just the parent repo (a caller-supplied
-   * cwd can target other repos). The names, never a pattern: a concurrent pi
-   * session's agent-named workspace must not be forgotten by this one's
-   * shutdown.
-   */
-  private workspacesByRepo = new Map<string, Set<string>>();
+  /** Base repos worktrees were created from — so dispose() can prune them all,
+   *  not just the parent repo (caller-supplied cwd can target other repos). */
+  private worktreeRepos = new Set<string>();
 
   /**
    * Startup phases, keyed by agent id. `spawn()` still returns synchronously,
-   * but an agent using workspace isolation is not running yet when it does —
-   * copying the repo is an awaited jj call. This is what `awaitStartup` hands
+   * but an agent using worktree isolation is not running yet when it does —
+   * copying the repo is an awaited git call. This is what `awaitStartup` hands
    * callers that must fail their tool call on a startup failure, and what
    * `waitForAll` waits on while a record is "running" with no `promise` yet.
    * Entries are dropped once the run is underway, and kept (rejected) after a
@@ -622,8 +609,8 @@ export class AgentManager {
    * Spawn an agent and return its ID immediately (for background use).
    * If the concurrency limit is reached, the agent is queued.
    *
-   * The id comes back synchronously, but with `isolation: "workspace"` the agent
-   * is not running yet when it does — the repo copy is an awaited jj call.
+   * The id comes back synchronously, but with `isolation: "worktree"` the agent
+   * is not running yet when it does — the repo copy is an awaited git call.
    * Callers that must fail a tool call on a startup failure await
    * `awaitStartup(id)`; everyone else sees it on the record (status "error").
    */
@@ -792,7 +779,7 @@ export class AgentManager {
 
   /**
    * Resolves once the agent is actually running, and rejects with the startup
-   * failure (strict workspace isolation) that `spawn()` used to throw before the
+   * failure (strict worktree isolation) that `spawn()` used to throw before the
    * repo copy became async. Resolves immediately for an agent that is already
    * running, still queued, or unknown — so callers can await it unconditionally.
    *
@@ -930,17 +917,17 @@ export class AgentManager {
     // spawn()'s check, and the directory may be gone by then (TOCTOU). Same
     // curated errors; drainQueue parks a throw on the record as an error.
     assertValidSpawnCwd(options.cwd);
-    // Single resolution point for the caller-supplied cwd — the workspace base
-    // repo and every cleanup call below MUST agree on this value forever.
+    // Single resolution point for the caller-supplied cwd — the worktree base
+    // repo and both cleanup calls below MUST agree on this value forever.
     const customCwd = options.cwd ?? undefined; // null (RPC "unset") → undefined
     const baseCwd = customCwd ?? ctx.cwd;
 
     // Take the running state — and with it the concurrency slot — BEFORE the
-    // first await. Creating a workspace is an awaited jj call, and drainQueue
+    // first await. Creating a worktree is an awaited git call, and drainQueue
     // reads the pool counters synchronously in a loop: incrementing after the
     // await would let it start every queued agent at once while the first is
     // still copying its repo. Claiming "running" here also keeps abort() and
-    // abortAll() able to reach an agent whose workspace is still being created.
+    // abortAll() able to reach an agent whose worktree is still being created.
     //
     // The pool is resolved ONCE, here, and carried to `settleRun` below:
     // `poolFor` reads `maxConcurrentForeground`, which the user can change from
@@ -960,49 +947,40 @@ export class AgentManager {
     if (pool === "background") this.runningBackground++;
     else if (pool === "foreground") this.runningForeground++;
 
-    // Workspace isolation: try to create a temporary jj workspace. Strict —
+    // Worktree isolation: try to create a temporary git worktree. Strict —
     // fail loud if not possible (no silent fallback to main tree). Done BEFORE
     // the run is kicked off so a failure doesn't leave a half-running agent.
     // The project switch is enforced here as well as at the tool boundary
     // because cross-extension RPC forwards its options unvalidated — a schema
     // that omits the field can't stop a caller that never saw the schema.
-    let workspaceCwd: string | undefined;
-    // Normalised, not compared: cross-extension RPC forwards its options
-    // unvalidated, so a caller written before the rename still arrives here
-    // with the pre-0.5 spelling and must isolate rather than silently run
-    // unisolated.
-    if (normaliseIsolation(options.isolation) === "workspace" && isWorkspaceIsolationEnabled()) {
-      const ws = await createWorkspace(pi, baseCwd, id);
-      if (!ws) {
+    let worktreeCwd: string | undefined;
+    if (options.isolation === "worktree" && isWorktreeIsolationEnabled()) {
+      const wt = await createWorktree(pi, baseCwd, id);
+      if (!wt) {
         releaseSlot();
         throw new Error(
-          'Cannot run with isolation: "workspace" — not a jj workspace, or `jj workspace add` failed. ' +
-          'Omit `isolation` or run inside a jj workspace.',
+          'Cannot run with isolation: "worktree" — not a git repo, no commits yet, or `git worktree add` failed. ' +
+          'Initialize git and commit at least once, or omit `isolation`.',
         );
       }
-      record.workspace = ws;
+      record.worktree = wt;
       // workPath preserves subdirectory scoping for caller-supplied cwds: a
       // cwd deep in a monorepo maps to the same subdir inside the copy, not
-      // the copied repo's root. Plain workspace spawns keep the historical
+      // the copied repo's root. Plain worktree spawns keep the historical
       // behavior (agent at the copy's root) — moving them to workPath would
       // also move .pi config discovery when the parent session sits in a repo
       // subdirectory, silently dropping extensions/skills.
-      workspaceCwd = customCwd !== undefined ? ws.workPath : ws.path;
-      this.trackWorkspace(baseCwd, ws.name);
+      worktreeCwd = customCwd !== undefined ? wt.workPath : wt.path;
+      this.worktreeRepos.add(baseCwd);
 
       // No longer "running" means a stop landed while the copy was being made
       // (abort(), abortAll()) — a window that did not exist when creation was
       // synchronous. The record is already terminal, so launching the run would
       // burn tokens on work nobody is waiting for: discard the fresh (and by
-      // definition unchanged) workspace instead.
+      // definition unchanged) worktree instead.
       if (record.status !== "running") {
         releaseSlot();
-        const discarding = await cleanupWorkspace(pi, baseCwd, ws, options.description);
-        record.workspaceResult = discarding;
-        // Deliberately NOT untracked: the child never launched, so there is no
-        // work this copy could be the only copy of, and dropping the name here
-        // would leak the registration instead of leaving it to the one path that
-        // forgets it — `dispose`'s prune.
+        record.worktreeResult = await cleanupWorktree(pi, baseCwd, wt, options.description);
         this.drainQueue();
         return;
       }
@@ -1064,15 +1042,15 @@ export class AgentManager {
       resumeSessionFile: options.resumeSessionFile,
       nested: options.parentAgentId !== undefined,
       workflow: options.workflowId !== undefined,
-      // The workspace wins for the working dir (the agent must run in the copy —
+      // Worktree wins for the working dir (the agent must run in the copy —
       // which, with a custom cwd, was created from that target). Config stays
       // with the parent project when a caller-supplied cwd is in play; it must
-      // stay undefined otherwise so plain workspace runs keep resolving config
-      // (incl. relative extension paths and memory) inside the copy.
-      cwd: workspaceCwd ?? customCwd,
-      // Set iff a workspace was created (see above) — names the directory the
+      // stay undefined otherwise so plain worktree runs keep resolving config
+      // (incl. relative extension paths and memory) inside the worktree copy.
+      cwd: worktreeCwd ?? customCwd,
+      // Set iff a worktree was created (see above) — names the directory the
       // copy came from, so the prompt can tell the agent not to work there.
-      workspaceBase: workspaceCwd ? baseCwd : undefined,
+      worktreeBase: worktreeCwd ? baseCwd : undefined,
       configCwd: options.configCwd ?? (customCwd !== undefined ? ctx.cwd : undefined),
       signal: record.abortController!.signal,
       onToolActivity: (activity) => {
@@ -1186,23 +1164,28 @@ export class AgentManager {
           record.outputCleanup = undefined;
         }
 
-        // Collect the workspace if one was used
-        if (record.workspace) {
+        // Clean up worktree if used
+        if (record.worktree) {
           // The one moment the child's tree still exists and the child is done
           // writing to it. try/catch, not decoration: a hook that throws must
-          // not leave the workspace behind.
-          if (options.onBeforeWorkspaceCleanup) {
+          // not leave the worktree behind.
+          if (options.onBeforeWorktreeCleanup) {
             try {
-              await options.onBeforeWorkspaceCleanup(record.workspace.path);
+              await options.onBeforeWorktreeCleanup(record.worktree.path);
             } catch { /* ignore — never block cleanup */ }
           }
-          const wsResult = await cleanupWorkspace(pi, baseCwd, record.workspace, options.description);
-          record.workspaceResult = wsResult;
-          this.untrackWorkspace(baseCwd, record.workspace);
-          // Appended to the prose only. A structured child's caller parses
-          // `structuredJson`, which stays untouched — but `result` is also
-          // what a human reads, so the note still belongs on it.
-          this.appendWorkspaceNote(record, wsResult, baseCwd, customCwd !== undefined);
+          const wtResult = await cleanupWorktree(pi, baseCwd, record.worktree, options.description);
+          record.worktreeResult = wtResult;
+          if (wtResult.hasChanges && wtResult.branch) {
+            // With a caller-supplied cwd the branch lives in THAT repo, not the
+            // parent session's — say so, or the orchestrator merges in the wrong repo.
+            const repoNote = customCwd !== undefined ? ` in \`${baseCwd}\`` : "";
+            // Appended to the prose only. A structured child's caller parses
+            // `structuredJson`, which stays untouched — but `result` is also
+            // what a human reads, so the note still belongs on it.
+            record.result = (record.result ?? "") +
+              `\n\n---\nChanges saved to branch \`${wtResult.branch}\`${repoNote}. Merge with: \`git merge ${wtResult.branch}\`${customCwd !== undefined ? ` (run in \`${baseCwd}\`)` : ""}`;
+          }
         }
 
         this.abortOwnedChildren(id);
@@ -1246,16 +1229,11 @@ export class AgentManager {
           record.outputCleanup = undefined;
         }
 
-        // Best-effort workspace collection on error. The notes below are the same
-        // two the success path appends: a failed run that edited files still has
-        // its work on a bookmark (or still only in the workspace), and a caller
-        // that is never told leaves it behind or loses it.
-        if (record.workspace) {
+        // Best-effort worktree cleanup on error
+        if (record.worktree) {
           try {
-            const wsResult = await cleanupWorkspace(pi, baseCwd, record.workspace, options.description);
-            record.workspaceResult = wsResult;
-            this.untrackWorkspace(baseCwd, record.workspace);
-            this.appendWorkspaceNote(record, wsResult, baseCwd, customCwd !== undefined);
+            const wtResult = await cleanupWorktree(pi, baseCwd, record.worktree, options.description);
+            record.worktreeResult = wtResult;
           } catch { /* ignore cleanup errors */ }
         }
 
@@ -1325,73 +1303,6 @@ export class AgentManager {
     }
   }
 
-  /** Remember a workspace this manager created, so `dispose` prunes it. */
-  private trackWorkspace(repo: string, name: string): void {
-    let names = this.workspacesByRepo.get(repo);
-    if (names === undefined) {
-      names = new Set<string>();
-      this.workspacesByRepo.set(repo, names);
-    }
-    names.add(name);
-  }
-
-  /**
-   * Stop tracking a workspace once its teardown has decided what to do with it,
-   * so the set stays the size of the work still outstanding rather than the
-   * number of workspaces the session ever made.
-   *
-   * Either outcome is done with the prune. Collected — the directory deleted
-   * because it was empty, or the work durable on a bookmark — leaves nothing to
-   * forget. Uncollected (a bookmark-less `hasChanges: true`) leaves a workspace
-   * still registered whose directory is the only copy of what the agent wrote,
-   * deliberately kept: `pruneWorkspaces` forgets a tracked name unconditionally,
-   * so leaving it in the set would let the next `dispose()` destroy exactly the
-   * work the failed teardown refused to lose.
-   */
-  private untrackWorkspace(repo: string, workspace: Pick<WorkspaceInfo, "name">): void {
-    this.workspacesByRepo.get(repo)?.delete(workspace.name);
-  }
-
-  /**
-   * Append what teardown made of the workspace to the run's prose.
-   *
-   * The same two notes on every path that collects a workspace — success and
-   * error alike. A failed run is exactly the one a caller cannot inspect
-   * afterwards, so the bookmark (or "still only in <path>") has to reach the
-   * result rather than stop at `record.workspaceResult`, which nothing reads.
-   *
-   * `record.result` is prose for a reader; `structuredJson` is deliberately
-   * left alone, since a schema'd payload lives there.
-   *
-   * @param callerSuppliedCwd the spawn named its own cwd, so the bookmark lives
-   *   in THAT repo — the note has to say which one, or an orchestrator rebases
-   *   in the wrong repo.
-   */
-  private appendWorkspaceNote(
-    record: AgentRecord,
-    result: WorkspaceCleanupResult,
-    baseCwd: string,
-    callerSuppliedCwd: boolean,
-  ): void {
-    const workspace = record.workspace;
-    if (!workspace) return;
-    const repoNote = callerSuppliedCwd ? ` in \`${baseCwd}\`` : "";
-    if (result.hasChanges && result.bookmark) {
-      record.result = (record.result ?? "") +
-        `\n\n---\nChanges are on bookmark \`${result.bookmark}\`${repoNote}. ` +
-        `Bring them in with: \`jj rebase -r ${result.bookmark} -d @\`` +
-        `${callerSuppliedCwd ? ` (run in \`${baseCwd}\`)` : ""}`;
-    } else if (result.hasChanges) {
-      // A bookmark-less result is a "go look" signal, not an empty one: teardown
-      // failed before it could name the work, so the workspace is still
-      // registered and its directory is the only copy. The caller must be told
-      // to look rather than assume nothing happened.
-      record.result = (record.result ?? "") +
-        `\n\n---\nThe agent's work could not be collected: it is still only in \`${workspace.path}\`. ` +
-        `Look there before removing the workspace with \`jj workspace forget ${workspace.name}\`.`;
-    }
-  }
-
   /**
    * Start queued agents up to each pool's concurrency limit.
    *
@@ -1409,7 +1320,7 @@ export class AgentManager {
       // Stale entries (aborted while queued) are not started — but are still
       // released, since nothing else will.
       if (!record || record.status !== "queued") { next.release(); continue; }
-      // Detached, and never rejects: a late failure (e.g. strict workspace
+      // Detached, and never rejects: a late failure (e.g. strict worktree
       // isolation) lands on the record inside `launch`, exactly as the
       // synchronous throw did here before, and draining continues either way.
       //
@@ -1457,7 +1368,7 @@ export class AgentManager {
     // source. onSpawned rides on the options rather than on a field of this
     // manager: a queued spawn starts at drain time, long after any install/
     // restore pair around this call would have put the field back — and it now
-    // fires after an await (workspace creation) even on the immediate path.
+    // fires after an await (worktree creation) even on the immediate path.
     const id = this.spawn(pi, ctx, type, prompt, {
       ...options,
       isBackground: false,
@@ -1474,7 +1385,7 @@ export class AgentManager {
 
     // The run promise only exists once startup is past its awaited repo copy —
     // without this the call would return before the agent had started at all.
-    // A startup failure (strict workspace isolation) rejects here, which is what
+    // A startup failure (strict worktree isolation) rejects here, which is what
     // the immediate path owes its caller: pi only marks a tool result failed
     // when `execute` throws. A queued spawn's failure landed on the record
     // instead (nobody was awaiting `startups` at drain time) and is rethrown
@@ -1489,7 +1400,7 @@ export class AgentManager {
     // A record that ended "error" without ever getting a promise never ran: the
     // same startup failure spawn() rethrows on the immediate path (#179). Keep
     // one contract rather than letting queue pressure decide whether a strict
-    // workspace failure throws or returns as a result.
+    // worktree failure throws or returns as a result.
     if (record.promise === undefined && record.status === "error") {
       throw new Error(record.error ?? "Agent failed to start");
     }
@@ -2015,7 +1926,7 @@ export class AgentManager {
       const pending: Promise<unknown>[] = [];
       for (const record of this.agents.values()) {
         if (record.status !== "running" && record.status !== "queued") continue;
-        // An agent whose workspace is still being created is "running" with no
+        // An agent whose worktree is still being created is "running" with no
         // `promise` yet — without its startup the wait would return too early.
         const startup = this.startups.get(record.id);
         if (startup) pending.push(startup);
@@ -2027,10 +1938,9 @@ export class AgentManager {
   }
 
   /**
-   * @param pi - Needed to run `jj workspace list`/`forget`, which are async and
-   *   so cannot be reached through a stored spawn argument at shutdown.
-   *   Omitting it (tests, teardown of a manager that never spawned) skips the
-   *   prune.
+   * @param pi - Needed to run `git worktree prune`, which is async now and so
+   *   cannot be reached through a stored spawn argument at shutdown. Omitting
+   *   it (tests, teardown of a manager that never spawned) skips the prune.
    */
   async dispose(pi?: ExtensionAPI): Promise<void> {
     clearInterval(this.cleanupInterval);
@@ -2041,41 +1951,15 @@ export class AgentManager {
     this.agents.clear();
     this.startups.clear();
     if (pi) {
-      // Prune leftover workspaces, each repo with ONLY the names this manager
-      // created for records whose run has SETTLED **and whose teardown has
-      // finished**. Two independent reasons the set is that narrow. Never a
-      // pattern match: a live agent-named workspace may belong to a concurrent
-      // pi session, and forgetting it would discard that agent's work. Never a
-      // record that is not finished either — not still running (dispose aborts
-      // it a few lines below and its teardown has not started), and not settled
-      // but mid-teardown, because status settles before the awaited
-      // `cleanupWorkspace` runs. Either way the prune would delete the directory
-      // under an in-flight `jj -R <path>`, and `pruneWorkspaces` forgets (and
-      // deletes) whatever it is handed. `workspaceResult` is the "teardown
-      // finished" flag: it is set on every path `cleanupWorkspace` returns from.
-      // Detached: dispose runs on the shutdown path, which cannot wait for jj.
-      // Started before the awaited shutdown below rather than after it, so the
-      // jj calls have that window to finish in instead of racing the process
-      // exit that follows.
-      const live = new Set(
-        records
-          .filter(
-            (record) =>
-              record.status === "running" ||
-              record.status === "queued" ||
-              (record.workspace !== undefined && record.workspaceResult === undefined),
-          )
-          .map((record) => record.workspace?.name)
-          .filter((name): name is string => name !== undefined),
-      );
-      const prune = (repo: string) => {
-        const names = [...(this.workspacesByRepo.get(repo) ?? [])].filter((name) => !live.has(name));
-        pruneWorkspaces(pi, repo, names).catch(() => {});
-      };
-      // The parent session's repo, plus every repo a caller-supplied cwd
-      // created a workspace in — a clean exit with in-flight agents would
-      // otherwise leave stale registrations there.
-      for (const repo of new Set([process.cwd(), ...this.workspacesByRepo.keys()])) prune(repo);
+      // Prune any orphaned git worktrees (crash recovery). Detached: dispose runs
+      // on the shutdown path, which cannot wait for git. Started before the awaited
+      // shutdown below rather than after it, so the git calls have that window to
+      // finish in instead of racing the process exit that follows.
+      const prune = (repo: string) => { pruneWorktrees(pi, repo).catch(() => {}); };
+      prune(process.cwd());
+      // Also prune repos that caller-supplied cwds created worktrees in — a clean
+      // exit with in-flight agents would otherwise leave stale registrations there.
+      for (const repo of this.worktreeRepos) prune(repo);
     }
     // The runner for each record, via the shutdown ladder — see
     // `runnerForShutdown` for why a miss does not ask the provider here. The map

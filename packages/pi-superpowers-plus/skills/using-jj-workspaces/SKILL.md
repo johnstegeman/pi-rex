@@ -18,7 +18,7 @@ Ensure work happens in an isolated jj workspace: its own directory, its own work
 
 ## Step 0: Detect Existing Isolation
 
-**Before creating anything, work out where this directory sits relative to the wrapper** — the directory that holds the repo store and, in a wrapper layout, the `main` and feature workspaces beside it.
+**Before creating anything, work out where this directory sits relative to the wrapper** — the directory that holds the repo store and, in a `ginit` layout, the `main` and feature workspaces beside it.
 
 ```bash
 ROOT=$(jj workspace root 2>/dev/null)
@@ -43,7 +43,7 @@ fi
 
 Two roots are **not** isolation:
 
-- **the wrapper itself** — the workspace that owns the store (`default` in a wrapper layout, intentionally empty);
+- **the wrapper itself** — the workspace that owns the store (`default` in a `ginit` layout, intentionally empty);
 - **`<wrapper>/main`** — the directory-level primary workspace.
 
 Anything else is an isolated workspace. How many workspaces `jj workspace list` prints is not the test: the baseline layout already has several.
@@ -69,7 +69,7 @@ Honor a declared preference without asking. If the human declines, work in place
 
 ```bash
 WRAPPER=/path/step-0-printed   # ← substitute the path Step 0 printed
-cd "$WRAPPER/main" && jj workspace add "$WRAPPER/<dir>" --name=<name> && cd "$WRAPPER/<dir>"
+cd "$WRAPPER/main" && jj workspace add --colocate "$WRAPPER/<dir>" --name=<name> && cd "$WRAPPER/<dir>"
 ```
 
 `<dir>` is `<name>` with every `/` flattened to `-` — a bookmark may be `feat/x`, a directory path may not, and `jj workspace add` does not create parent directories. Pass the raw name as `--name` so the workspace is still looked up by its bookmark name.
@@ -85,21 +85,17 @@ WRAPPER=/path/step-0-printed   # ← substitute the path Step 0 printed
 cd "$WRAPPER/<dir>" && jj bookmark create <name> -r @
 ```
 
-`jws`, a fish function in the human's config, does the same job and more: it creates the workspace, names it after the branch, gives it its bookmark, and runs the repo's `post-start` hooks for it through `djo hook post-start`. It is not on an agent's PATH, so use the raw commands.
-
-`djo switch` is not a substitute for them here. In a wrapper its exit status cannot be trusted to say whether a workspace was made: `djo switch <name> -c` creates the workspace and runs the hooks and *then* exits 1 on the shared store's path, while `djo switch <existing-name>` exits 1 with the same path error having done nothing at all. `djo switch <name>` (no `-c`) offers `Create it? [y/N]` for a name it does not know, and there is nobody in an agent's shell to answer.
+`gws`, a fish function in the human's config, does the same job — but it also names the workspace after the branch and runs `wt`'s `post-start` hooks. It is not on an agent's PATH, so use the raw commands.
 
 **Sandbox fallback:** if `jj workspace add` fails with a permission error (sandbox denial), tell the human the sandbox blocked workspace creation and you are working in the current directory instead. Then run setup and baseline tests in place.
 
 ## Step 2: Project Setup
 
-A fresh workspace materialises **tracked files only** — no `node_modules`, no build cache, no `.env`. A repo hook can carry some of that across: `.config/wt.toml` is a tracked file every workspace therefore has, and pi-rex's carries `copy = "djo copy-ignored --from main"`. Run the same command in the new workspace:
+A fresh workspace materialises **tracked files only** — no `node_modules`, no build cache. If the repo declares ignored payload it wants copied (pi-rex has `.worktreeinclude`), run the repo's copy-ignored step:
 
 ```bash
-djo copy-ignored --from main
+wt step copy-ignored --require-include
 ```
-
-**What arrives is `.worktreeinclude`'s to say.** The file is a list of **literal paths, one per line, with no glob expansion**, and `djo copy-ignored --from main` copies exactly the entries it names — nothing else. pi-rex's own file lists `.env` and `.env.integration` literally, so those come across — and `node_modules` does not: it is nested under `packages/*/node_modules`, and `copy-ignored` only ever takes top-level entries. List what you need by name (`node_modules`, `.env`), and `djo copy-ignored --from main --dry-run` shows what would come before you copy. With no `.worktreeinclude` at all, every ignored entry comes.
 
 Otherwise auto-detect and run the project's own setup:
 

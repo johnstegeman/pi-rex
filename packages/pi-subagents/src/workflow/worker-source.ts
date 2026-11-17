@@ -44,7 +44,6 @@
  * resume: a script that reads the clock produces a different prefix on the
  * second run and the replay silently diverges.
  */
-import { WORKSPACE_ISOLATION_SPELLINGS } from "../isolation.js";
 import { STALL_TIMEOUT_SECS_CEILING } from "../settings.js";
 
 /**
@@ -314,16 +313,6 @@ function optionalText(value, what) {
 const EFFORT_LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"];
 
 /**
- * Every spelling of \`isolation: "workspace"\` this runtime accepts.
- *
- * Interpolated from \`isolation.ts\` rather than written here, because this module
- * is compiled to an inlined string and cannot import at runtime: one list, so a
- * script written against the old spelling keeps isolating instead of silently
- * running unisolated.
- */
-const WORKSPACE_SPELLINGS = ${JSON.stringify(WORKSPACE_ISOLATION_SPELLINGS)};
-
-/**
  * Every option \`agent()\` understands.
  *
  * Checked rather than ignored, because the alternative is the worst failure a
@@ -473,14 +462,10 @@ async function agentIn(scope, prompt, opts) {
   const phaseName = optionalText(options.phase, "agent() opts.phase");
   const model = optionalText(options.model, "agent() opts.model");
   const agentType = optionalText(options.agentType, "agent() opts.agentType");
-  const requestedIsolation = optionalText(options.isolation, "agent() opts.isolation");
-  if (requestedIsolation !== undefined && WORKSPACE_SPELLINGS.indexOf(requestedIsolation) === -1) {
-    throw new Error("agent() opts.isolation must be \\"workspace\\".");
+  const isolation = optionalText(options.isolation, "agent() opts.isolation");
+  if (isolation !== undefined && isolation !== "worktree") {
+    throw new Error("agent() opts.isolation must be \\"worktree\\".");
   }
-  // Canonical from here on: everything downstream — the runtime's journal key,
-  // the progress row, the host — sees one spelling, so the alias can never leak
-  // into a journal or a dialog.
-  const isolation = requestedIsolation === undefined ? undefined : "workspace";
   const gate = optionalText(options.gate, "agent() opts.gate");
   const resume = optionalText(options.resume, "agent() opts.resume");
   const effort = optionalText(options.effort, "agent() opts.effort");

@@ -574,8 +574,8 @@ async function compose(
       // about — not the config root, which a bare `cwd:` spawn moves with it.
       projectRoot: ctx.cwd,
       childCwd: cwd,
-      // A workspace spawn is the parent's own copy of its project.
-      projectCopy: options.workspaceBase !== undefined,
+      // A worktree spawn is the parent's own copy of its project.
+      projectCopy: options.worktreeBase !== undefined,
     }),
     name: options.handle ?? type,
   };
@@ -650,7 +650,7 @@ async function systemPromptFor(
   };
   const env = await detectEnv(options.pi, inputs.cwd);
   const extras: PromptExtras = {};
-  if (options.workspaceBase) extras.workspaceBase = options.workspaceBase;
+  if (options.worktreeBase) extras.worktreeBase = options.worktreeBase;
   if (options.workflow && options.structuredOutput === undefined) extras.workflowChild = true;
   // Persistent memory rides in the prompt on both paths: it is a file the agent
   // is told about, not something pi can be handed by flag.

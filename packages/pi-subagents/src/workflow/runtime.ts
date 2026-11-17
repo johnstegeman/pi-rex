@@ -78,7 +78,7 @@ export interface WorkflowSpawnRequest {
    * `ThinkingLevel`. The worker has already rejected anything off the list.
    */
   effort?: string;
-  isolation?: "workspace";
+  isolation?: "worktree";
   /**
    * The per-call inactivity window the script asked for, in seconds, when it
    * passed `agent({ stallTimeout })`.
@@ -132,7 +132,7 @@ export interface WorkflowSpawnRequest {
    * The `gate` command this agent is being spawned under, when it has one.
    *
    * Passed down rather than run purely from here because an isolated child's
-   * workspace is destroyed as part of its own settle: a host that can reach
+   * worktree is destroyed as part of its own settle: a host that can reach
    * inside that settle runs the gate there, against the tree the child wrote,
    * and reports the outcome back as {@link WorkflowSpawnResult.gate}. A host
    * that ignores this leaves the gate to {@link applyGate}, which then runs it
@@ -175,12 +175,12 @@ export interface WorkflowSpawnResult {
   /**
    * Where the child actually ran.
    *
-   * Only meaningful for `isolation: "workspace"`, and the whole reason it exists:
+   * Only meaningful for `isolation: "worktree"`, and the whole reason it exists:
    * a gate has to run against the tree the child edited, not the main one, or it
    * verifies the wrong working copy. Left unset, a gate runs wherever the host
    * runs commands by default.
    *
-   * Usually unset for a workspace child even so: the copy is removed during the
+   * Usually unset for a worktree child even so: the copy is removed during the
    * child's own settle, so it no longer exists by the time this is read. That
    * is what {@link gate} is for.
    */
@@ -189,7 +189,7 @@ export interface WorkflowSpawnResult {
    * The outcome of this agent's `gate`, when the host already ran it.
    *
    * Set only by a host that ran the command itself — inside the child's
-   * workspace, while that directory still existed. Its presence is what tells
+   * worktree, while that directory still existed. Its presence is what tells
    * {@link applyGate} the command has already been executed; the pass/fail
    * decision and the error shaping still happen there, in one place.
    */
@@ -249,7 +249,7 @@ export interface WorkflowHost {
   /**
    * Run a `gate` command and report whether it passed.
    *
-   * `cwd` is the child's workspace when it had one. Optional for the same reason
+   * `cwd` is the child's worktree when it had one. Optional for the same reason
    * as {@link resumeAgent}, and more sharply: a gate that silently does not run
    * would mark unverified work as verified, so the runtime fails the call
    * instead of skipping it.
@@ -535,7 +535,7 @@ interface AgentCallPayload {
   label?: string;
   model?: string;
   agentType?: string;
-  isolation?: "workspace";
+  isolation?: "worktree";
   phaseIndex?: number;
   phaseTitle?: string;
   /** Shell command that has to pass before the agent counts as done. */
@@ -586,7 +586,7 @@ interface CompletedChild {
   label: string;
   agentType: string;
   model?: string;
-  isolation?: "workspace";
+  isolation?: "worktree";
 }
 
 /**
@@ -598,7 +598,7 @@ interface CompletedChild {
  * becomes the error, because that is the thing worth reading.
  *
  * The single place that decides whether a gate passed. The command may have
- * been run by the host instead (inside a workspace that no longer exists by
+ * been run by the host instead (inside a worktree that no longer exists by
  * now), but only ever by one of the two: a host that ran it says so with
  * `result.gate`, and this then shapes that outcome rather than running it
  * again.
@@ -642,7 +642,7 @@ async function applyGate(
     result.gate ??
     (await runGate(command, {
       agentId,
-      // Where the child worked, when it had a workspace of its own. Gating the
+      // Where the child worked, when it had a worktree of its own. Gating the
       // main tree instead would verify code the child never touched.
       ...(result.cwd !== undefined ? { cwd: result.cwd } : {}),
     }));
@@ -817,7 +817,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
       if (live.timedOut !== true) {
         if (now - entry.at <= entry.timeoutMs) continue;
         // Abort, rather than answer the call here: a stop reaches a hung tool
-        // call, and it lets the child settle normally — workspace cleanup and
+        // call, and it lets the child settle normally — worktree cleanup and
         // all — so its slot is handed back the way any other child's is.
         live.timedOut = true;
         host.abortAgent(agentId);
@@ -848,7 +848,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
         : { ok: false, error: stallMessage(entry.timeoutMs) },
       );
       // Force-completion is the one path that can leak: the child never
-      // stopped, so it may still hold a process or a workspace. A leak nobody
+      // stopped, so it may still hold a process or a worktree. A leak nobody
       // can name is a leak nobody can clean up, so say which child (design §2).
       warnForceSettle?.(agentId);
     }
@@ -1005,33 +1005,12 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
     },
   });
 
-  /**
-   * A run-level note on the progress stream, with no agent of its own.
-   *
-   * The host-side twin of the worker's `log()`, for the few decisions the host
-   * makes alone — a dropped replay prefix is the one a caller cannot otherwise
-   * see, since the run then simply takes as long as it would have without a
-   * journal.
-   */
-  function logNotice(message: string): void {
-    const entries: WorkflowEntry[] = [{ type: "workflow_log", message }];
-    progress.push(...entries);
-    options.onProgress?.(entries);
-  }
-
   /** The journal entry to reuse at `index`, or undefined to run it live. */
   function replayAt(index: number, key: string): WorkflowJournalEntry | undefined {
     if (!prefixIntact) return undefined;
     const entry = journalEntries[index];
     if (entry === undefined || entry.index !== index || entry.key !== key || !entry.ok) {
       prefixIntact = false;
-      // The whole remaining prefix goes with it — a prefix, not a lookup — so the
-      // run pays for every later agent again. Said out loud, because a journal
-      // written before a rename (or an argument that changed) turns a resume
-      // into a full re-run and nothing else in the run would mention it.
-      logNotice(
-        `Resume cache discarded at agent ${index}: the journal no longer matches, so this agent and every later one run live.`
-      );
       return undefined;
     }
     return entry;
@@ -1063,7 +1042,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
           type: "workflow_log",
           message:
             `Workflow agent ${agentId} did not stop after its stall abort and was force-completed; ` +
-            "it may still be running (leaked process or workspace).",
+            "it may still be running (leaked process or worktree).",
         },
       ]);
     };
@@ -1394,7 +1373,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
                     ...(payload.phaseIndex !== undefined ? { phaseIndex: payload.phaseIndex } : {}),
                     ...(payload.phaseTitle !== undefined ? { phaseTitle: payload.phaseTitle } : {}),
                     // Offered, not delegated: a host that can run it inside the
-                    // child's workspace does, and hands back `result.gate`.
+                    // child's worktree does, and hands back `result.gate`.
                     ...(payload.gate !== undefined ? { gate: payload.gate } : {}),
                     onResolved,
                     // What the watchdog listens to. The resume path forwards the

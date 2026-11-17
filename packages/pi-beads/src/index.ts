@@ -266,7 +266,7 @@ export default function piBeadsLean(pi: any) {
     return value;
   }
 
-  // ---- workspace label helpers (multi-workspace disambiguation) ----
+  // ---- workspace label helpers (multi-worktree disambiguation) ----
   function canonicalWorkspacePath(p: string): string {
     try {
       return realpathSync(p);
@@ -278,16 +278,11 @@ export default function piBeadsLean(pi: any) {
   async function resolveWorkspaceKey(cwd: string): Promise<string> {
     let top = canonicalWorkspacePath(cwd);
     try {
-      // `--ignore-working-copy`: the key must not wait on (or trip over) whatever
-      // the user's working copy is doing — same reason `env.ts` passes it.
-      const r = await pexec("jj", ["workspace", "root", "--ignore-working-copy"], { cwd, timeout: 5000 });
+      const r = await pexec("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { timeout: 5000 });
       const out = (r.stdout ?? "").trim();
       if (out) top = canonicalWorkspacePath(out);
     } catch {
-      // Any reason the probe could not answer — not a jj workspace, no `jj` binary,
-      // a corrupt `.jj`, or a timeout — falls back to the session cwd. The key is
-      // then the cwd's rather than the workspace root's, which is the honest
-      // answer when jj cannot say what the root is.
+      // not a git repo: fall back to the session cwd
     }
     return workspaceKey(top);
   }

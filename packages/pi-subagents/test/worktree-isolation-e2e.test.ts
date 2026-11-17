@@ -1,16 +1,16 @@
 /**
- * workspace-isolation-e2e.test.ts — `isolation: "workspace"` through the real
- * stack: a real jj repo, a real pi-mono session, the real extension, real
- * `createWorkspace`/`cleanupWorkspace`, on a faux model.
+ * worktree-isolation-e2e.test.ts — `isolation: "worktree"` through the real
+ * stack: a real git repo, a real pi-mono session, the real extension, real
+ * `createWorktree`/`cleanupWorktree`, on a faux model.
  *
  * Coverage sat on either side of this seam and never joined it.
- * test/workspace.test.ts drives real jj but calls createWorkspace/cleanupWorkspace
+ * test/worktree.test.ts drives real git but calls createWorktree/cleanupWorktree
  * directly, with no agent anywhere. test/agent-manager.test.ts (and -gc, and
- * agent-startup-error) mock ../src/workspace.js entirely and assert only the gate
+ * agent-startup-error) mock ../src/worktree.js entirely and assert only the gate
  * and the fail-loud throw. So the chain the feature actually promises was never
  * pinned end to end: spawn → the child's cwd IS the copy → its edits stay out of
- * the main checkout → cleanup bookmarks them → the result names the bookmark and
- * the jj command that brings it in → the copy is gone.
+ * the main checkout → cleanup commits them to a branch the result names → the
+ * copy is gone. Every link was tested; the chain was not.
  *
  * Deliberately faux, not live: a live model may decline to spawn at all, which
  * would look like a pass. Each run pins `live: false` rather than trusting the
@@ -23,10 +23,10 @@ import { join } from "node:path";
 import type { Context } from "@earendil-works/pi-ai";
 import { fauxToolCall } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { setWorkspaceIsolationEnabled } from "../src/workspace.js";
+import { setWorktreeIsolationEnabled } from "../src/worktree.js";
 import { agentCall, type FauxReply, type PrintModeRun, runPrintMode } from "./helpers/print-mode-runner.js";
 
-vi.setConfig({ testTimeout: 60_000 });
+vi.setConfig({ testTimeout: 30_000 });
 
 /** The child creates this in whatever cwd it was actually given. */
 const MARKER_FILE = "agent-work.txt";
@@ -34,15 +34,19 @@ const MARKER_FILE = "agent-work.txt";
 const CHILD_MARKER = "CHILD-EDITED-ITS-TREE";
 const CHILD_PROMPT = "Create the marker file.";
 
-const jj = (cwd: string, ...args: string[]): string =>
-  execFileSync("jj", args, { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync("git", args, { cwd, stdio: "pipe", timeout: 10_000 }).toString().trim();
+}
 
-/** A colocated jj repo with one commit, so `jj workspace add -r @-` has a parent. */
-function initJjRepo(): string {
-  const dir = mkdtempSync(join(tmpdir(), "ws-iso-e2e-"));
-  jj(dir, "git", "init", "--colocate");
+/** A real repo with one commit — `git worktree add` needs a HEAD to branch from. */
+function initGitRepo(): string {
+  const dir = mkdtempSync(join(tmpdir(), "wt-iso-e2e-"));
+  git(dir, "init");
+  git(dir, "config", "user.email", "test@test.com");
+  git(dir, "config", "user.name", "Test");
   writeFileSync(join(dir, "README.md"), "# Test repo");
-  jj(dir, "commit", "-m", "initial");
+  git(dir, "add", "README.md");
+  git(dir, "commit", "-m", "initial");
   return dir;
 }
 
@@ -75,7 +79,7 @@ function agentResultText(session: Context): string {
  * tools resolve against, and writing the file from the test would answer it by
  * assumption.
  */
-function respondSpawning(isolation: "workspace" | undefined): (context: Context) => FauxReply {
+function respondSpawning(isolation: "worktree" | undefined): (context: Context) => FauxReply {
   return (context: Context): FauxReply => {
     if (firstUserText(context).includes(CHILD_PROMPT)) {
       if (!toolResultNames(context).includes("bash")) {
@@ -92,21 +96,14 @@ function respondSpawning(isolation: "workspace" | undefined): (context: Context)
       // inline Agent tool result, which a background spawn replaces with a
       // "started in background" receipt.
       run_in_background: false,
-      description: "workspace work",
+      description: "worktree work",
       prompt: CHILD_PROMPT,
       ...(isolation ? { isolation } : {}),
     });
   };
 }
 
-/** How many jj working copies the repo has left besides its own. */
-function extraWorkspaces(repo: string): string[] {
-  return jj(repo, "workspace", "list")
-    .split("\n")
-    .filter((line) => line.trim() !== "" && !line.startsWith("default"));
-}
-
-describe("workspace isolation e2e (real jj, real pi-mono, faux model)", () => {
+describe("worktree isolation e2e (real git, real pi-mono, faux model)", () => {
   let run: PrintModeRun | undefined;
   const repos: string[] = [];
 
@@ -115,18 +112,21 @@ describe("workspace isolation e2e (real jj, real pi-mono, faux model)", () => {
     run = undefined;
     // Module-level switch: applySettings only applies keys that are PRESENT, so
     // a later run without the key would otherwise inherit whatever this one set.
-    setWorkspaceIsolationEnabled(true);
-    for (const dir of repos.splice(0)) rmSync(dir, { recursive: true, force: true });
+    setWorktreeIsolationEnabled(true);
+    for (const dir of repos.splice(0)) {
+      try { git(dir, "worktree", "prune"); } catch { /* repo may be gone */ }
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
-  it("runs the child in the copy and lands its changes on a bookmark, not the main checkout", async () => {
-    const repo = initJjRepo();
+  it("runs the child in the copy and lands its changes on a branch, not the main checkout", async () => {
+    const repo = initGitRepo();
     repos.push(repo);
 
     run = await runPrintMode({
       prompt: "Delegate the work.",
       cwd: repo,
-      respond: respondSpawning("workspace"),
+      respond: respondSpawning("worktree"),
       live: false,
     });
 
@@ -137,27 +137,27 @@ describe("workspace isolation e2e (real jj, real pi-mono, faux model)", () => {
     const result = agentResultText(run.parentSession);
     expect(result).toContain(CHILD_MARKER);
 
-    // The result names a bookmark and the jj command that brings it in — the
-    // only artifact, since the workspace directory does not survive.
-    const bookmark = /Changes are on bookmark `(pi-agent-[^`]+)`/.exec(result)?.[1];
-    expect(bookmark).toBeTruthy();
-    expect(result).toContain(`jj rebase -r ${bookmark} -d @`);
+    // The result names a branch and the command to merge it — the only artifact,
+    // since the worktree directory does not survive.
+    const branch = /Changes saved to branch `(pi-agent-[^`]+)`/.exec(result)?.[1];
+    expect(branch).toBeTruthy();
+    expect(result).toContain(`git merge ${branch}`);
 
-    // That bookmark exists in the MAIN repo and carries the child's file.
-    expect(jj(repo, "log", "-r", bookmark!, "--no-graph", "-T", "bookmarks")).toContain(bookmark!);
-    expect(jj(repo, "diff", "-r", bookmark!, "--summary")).toContain(MARKER_FILE);
+    // That branch exists in the MAIN repo and carries the child's file.
+    expect(git(repo, "branch", "--list", branch!)).toContain(branch!);
+    expect(git(repo, "ls-tree", "--name-only", branch!)).toContain(MARKER_FILE);
 
-    // And the copy is gone: the repo is back to its one working copy.
-    expect(extraWorkspaces(repo)).toEqual([]);
+    // And the copy is gone: `git worktree list` is down to the main checkout.
+    expect(git(repo, "worktree", "list").split("\n")).toHaveLength(1);
   });
 
-  it("downgrades to the main checkout when the project set workspaceIsolation: false", async () => {
-    const repo = initJjRepo();
+  it("downgrades to the main checkout when the project set worktreeIsolation: false", async () => {
+    const repo = initGitRepo();
     repos.push(repo);
     mkdirSync(join(repo, ".pi"), { recursive: true });
-    writeFileSync(join(repo, ".pi", "subagents.json"), JSON.stringify({ workspaceIsolation: false }));
+    writeFileSync(join(repo, ".pi", "subagents.json"), JSON.stringify({ worktreeIsolation: false }));
 
-    // The caller passes `isolation: "workspace"` even though the setting drops
+    // The caller passes `isolation: "worktree"` even though the setting drops
     // the parameter from the schema — exactly what a model holding a cached tool
     // spec does, and the case the downgrade (rather than a throw) exists for.
     //
@@ -170,20 +170,20 @@ describe("workspace isolation e2e (real jj, real pi-mono, faux model)", () => {
     run = await runPrintMode({
       prompt: "Delegate the work.",
       cwd: repo,
-      respond: respondSpawning("workspace"),
+      respond: respondSpawning("worktree"),
       live: false,
     });
 
     const result = agentResultText(run.parentSession);
     expect(result).toContain(CHILD_MARKER);
 
-    // Ran in the main checkout: the file is right there, and no bookmark was made.
+    // Ran in the main checkout: the file is right there, and no branch was made.
     expect(existsSync(join(repo, MARKER_FILE))).toBe(true);
-    expect(jj(repo, "log", "-r", "bookmarks(glob:'pi-agent-*')", "--no-graph", "-T", "change_id")).toBe("");
-    expect(extraWorkspaces(repo)).toEqual([]);
+    expect(git(repo, "branch", "--list", "pi-agent-*")).toBe("");
+    expect(git(repo, "worktree", "list").split("\n")).toHaveLength(1);
 
     // Silent by design — no per-result note, which is why the tool description
     // drops the isolation bullet alongside the parameter (see index.ts).
-    expect(result).not.toContain("Changes are on bookmark");
+    expect(result).not.toContain("Changes saved to branch");
   });
 });

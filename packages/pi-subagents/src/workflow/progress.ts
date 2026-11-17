@@ -96,7 +96,7 @@ export interface WorkflowAgentEntry {
   requestedThinking?: string;
   requestedModel?: string;
   fallbackModel?: string;
-  isolation?: "workspace";
+  isolation?: "worktree";
   error?: string;
   skipped?: boolean;
   /**

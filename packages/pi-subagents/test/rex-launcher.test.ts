@@ -643,7 +643,7 @@ describe("childMayTrustProject — whose `.pi` files the child is trusted with",
     ).toBe(false);
   });
 
-  it("trusts a workspace spawn, which is the parent's own copy of the project", () => {
+  it("trusts a worktree spawn, which is the parent's own copy of the project", () => {
     expect(
       childMayTrustProject({
         parentTrusted: true,
@@ -860,7 +860,7 @@ describe("childSpecFromSpawn — what the child needs to know", () => {
 
   it("derives the result path from the parent's task dir, not the child's cwd", () => {
     const parentCwd = mkdtempSync(join(tmpdir(), "rex-launcher-parent-"));
-    const workspaceDir = mkdtempSync(join(tmpdir(), "rex-launcher-workspace-"));
+    const worktree = mkdtempSync(join(tmpdir(), "rex-launcher-worktree-"));
     try {
       const out = childSpecFromSpawn({
         agentId: "child-1",
@@ -869,18 +869,18 @@ describe("childSpecFromSpawn — what the child needs to know", () => {
         maxSubagentDepth: 2,
         agentConfig: undefined,
         type: "probe",
-        cwd: workspaceDir,
+        cwd: worktree,
         configCwd: parentCwd,
         model: "claude-sonnet-4",
         thinking: "",
         pane: { sessionId: "session:pane", windowId: "window:1" },
       });
 
-      expect(out.cwd).toBe(workspaceDir);
+      expect(out.cwd).toBe(worktree);
       expect(out.resultPath).toBe(join(sessionTaskDir(parentCwd, "root-session"), "child-1.result.json"));
     } finally {
       rmSync(parentCwd, { recursive: true, force: true });
-      rmSync(workspaceDir, { recursive: true, force: true });
+      rmSync(worktree, { recursive: true, force: true });
     }
   });
 

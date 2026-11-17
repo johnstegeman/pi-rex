@@ -182,24 +182,20 @@ export interface SubagentsSettings {
    * project (e.g. a repo that shouldn't leave run transcripts on disk for backup
    * or DLP tooling to ingest). A custom agent's `output_transcript` frontmatter
    * overrides this per agent. This governs only the transcript — it does NOT
-   * affect the persisted pi session (`persist_session`), workspace commits
-   * (`isolation: workspace`), or memory files.
+   * affect the persisted pi session (`persist_session`), worktree commits
+   * (`isolation: worktree`), or memory files.
    */
   outputTranscript?: boolean;
   /**
-   * Whether `isolation: "workspace"` may create an isolated copy of the repo at
-   * all. Defaults to `true`. Set `false` on a repo where a workspace costs too
-   * much time or disk to be worth it (#184): a requested workspace is then
-   * dropped and the agent runs in the current workspace.
-   *
-   * `worktreeIsolation` is the pre-0.5 name of this key and is still read (see
-   * `sanitize` below) — a `subagents.json` written before the rename must keep
-   * disabling isolation rather than silently re-enabling it.
+   * Whether `isolation: "worktree"` may create a worktree at all. Defaults to
+   * `true`. Set `false` on a repo where worktrees are too slow or too large to
+   * be worth it (#184): a requested worktree is then dropped and the agent runs
+   * in the main checkout.
    *
    * The drop is deliberately silent — there is no per-result note, because the
-   * setting exists for projects whose model asks for isolation on every call,
+   * setting exists for projects whose model asks for a worktree on every call,
    * where a note would be noise on every result. What keeps the orchestrator
-   * from claiming a `pi-agent-*` bookmark anyway is that it is never told the
+   * from claiming a `pi-agent-*` branch anyway is that it is never told the
    * capability exists: `isolationParam` (invocation-config.ts) drops the field
    * from both tool schemas, and `isolationGuideline` (index.ts) drops the
    * matching prose from the full and compact descriptions — a custom one opts
@@ -207,12 +203,12 @@ export interface SubagentsSettings {
    * reintroduces the prose has to reintroduce a note with it.
    *
    * Deliberately a downgrade rather than an error. The fail-loud rule covers
-   * workspaces that *cannot* be created; this is the user declining one, and
+   * worktrees that *cannot* be created; this is the user declining one, and
    * throwing would reject exactly the calls that the `isolation: "off"` value
    * exists to tolerate. Enforced below the tool boundary, so it also covers the
    * scheduler and the unvalidated cross-extension RPC path.
    */
-  workspaceIsolation?: boolean;
+  worktreeIsolation?: boolean;
   /**
    * Master switch for scripted workflows. Defaults to `true`.
    *
@@ -387,7 +383,7 @@ export interface SettingsAppliers {
   setRememberAgents: (b: boolean) => void;
   setWidgetMode: (mode: WidgetMode) => void;
   setOutputTranscript: (b: boolean) => void;
-  setWorkspaceIsolation: (b: boolean) => void;
+  setWorktreeIsolation: (b: boolean) => void;
   setWorkflowsEnabled: (b: boolean) => void;
   setMaxSubagentDepth: (n: number) => void;
   setFallbackSubagent: (v: string | undefined) => void;
@@ -561,14 +557,8 @@ function sanitize(raw: unknown): SubagentsSettings {
   if (typeof r.outputTranscript === "boolean") {
     out.outputTranscript = r.outputTranscript;
   }
-  // One field, two spellings. `workspaceIsolation` is the documented key;
-  // `worktreeIsolation` is what every file written before the rename carries.
-  // Both land on the one field so `applySettings` and the settings UI have no
-  // second code path, and a legacy file cannot silently turn isolation back on.
-  if (typeof r.workspaceIsolation === "boolean") {
-    out.workspaceIsolation = r.workspaceIsolation;
-  } else if (typeof r.worktreeIsolation === "boolean") {
-    out.workspaceIsolation = r.worktreeIsolation;
+  if (typeof r.worktreeIsolation === "boolean") {
+    out.worktreeIsolation = r.worktreeIsolation;
   }
   if (typeof r.reportUsage === "boolean") {
     out.reportUsage = r.reportUsage;
@@ -673,7 +663,7 @@ export function applySettings(s: SubagentsSettings, appliers: SettingsAppliers):
   if (typeof s.rememberAgents === "boolean") appliers.setRememberAgents(s.rememberAgents);
   if (s.widgetMode) appliers.setWidgetMode(s.widgetMode);
   if (typeof s.outputTranscript === "boolean") appliers.setOutputTranscript(s.outputTranscript);
-  if (typeof s.workspaceIsolation === "boolean") appliers.setWorkspaceIsolation(s.workspaceIsolation);
+  if (typeof s.worktreeIsolation === "boolean") appliers.setWorktreeIsolation(s.worktreeIsolation);
   if (typeof s.reportUsage === "boolean") appliers.setReportUsage(s.reportUsage);
   if (typeof s.showCost === "boolean") appliers.setShowCost(s.showCost);
   if (typeof s.showModel === "boolean") appliers.setShowModel(s.showModel);

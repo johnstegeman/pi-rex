@@ -369,8 +369,8 @@ describe("sub-status annotations", () => {
 
   it("marks a journal replay and an isolated child", () => {
     expect(
-      subStatusAnnotations(agentEntry({ index: 0, cached: true, isolation: "workspace" }), "done", START),
-    ).toEqual(["workspace", "from resume journal"]);
+      subStatusAnnotations(agentEntry({ index: 0, cached: true, isolation: "worktree" }), "done", START),
+    ).toEqual(["worktree", "from resume journal"]);
   });
 
   it("shows how long a queued agent has waited, and only while it is queued", () => {

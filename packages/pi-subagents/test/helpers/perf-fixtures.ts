@@ -3,8 +3,8 @@
  *
  * Three consumers share this: the benchmarks (`test/perf/*.bench.ts`), the
  * invariant guards (`test/perf/*.perf.test.ts`), and the A/B harness
- * (`test/perf/ab.mjs`), which copies this file into a temporary jj workspace
- * at an older revision and runs the same benchmarks there. That last consumer
+ * (`test/perf/ab.mjs`), which copies this file into a worktree of an older
+ * commit and runs the same benchmarks there. That last consumer is why the
  * builders here stay structural — plain object literals satisfying the shapes
  * `AgentWidget`, `FleetList` and `ConversationViewer` accept — rather than
  * importing anything from `src/`. A fixture that reached into production types

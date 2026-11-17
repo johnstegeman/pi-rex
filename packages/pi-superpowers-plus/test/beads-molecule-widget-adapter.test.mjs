@@ -16,7 +16,7 @@
 // `session.resize_layer` rewrites geometry.json with the row count that height really gives, so a
 // calibration pass completes inside the test instead of waiting out its two-second report timeout.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { displayWidth } from "../extensions/beads-molecule-widget.mjs";
@@ -55,10 +55,11 @@ async function settles(count) {
   assert.fail("a bd refresh never settled");
 }
 
-// A git shim ahead on PATH that touches a marker and fails: the adapter must never spawn it.
+// A `git` ahead on PATH that touches a marker and fails: the adapter must never spawn it.
 const SHIM_DIR = mkdtempSync(join(tmpdir(), "widget-shim-"));
 const GIT_MARKER = join(SHIM_DIR, "git-ran");
-writeFileSync(join(SHIM_DIR, "git"), `#!/bin/sh\ntouch ${JSON.stringify(GIT_MARKER)}\nexit 1\n`, { mode: 0o755 });
+writeFileSync(join(SHIM_DIR, "git"), `#!/bin/sh\ntouch ${JSON.stringify(GIT_MARKER)}\nexit 1\n`);
+chmodSync(join(SHIM_DIR, "git"), 0o755);
 process.env.PATH = `${SHIM_DIR}:${process.env.PATH}`;
 
 // The adapter warns through console.warn; one tap keeps every scenario's warning counted, and a
@@ -294,11 +295,7 @@ for (const [caseName, whoami] of [
     h.calls("jj").some((call) => call.join(" ") === "jj workspace root"),
     "the molecule scope is still `jj workspace root`",
   );
-  assert.deepEqual(
-    [...new Set(h.execCalls.map((call) => call[0]))].sort(),
-    ["jj", "rex"],
-    "the widget spawns jj and rex, and nothing else — no git probe",
-  );
+  assert.equal(h.calls("git").length, 0, "the widget never probes git");
 
   // THE fix: pi startup creates no layer at all. Every Rex tab in a jj workspace used to grow an
   // empty floating box here, whether or not a superpowers workflow ever ran in it.

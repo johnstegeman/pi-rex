@@ -4,16 +4,14 @@ import { buildAgentPrompt } from "../src/prompts.js";
 import type { AgentConfig, EnvInfo } from "../src/types.js";
 
 const env: EnvInfo = {
-  isJjWorkspace: true,
-  changeId: "kmnopqrx",
-  bookmarks: "main",
+  isGitRepo: true,
+  branch: "main",
   platform: "darwin",
 };
 
-const envNoJj: EnvInfo = {
-  isJjWorkspace: false,
-  changeId: "",
-  bookmarks: "",
+const envNoGit: EnvInfo = {
+  isGitRepo: false,
+  branch: "",
   platform: "linux",
 };
 
@@ -27,39 +25,19 @@ function getDefaultConfig(name: string): AgentConfig {
 }
 
 describe("buildAgentPrompt", () => {
-  it("includes cwd, the jj change and its bookmark", () => {
+  it("includes cwd and git info", () => {
     const config = getDefaultConfig("general-purpose");
     const prompt = buildAgentPrompt(config, "/workspace", env);
     expect(prompt).toContain("/workspace");
-    expect(prompt).toContain("jj workspace: yes");
-    expect(prompt).toContain("Change: kmnopqrx  Bookmark: main");
-    expect(prompt).toContain("Platform: darwin");
-    // The words the runtime retired: a reader of this block has no branch, and
-    // the agent must not go looking for one.
-    expect(prompt).not.toContain("Branch:");
-    expect(prompt).not.toContain("git repository");
+    expect(prompt).toContain("Branch: main");
+    expect(prompt).toContain("darwin");
   });
 
-  it("says none when @ carries no bookmark", () => {
-    const config = getDefaultConfig("general-purpose");
-    const prompt = buildAgentPrompt(config, "/workspace", { ...env, bookmarks: "" });
-    expect(prompt).toContain("Bookmark: none");
-  });
-
-  it("says unknown when the change id could not be read", () => {
-    // The sibling of the `none` bookmark above: a workspace jj can find but whose
-    // `@` read failed leaves `changeId` blank, and the prompt must not render an
-    // empty "Change:" as if the workspace had no change.
-    const config = getDefaultConfig("general-purpose");
-    const prompt = buildAgentPrompt(config, "/workspace", { ...env, changeId: "" });
-    expect(prompt).toContain("Change: unknown");
-  });
-
-  it("handles directories that are not a jj workspace", () => {
+  it("handles non-git repos", () => {
     const config = getDefaultConfig("Explore");
-    const prompt = buildAgentPrompt(config, "/workspace", envNoJj);
-    expect(prompt).toContain("Not a jj workspace");
-    expect(prompt).not.toContain("Change:");
+    const prompt = buildAgentPrompt(config, "/workspace", envNoGit);
+    expect(prompt).toContain("Not a git repository");
+    expect(prompt).not.toContain("Branch:");
   });
 
   it("Explore prompt is read-only", () => {
@@ -411,10 +389,10 @@ describe("buildAgentPrompt", () => {
     });
   });
 
-  // #187: the inherited parent prompt names the main checkout as cwd, so an
-  // isolated agent needs to be told which of the two paths is really its own.
-  describe("workspace isolation block", () => {
-    function isolatedConfig(promptMode: "append" | "replace"): AgentConfig {
+  // #187: the inherited parent prompt names the main checkout as cwd, so a
+  // worktree agent needs to be told which of the two paths is really its own.
+  describe("worktree isolation block", () => {
+    function worktreeConfig(promptMode: "append" | "replace"): AgentConfig {
       return {
         name: "test-agent",
         description: "Test",
@@ -429,30 +407,30 @@ describe("buildAgentPrompt", () => {
       };
     }
 
-    it("is absent without a workspace base", () => {
+    it("is absent without a worktree base", () => {
       for (const promptMode of ["replace", "append"] as const) {
-        const prompt = buildAgentPrompt(isolatedConfig(promptMode), "/ws/copy", env, "Parent.", {});
-        expect(prompt).not.toContain("<workspace_isolation>");
+        const prompt = buildAgentPrompt(worktreeConfig(promptMode), "/wt/copy", env, "Parent.", {});
+        expect(prompt).not.toContain("<worktree_isolation>");
       }
     });
 
     it("names the parent checkout and follows the env block in both modes", () => {
       for (const promptMode of ["replace", "append"] as const) {
-        const prompt = buildAgentPrompt(isolatedConfig(promptMode), "/ws/copy", env, "Parent.", {
-          workspaceBase: "/repo",
+        const prompt = buildAgentPrompt(worktreeConfig(promptMode), "/wt/copy", env, "Parent.", {
+          worktreeBase: "/repo",
         });
-        expect(prompt).toContain("isolated jj workspace copy of /repo");
+        expect(prompt).toContain("isolated git worktree copy of /repo");
         expect(prompt).toContain("never in /repo, even if other instructions name that path");
-        expect(prompt.indexOf("<workspace_isolation>")).toBeGreaterThan(prompt.indexOf("Working directory: /ws/copy"));
+        expect(prompt.indexOf("<worktree_isolation>")).toBeGreaterThan(prompt.indexOf("Working directory: /wt/copy"));
       }
     });
 
     it("stays out of the cacheable inherited prefix", () => {
-      const prompt = buildAgentPrompt(isolatedConfig("append"), "/ws/copy", env, "Parent prompt.", {
-        workspaceBase: "/repo",
+      const prompt = buildAgentPrompt(worktreeConfig("append"), "/wt/copy", env, "Parent prompt.", {
+        worktreeBase: "/repo",
       });
       expect(prompt.startsWith("Parent prompt.")).toBe(true);
-      expect(prompt.indexOf("<workspace_isolation>")).toBeGreaterThan(prompt.indexOf("<sub_agent_context>"));
+      expect(prompt.indexOf("<worktree_isolation>")).toBeGreaterThan(prompt.indexOf("<sub_agent_context>"));
     });
   });
 
@@ -499,13 +477,13 @@ describe("buildAgentPrompt", () => {
       expect(prompt.indexOf("<workflow_child>")).toBeGreaterThan(prompt.indexOf("<sub_agent_context>"));
     });
 
-    it("composes with workspace isolation rather than displacing it", () => {
-      const prompt = buildAgentPrompt(childConfig("append"), "/ws/copy", env, "Parent.", {
-        workspaceBase: "/repo",
+    it("composes with worktree isolation rather than displacing it", () => {
+      const prompt = buildAgentPrompt(childConfig("append"), "/wt/copy", env, "Parent.", {
+        worktreeBase: "/repo",
         workflowChild: true,
       });
-      expect(prompt).toContain("<workspace_isolation>");
-      expect(prompt.indexOf("<workflow_child>")).toBeGreaterThan(prompt.indexOf("<workspace_isolation>"));
+      expect(prompt).toContain("<worktree_isolation>");
+      expect(prompt.indexOf("<workflow_child>")).toBeGreaterThan(prompt.indexOf("<worktree_isolation>"));
     });
   });
 });

@@ -1,5 +1,4 @@
 import { Type } from "@sinclair/typebox";
-import { normaliseIsolation } from "./isolation.js";
 import type { AgentConfig, IsolationMode, JoinMode, ThinkingLevel } from "./types.js";
 
 /**
@@ -9,7 +8,7 @@ import type { AgentConfig, IsolationMode, JoinMode, ThinkingLevel } from "./type
  * Shape matters more than wording here. As a single-value optional literal,
  * models that fill every optional parameter — the transcript on #231 shows one
  * emitting `resume: ""`, `schedule: ""` and `model: "default"` alongside it —
- * had only one value available to fill it with, and kept asking for isolation
+ * had only `"worktree"` available to fill it with, and kept spawning worktrees
  * across three turns while their own reasoning said to omit the field. Every
  * other optional parameter has an inert filler; this one did not. `"off"` is
  * listed first and described as the default so the harmless value is the
@@ -20,32 +19,27 @@ import type { AgentConfig, IsolationMode, JoinMode, ThinkingLevel } from "./type
  * per-value ones, opening "Isolation mode.", then a sentence per value in
  * schema order, each with its caveats in a trailing parenthetical. Two clauses
  * are ours, because our shape is not theirs — `"off"` has no counterpart there
- * (both of their values do something), and neither does the uncommitted-work
- * warning, which is the specific trap #231 fell into. Deliberately absent is
- * any "only use it when…" restriction: Claude Code's `Agent` tool states the
- * capability and stops, and a second legal value is what lets a model decline
- * one, not being told to.
- *
- * The union also accepts `"worktree"`, the pre-0.5 spelling of `"workspace"`,
- * without documenting it: a tool call that arrives with the old value must keep
- * isolating rather than being silently dropped, while nothing steers a model
- * towards a value we no longer serve.
+ * (their enum is `worktree | remote`, so both of their values do something),
+ * and neither does the uncommitted-work warning, which is the specific trap
+ * #231 fell into. Deliberately absent is any "only use a worktree when…"
+ * restriction: Claude Code's `Agent` tool states the capability and stops, and
+ * a second legal value is what lets a model decline one, not being told to.
  */
 const isolationParamShape = {
   isolation: Type.Optional(
-    Type.Union([Type.Literal("off"), Type.Literal("workspace"), Type.Literal("worktree")], {
+    Type.Union([Type.Literal("off"), Type.Literal("worktree")], {
       description:
-        'Isolation mode. Default "off". "off" runs the agent in the current workspace, the same as omitting the field. "workspace" creates a temporary jj workspace so the agent works on an isolated copy of the repo (a copy cannot see the caller\'s uncommitted change).',
+        'Isolation mode. Default "off". "off" runs the agent in the current checkout, the same as omitting the field. "worktree" creates a temporary git worktree so the agent works on an isolated copy of the repo (a copy cannot see uncommitted or staged changes in the main checkout).',
     }),
   ),
 };
 
 /**
  * Build the `isolation` parameter for a tool schema, or nothing when the
- * project disabled isolation (`workspaceIsolation: false`).
+ * project disabled worktrees (`worktreeIsolation: false`).
  *
  * Dropping the field beats accepting it and quietly downgrading. The setting is
- * for a project whose model asks for isolation on *every* call, so a
+ * for a project whose model passes `"worktree"` on *every* call, so a
  * per-result "isolation was disabled" note would be noise on every result and
  * would keep raising the salience of a capability that isn't there. With no
  * field there is nothing to pass, nothing to drop, and nothing to explain — the
@@ -79,13 +73,13 @@ interface AgentInvocationParams {
 
 interface ResolveOptions {
   /**
-   * Whether workspace isolation is permitted at all. False when the project set
-   * `workspaceIsolation: false`, which drops a requested workspace rather than
+   * Whether worktree isolation is permitted at all. False when the project set
+   * `worktreeIsolation: false`, which drops a requested worktree rather than
    * failing the call: the fail-loud precedent covers spawns that *cannot* work,
    * while this one is the user opting out, and throwing would break exactly the
    * calls the `"off"` value exists to tolerate. Defaults to allowed.
    */
-  workspaceAllowed?: boolean;
+  worktreeAllowed?: boolean;
   /**
    * What an unqualified spawn means — neither the call nor the agent file said.
    *
@@ -124,12 +118,10 @@ export function resolveAgentInvocationConfig(
   overridden?: { thinking?: ThinkingLevel; model?: string };
 } {
   // Precedence first, collapse second — reversing these loses the veto, since
-  // an agent file's "off" only outranks a caller's request while it is still a
-  // value. Spelling is normalised at the same step, so a caller's pre-0.5
-  // "worktree" is honoured and everything downstream then sees "workspace" or
-  // nothing at all.
-  const requested = normaliseIsolation(agentConfig?.isolation ?? params.isolation);
-  const isolation = requested === "workspace" && opts?.workspaceAllowed !== false ? "workspace" : undefined;
+  // an agent file's "off" only outranks a caller's "worktree" while it is still
+  // a value. Everything downstream then sees "worktree" or nothing at all.
+  const requested = agentConfig?.isolation ?? params.isolation;
+  const isolation = requested === "worktree" && opts?.worktreeAllowed !== false ? "worktree" : undefined;
 
   const overriddenThinking = agentConfig?.thinking != null && params.thinking != null
     && agentConfig.thinking !== params.thinking

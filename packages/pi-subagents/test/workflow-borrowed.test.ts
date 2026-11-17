@@ -171,24 +171,24 @@ describe("gate", () => {
     expect(entry?.skipped).toBe(true);
   });
 
-  it("runs inside the child's workspace when it has one", async () => {
+  it("runs inside the child's worktree when it has one", async () => {
     const { host, gateCalls } = stubHost({
       reply: request =>
-        request.isolation === "workspace"
+        request.isolation === "worktree"
           ? { ok: true, text: "done", cwd: "/tmp/wt-review" }
           : { ok: true, text: "done" },
     });
 
     await run(
       [
-        'await agent("in a workspace", { gate: "npm test", isolation: "workspace" });',
+        'await agent("in a worktree", { gate: "npm test", isolation: "worktree" });',
         'await agent("in the main tree", { gate: "npm test" });',
         "return null;",
       ].join("\n"),
       { host, concurrency: 1 },
     );
 
-    // Gating the main tree for a workspace child would verify code that child
+    // Gating the main tree for a worktree child would verify code that child
     // never touched — the cwd round-trip is the whole point of carrying it back.
     expect(gateCalls).toEqual([
       { command: "npm test", agentId: "wf-agent-0", cwd: "/tmp/wt-review" },
@@ -198,7 +198,7 @@ describe("gate", () => {
 
   it("offers the command to the host, and shapes the verdict a host that ran it reports", async () => {
     // A host that can reach inside the child's settle runs the gate there —
-    // inside a workspace that no longer exists by the time the result gets here.
+    // inside a worktree that no longer exists by the time the result gets here.
     // The pass/fail decision and the error shaping still happen in one place:
     // this one. What must NOT happen is a second execution.
     const { host, gateCalls, calls } = stubHost({
@@ -206,7 +206,7 @@ describe("gate", () => {
     });
 
     const result = await run(
-      'return await agent("x", { gate: "npm test", isolation: "workspace" });',
+      'return await agent("x", { gate: "npm test", isolation: "worktree" });',
       { host },
     );
 
@@ -222,7 +222,7 @@ describe("gate", () => {
     });
 
     const result = await run(
-      'return await agent("x", { gate: "npm test", isolation: "workspace" });',
+      'return await agent("x", { gate: "npm test", isolation: "worktree" });',
       { host },
     );
 
@@ -417,7 +417,7 @@ describe("resume", () => {
       ],
       [
         "isolation",
-        'await agent("b", { resume: "impl", isolation: "workspace" });',
+        'await agent("b", { resume: "impl", isolation: "worktree" });',
         "agent() opts.resume and opts.isolation are mutually exclusive",
       ],
       [

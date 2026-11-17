@@ -10,7 +10,7 @@
  *   - Concurrency-bypass option flows through to manager.spawn
  */
 
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -114,33 +114,6 @@ describe("SubagentScheduler — lifecycle", () => {
   afterEach(() => {
     scheduler.stop();
     rmSync(tmp, { recursive: true, force: true });
-  });
-
-  // A job persisted before the value was renamed. Read back verbatim it would be
-  // rejected by the spawn path's validation and the job would run unisolated —
-  // the silent downgrade the whole setting exists to avoid — so the store
-  // normalises on load, in the one place every reader goes through.
-  it("loads a legacy job with isolation worktree as workspace", () => {
-    const file = join(tmp, "legacy.json");
-    writeFileSync(file, JSON.stringify({
-      version: 1,
-      jobs: [{
-        id: "legacy-1",
-        name: "legacy",
-        description: "x",
-        schedule: "1h",
-        scheduleType: "interval",
-        intervalMs: 3_600_000,
-        subagent_type: "general-purpose",
-        prompt: "x",
-        isolation: "worktree",
-        enabled: true,
-        createdAt: new Date().toISOString(),
-        runCount: 0,
-      }],
-    }));
-
-    expect(new ScheduleStore(file).get("legacy-1")!.isolation).toBe("workspace");
   });
 
   it("isActive() reports start/stop state", () => {
@@ -423,13 +396,13 @@ describe("SubagentScheduler — fire path", () => {
   });
 
   it("records lastStatus error when the agent fails to start after spawn returns", async () => {
-    // Under isolation: "workspace" the agent is not running when spawn() returns
+    // Under isolation: "worktree" the agent is not running when spawn() returns
     // — the repo copy is awaited. A failure there must be recorded as a failed
     // run, not as the success the missing run promise would otherwise imply.
-    manager.awaitStartup.mockRejectedValueOnce(new Error('Cannot run with isolation: "workspace"'));
+    manager.awaitStartup.mockRejectedValueOnce(new Error('Cannot run with isolation: "worktree"'));
     const job = scheduler.addJob({
-      name: "no-workspace", description: "x", schedule: "+1s",
-      subagent_type: "general-purpose", prompt: "x", isolation: "workspace",
+      name: "no-worktree", description: "x", schedule: "+1s",
+      subagent_type: "general-purpose", prompt: "x", isolation: "worktree",
     });
     vi.advanceTimersByTime(2_000);
     await vi.advanceTimersByTimeAsync(0);

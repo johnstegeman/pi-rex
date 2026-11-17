@@ -156,7 +156,7 @@ export function registerRpcHandlers(deps: RpcDeps): RpcHandle {
       }
 
       const id = manager.spawn(pi, ctx, type, prompt, normalizedOptions);
-      // With isolation: "workspace" the agent starts asynchronously — wait for
+      // With isolation: "worktree" the agent starts asynchronously — wait for
       // it, so a strict-isolation failure is still an error envelope rather
       // than an id for an agent that never ran.
       await manager.awaitStartup(id);
