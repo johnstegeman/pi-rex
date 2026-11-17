@@ -9,13 +9,9 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import {
-  FRAME_FILE,
   FRAME_VERSION,
-  GEOMETRY_FILE,
   readFrame,
   readGeometry,
-  removeFrame,
-  removeGeometry,
   stateDir,
   windowSlug,
   writeFrame,
@@ -120,33 +116,6 @@ try {
   assert.throws(() => readFrame(blocked), /EISDIR/i, "a frame that cannot be read is not an absent frame");
   mkdirSync(join(blocked, "geometry.json"), { recursive: true });
   assert.throws(() => readGeometry(blocked), /EISDIR/i, "a geometry that cannot be read is not an absent geometry");
-
-  // ---------- a state file is removed by the module that names it ----------
-  // The two file names are the protocol's, and so is taking a file away again: the owner deletes a
-  // frame and a report for the next reader, and it must not have to spell either name out. A file
-  // that is already gone is the ordinary case (a pane that left nothing behind), not a failure.
-  assert.equal(FRAME_FILE, "frame.json");
-  assert.equal(GEOMETRY_FILE, "geometry.json");
-  const gone = join(tmp, "gone");
-  mkdirSync(gone, { recursive: true });
-  assert.doesNotThrow(() => removeFrame(gone), "removing a frame that is not there is not a failure");
-  assert.doesNotThrow(() => removeGeometry(gone));
-  writeFrame(gone, frame);
-  writeGeometry(gone, geometry);
-  removeFrame(gone);
-  assert.equal(readFrame(gone), null, "the frame is gone");
-  assert.deepEqual(readGeometry(gone), geometry, "and the report beside it is untouched");
-  removeGeometry(gone);
-  assert.equal(readGeometry(gone), null, "the report is gone too");
-  assert.deepEqual(readdirSync(gone), [], "nothing is left behind");
-  // A removal that fails for any other reason is the caller's to report, as with a read: a
-  // directory where the file should be is `EISDIR` on Linux and `EPERM` on macOS.
-  assert.throws(() => removeFrame(blocked), /EISDIR|EPERM/i, "a frame that cannot be removed is not an absent frame");
-  assert.throws(
-    () => removeGeometry(blocked),
-    /EISDIR|EPERM/i,
-    "a geometry that cannot be removed is not an absent one",
-  );
 
   // ---------- the window id is not trusted to be a path segment ----------
   // `window_id` comes from `rex whoami --json`, and the state directory is made from it. One

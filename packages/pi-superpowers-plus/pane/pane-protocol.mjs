@@ -75,50 +75,20 @@ function readJson(dir, name) {
   return isPlainObject(value) ? value : null;
 }
 
-/** The two file names, named here once: nothing outside this module spells them out. */
-export const FRAME_FILE = "frame.json";
-export const GEOMETRY_FILE = "geometry.json";
-
 /** Frame shape: `{ version, seq, cols, pid, close, lines: string[] }`. */
 export function writeFrame(dir, frame) {
-  writeAtomic(dir, FRAME_FILE, frame);
+  writeAtomic(dir, "frame.json", frame);
 }
 
 export function readFrame(dir) {
-  return readJson(dir, FRAME_FILE);
+  return readJson(dir, "frame.json");
 }
 
 /** Geometry shape: `{ seq, cols, rows }`. */
 export function writeGeometry(dir, geometry) {
-  writeAtomic(dir, GEOMETRY_FILE, geometry);
+  writeAtomic(dir, "geometry.json", geometry);
 }
 
 export function readGeometry(dir) {
-  return readJson(dir, GEOMETRY_FILE);
-}
-
-/**
- * One state file, taken away again; a file that is already gone is the ordinary case.
- *
- * The owner deletes these for the NEXT reader rather than for itself: a `close: true` frame
- * left behind ends a fresh renderer the instant it starts, and a dead pane's size report is a
- * line through a point the next pane was never at. Every other failure is rethrown, because a
- * state directory that cannot be cleaned is a real problem and the caller is the one that can
- * say so out loud.
- */
-function removeStateFile(dir, name) {
-  try {
-    unlinkSync(join(dir, name));
-  } catch (err) {
-    if (err?.code === "ENOENT") return;
-    throw err;
-  }
-}
-
-export function removeFrame(dir) {
-  removeStateFile(dir, FRAME_FILE);
-}
-
-export function removeGeometry(dir) {
-  removeStateFile(dir, GEOMETRY_FILE);
+  return readJson(dir, "geometry.json");
 }

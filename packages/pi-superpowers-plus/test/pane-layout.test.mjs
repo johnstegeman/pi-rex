@@ -10,9 +10,7 @@ import { countAssertions } from "./assertions.mjs";
 
 const { assert, assertions } = countAssertions(nodeAssert);
 
-// ---------- the defaults: top right, and ten rows of body ----------
-// The header is gone - the pane's title carries `Superpowers: <topic>` - so the ten rows are
-// content plus the `+N more…` tail when the view overflows it.
+// ---------- the defaults: top right, ten rows including the header ----------
 assert.deepEqual(PANE_BOUNDS, [0.63, 0.02, 0.36, 0.35]);
 assert.equal(PANE_ROWS, 10);
 // One ceiling for the whole package: the owner's probe (pane-bridge) imports this instead of

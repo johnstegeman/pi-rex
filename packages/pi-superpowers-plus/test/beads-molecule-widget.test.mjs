@@ -10,7 +10,6 @@ import {
   isCleanNotFound,
   moleculeScore,
   moleculeWidgetLines,
-  moleculeWidgetTitle,
   nextRefreshArgs,
   parseMoleculeCurrent,
   parseMoleculeCurrents,
@@ -535,22 +534,7 @@ const bstate = {
   ],
 };
 
-// ---------- the pane's title: the sentence the body no longer draws ----------
-// The pane's label is `Superpowers: <topic>`; the body carries no such row, so the phrase
-// exists exactly once on screen and a finished molecule leaves the body empty.
-// A real frame (parseMoleculeObject) carries the pour-time `step:<key>` labels, never a
-// `step_key` field — that label is what `topicFor` resolves the conversation step by.
-const CONVERSATION = (topic) => ({
-  steps: [{ id: "c1", labels: ["step:conversation"], title: `Draw out intent: ${topic}`, step_status: "in_progress" }],
-  current_step: { id: "c1", labels: ["step:conversation"], step_status: "in_progress" },
-  doneCount: 0,
-  total: 1,
-});
-
-assert.equal(moleculeWidgetTitle(CONVERSATION("Widget pane title")), "Superpowers: Widget pane title");
-assert.equal(moleculeWidgetTitle(null), null);
-assert.equal(moleculeWidgetTitle({ steps: [] }), null);
-
+// ---------- header: topic (not formula name) + phase label + done/total ----------
 const headerLines = moleculeWidgetLines(bstate, 120);
 
 // Review Focus 1: a v2 molecule (no step:explore) drops the explore row.
@@ -607,14 +591,13 @@ assert.ok(
   `v3 explore row leads conversation, adjacent: ${v3Lines.join(" | ")}`,
 );
 assert.ok(v3Lines[v3ConvIdx].includes("\u25d0"), `v3 conversation row is current: ${v3Lines[v3ConvIdx]}`);
-assert.ok(!headerLines.some((line) => line.includes("Superpowers:")), "the body carries no header row");
 assert.ok(
-  headerLines.some((line) => line.includes("Draw out intent: Superpowers widget changes")),
-  `the topic lives in the title, the step rows keep their own titles: ${headerLines.join(" | ")}`,
+  headerLines[0].includes("Superpowers:") && headerLines[0].includes("Superpowers widget changes"),
+  headerLines[0],
 );
-assert.ok(!headerLines.some((line) => line.includes("Brainstorming")), "no phase label in the body");
-assert.ok(!headerLines.some((line) => line.includes("1/10")), "no done/total fraction in the body");
-assert.ok(!headerLines.some((line) => line.includes("superpowers-workflow")), "formula name not in the body");
+assert.ok(headerLines[0].includes("Brainstorming"), headerLines[0]);
+assert.ok(headerLines[0].includes("1/10"), headerLines[0]);
+assert.ok(!headerLines[0].includes("superpowers-workflow"), "formula name not in header");
 
 // ---------- brainstorming: all 6 tasks incl. done, formula order, markers ----------
 assert.ok(headerLines.length <= 15);
@@ -932,7 +915,7 @@ const implState = {
   ],
 };
 const iLines = moleculeWidgetLines(implState, 120);
-assert.ok(!iLines.some((line) => line.includes("Superpowers:")), "the body carries no header row");
+assert.ok(iLines[0].includes("Superpowers:") && iLines[0].includes("Implementing"), iLines[0]);
 const iHead = iLines.findIndex((l) => l.includes("Implement Superpowers widget changes"));
 const iGate = iLines.findIndex((l) => l.includes("Plan reviewed / ready to execute"));
 const iTask2 = iLines.findIndex((l) => l.includes("Task 2: build it"));
@@ -1078,7 +1061,7 @@ const finState = {
   ],
 };
 const fLines = moleculeWidgetLines(finState, 120);
-assert.ok(!fLines.some((line) => line.includes("Superpowers:")), "the body carries no header row");
+assert.ok(fLines[0].includes("Finishing"), fLines[0]);
 const vIdx = fLines.findIndex((l) => l.includes("Verify"));
 const sIdx = fLines.findIndex((l) => l.includes("Smoke test / manual QA sign-off"));
 const fIdx = fLines.findIndex((l) => l.includes("Finish development branch"));
@@ -1087,7 +1070,7 @@ assert.ok(vIdx < sIdx && sIdx < fIdx, "finish rows in formula order");
 assert.ok(fLines[vIdx].includes("◐"), "verify current");
 assert.ok(!fLines.some((l) => l.includes("Draw out intent")), "brainstorming hidden during finishing");
 
-// ---------- fully complete: an empty body ----------
+// ---------- fully complete: single finished line ----------
 const doneState = {
   ...finState,
   current_step: null,
@@ -1095,10 +1078,9 @@ const doneState = {
   doneCount: 5,
   total: 5,
 };
-// Nothing to draw: the pane's title already names the topic, and a finished molecule is
-// exactly the state whose pane retires. The cap is irrelevant — no rows, no tail.
-assert.deepEqual(moleculeWidgetLines(doneState, 60, null, { maxLines: 10 }), []);
-assert.deepEqual(moleculeWidgetLines(doneState, 120), []);
+const doneLines = moleculeWidgetLines(doneState, 120);
+assert.equal(doneLines.length, 1);
+assert.ok(doneLines[0].includes("Superpowers widget changes") && doneLines[0].includes("finished"), doneLines[0]);
 
 // ---------- cap + open-preference: closed dropped before open, <= 15 lines ----------
 const manyTasks = {
@@ -1152,7 +1134,7 @@ for (const line of manyLines) assert.ok(displayWidth(line) <= 300);
 for (const line of moleculeWidgetLines(implState, 30)) assert.ok(displayWidth(line) <= 30);
 
 // ---------- maxLines option: the pane fits its own height ----------
-// `maxLines` caps EVERY rendered line (the `+N more…` tail included); the
+// `maxLines` caps EVERY rendered line (header and `+N more…` tail included); the
 // 15-line default is unchanged, so the pi TUI keeps drawing what it drew before.
 {
   const implementing = (kids) => ({
@@ -1187,7 +1169,7 @@ for (const line of moleculeWidgetLines(implState, 30)) assert.ok(displayWidth(li
   // would never reach - so this row surviving is what pinning is for.
   const capped = moleculeWidgetLines(implementing(10), 60, null, { maxLines: 10 });
   assert.equal(capped.length, 10, `10-line cap, got ${capped.length}`);
-  assert.match(capped.at(-1), /\+2 more/, `tail counts what it hid: ${capped.at(-1)}`);
+  assert.match(capped.at(-1), /\+3 more/, `tail counts what it hid: ${capped.at(-1)}`);
   assert.ok(
     capped.some((l) => l.includes("Task 10: thing")),
     "the pinned LAST task survives the 10-line cap",
@@ -1196,36 +1178,22 @@ for (const line of moleculeWidgetLines(implState, 30)) assert.ok(displayWidth(li
   // Default stays 15: 21 rows overflow into a full 15-line view.
   assert.equal(moleculeWidgetLines(implementing(20), 60, null).length, 15);
   assert.equal(moleculeWidgetLines(implementing(20), 60, null, { maxLines: 15 }).length, 15);
-  // Ten rows is the whole budget now - the header's slot became a content row - so a view that
-  // fits uses all ten and grows no tail.
-  const exact = moleculeWidgetLines(implementing(9), 60, null, { maxLines: 10 });
-  assert.equal(exact.length, 10, `a fitting view fills the 10-line pane: ${exact}`);
-  assert.ok(!exact.some((l) => l.includes(" more")), "no tail when nothing was hidden");
   // Below the room the cap leaves, the pinned row and the tail still render: `maxLines: 2`
-  // with one pinned row is two lines, which is the exception the option's doc states.
+  // with one pinned row is three lines, which is the exception the option's doc states.
   const underCap = moleculeWidgetLines(implementing(3), 60, null, { maxLines: 2 });
-  assert.equal(underCap.length, 2, `a 2-line cap renders the pinned row and the tail: ${underCap}`);
+  assert.equal(underCap.length, 3, `a 2-line cap renders header + pinned row + tail: ${underCap}`);
   assert.ok(
     underCap.some((l) => l.includes("Task 3: thing")),
     "the pinned row is never cut",
   );
   assert.match(underCap.at(-1), /\+3 more/, `and the tail still counts what it hid: ${underCap.at(-1)}`);
 
-  // The `⏸ Waiting on you` row is pinned on the same rule: a cap too small to hold it still
-  // shows it, with the tail counting what that cost.
-  const awaitCapped = moleculeWidgetLines(awaitState, 120, null, { maxLines: 2 });
-  assert.ok(
-    awaitCapped.some((l) => l.includes("Waiting on you:")),
-    `the pinned wait row survives a 2-line cap: ${awaitCapped}`,
-  );
-  assert.match(awaitCapped.at(-1), /\+3 more/, `and the tail still counts what it hid: ${awaitCapped.at(-1)}`);
-
   // A null-ish options object is the same as omitting it - the adapter passes whatever it has.
   assert.deepEqual(
     moleculeWidgetLines(implementing(3), 60, null, null),
     moleculeWidgetLines(implementing(3), 60, null),
   );
-  assert.equal(moleculeWidgetLines(implementing(3), 60, null, undefined).length, 4);
+  assert.equal(moleculeWidgetLines(implementing(3), 60, null, undefined).length, 5);
 }
 
 // ---------- Finding 7: bead ids on step rows ----------
@@ -1352,19 +1320,11 @@ for (const line of moleculeWidgetLines(implState, 30)) assert.ok(displayWidth(li
 }
 
 // ---------- theme passthrough ----------
-// No header row means no `accent` fragment; the step rows still take the caller's theme.
-const THEME = { fg: (color, t) => (color === "text" ? t.toUpperCase() : t) };
+const THEME = { fg: (color, t) => (color === "accent" ? t.toUpperCase() : t) };
 const themed = moleculeWidgetLines(bstate, 120, THEME);
-assert.ok(
-  themed.some((line) => line.includes("PLAY BACK UNDERSTANDING")),
-  `theme-colored step title (got '${themed.join(" | ")}')`,
-);
+assert.ok(themed[0].includes("SUPERPOWERS:"), `theme-colored header label (got '${themed[0]}')`);
 const plain = moleculeWidgetLines(bstate, 120);
-assert.ok(
-  plain.some((line) => line.includes("Play back understanding")),
-  "absent theme renders plain text",
-);
-assert.ok(!plain.some((line) => line.includes("PLAY BACK UNDERSTANDING")), "the plain render is unpainted");
+assert.ok(plain[0].includes("Superpowers:"), "absent theme renders plain label");
 
 // ---------- createChangeCoalescer: leading-edge fire, single trailing timer ----------
 {
@@ -1635,10 +1595,7 @@ assert.deepEqual(nextRefreshArgs("bd-mol-abc"), ["mol", "current", "bd-mol-abc",
   );
   assert.equal(phaseFor(active), "finishing", "frozen implementing frame advanced to finishing");
   const rLines = moleculeWidgetLines(active, 120);
-  assert.ok(
-    !rLines.some((line) => line.includes("Superpowers:")),
-    `the body carries no header row: ${rLines.join(" | ")}`,
-  );
+  assert.ok(rLines[0].includes("Finishing"), `header is Finishing: ${rLines.join(" | ")}`);
   assert.ok(
     rLines.some((l) => l.includes("Verify")),
     `Verify visible in finishing view: ${rLines.join(" | ")}`,
