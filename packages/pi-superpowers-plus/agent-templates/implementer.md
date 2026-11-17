@@ -20,8 +20,7 @@ Pause and consider which scenario applies before writing code: full TDD for new 
 ## Rules
 - Keep changes minimal and scoped to the task.
 - Run the narrowest test(s) first, then the full suite when appropriate.
-- Commit when the task's tests pass: `jj commit -m "<the task>"` describes the whole working copy as one change and leaves a fresh empty one.
-- Report the change id it left — `jj log -r @- --no-graph -T 'change_id.short()'` — never a commit id: jj rewrites commit ids on every amend, and uncommitted work stays in `@`, outside every review range.
+- Commit when the task's tests pass.
 - Report: what changed, tests run, files changed, any concerns.
 
 ## Beads

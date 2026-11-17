@@ -25,7 +25,7 @@ At the start of planning, resolve the implement step id via
 `beads_update({ id: "<implement-step-id>", claim: true })`. This is the container all real task
 beads are created under. **When you claim the `implement` step, close the `spec-approved` step in the same turn.**
 
-**Context:** If working in an isolated workspace, it should have been created via the `/skill:using-jj-workspaces` skill at execution time.
+**Context:** If working in an isolated worktree, it should have been created via the `/skill:using-git-worktrees` skill at execution time.
 
 **Plan output:** dynamic task beads under the molecule's `implement` step (see "Creating Tasks as Beads" below) — the plan output is the task beads, not a separate document.
 
@@ -169,7 +169,7 @@ execution options:**
 - Fresh subagent per task + code review
 
 **If Parallel Session chosen:**
-- Guide them to open a new session in a new workspace
+- Guide them to open new session in worktree
 - **REQUIRED SUB-SKILL:** New session uses `/skill:executing-plans`
 
 Alternatively, use `/execute` to enter the execution phase (presents both options).

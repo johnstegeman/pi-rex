@@ -33,15 +33,13 @@ Call `set_phase({ phase: "development" })` — code review is still the developm
 
 ## How to Request
 
-**1. Get the change ids:**
+**1. Get git SHAs:**
 ```bash
-BASE=$(jj log -r 'fork_point(main | @)' -n 1 --no-graph -T 'change_id.short()')   # branch point; adopt the repo's base bookmark if not main
-HEAD_CHANGE=$(jj log -r @- --no-graph -T 'change_id.short()')                     # the last committed change
+BASE_SHA=$(git merge-base origin/main HEAD)   # branch point; adopt the repo's base branch if not main
+HEAD_SHA=$(git rev-parse HEAD)
 ```
 
-Both are **change ids**, never commit ids: jj rewrites a commit id on every amend, and a change id survives the rewrite.
-
-Inside `/skill:subagent-driven-development`, pass the per-task BASE recorded before the implementer was dispatched — never the previous change `@--`, which drops all but the last change of a multi-change task.
+Inside `/skill:subagent-driven-development`, pass the per-task BASE recorded before the implementer was dispatched — never `HEAD~1`, which drops all but the last commit of a multi-commit task.
 
 **2. Dispatch code reviewer subagent:**
 
@@ -50,8 +48,8 @@ Dispatch a `code-reviewer` subagent, filling the template at [code-reviewer.md](
 **Placeholders:**
 - `{DESCRIPTION}` - Brief summary of what you built
 - `{PLAN_OR_REQUIREMENTS}` - What it should do
-- `{BASE_CHANGE}` - Change id the work started from
-- `{HEAD_CHANGE}` - Change id of the last committed change
+- `{BASE_SHA}` - Starting commit
+- `{HEAD_SHA}` - Ending commit
 
 **3. Act on feedback:**
 - Fix Critical issues immediately
@@ -69,14 +67,14 @@ Dispatch a `code-reviewer` subagent, filling the template at [code-reviewer.md](
 
 You: Let me request code review before proceeding.
 
-BASE=$TASK_BASE   # the per-task base change id recorded before the implementer was dispatched
-HEAD_CHANGE=$(jj log -r @- --no-graph -T 'change_id.short()')
+BASE_SHA=$TASK_BASE   # the per-task base recorded before the implementer was dispatched
+HEAD_SHA=$(git rev-parse HEAD)
 
 [Dispatch code reviewer subagent]
   DESCRIPTION: Added verifyIndex() and repairIndex() with 4 issue types
   PLAN_OR_REQUIREMENTS: the task bead <task-id> (read via `beads_show({ id: "<task-id>", full: true })`)
-  BASE_CHANGE: nwqptmmk
-  HEAD_CHANGE: rxvtzkyu
+  BASE_SHA: a7981ec
+  HEAD_SHA: 3df7661
 
 [Subagent returns]:
   Strengths: Clean architecture, real tests

@@ -40,23 +40,22 @@ Dispatch a subagent with this prompt:
 
     ## Diff Under Review
 
-    **Base:** [BASE_CHANGE]
-    **Head:** [HEAD_CHANGE]
+    **Base:** [BASE_SHA]
+    **Head:** [HEAD_SHA]
     **Diff file:** [DIFF_FILE]
 
-    Read the diff file once — it contains the change list, a stat summary,
+    Read the diff file once — it contains the commit list, a stat summary,
     and the full diff with surrounding context, and it is your view of the
     change. The diff's context lines ARE the changed files: do not Read a
     changed file separately unless a hunk you must judge is cut off
-    mid-function — and say so in your report. Do not re-run jj commands.
+    mid-function — and say so in your report. Do not re-run git commands.
     The package can be big: check its line count first (wc -l), and when it exceeds 600 lines,
     read the stat summary before the diff and then the diff in 400-line slices (read with
     offset/limit), never re-reading a slice you already have. One huge Read result is the
     failure to avoid here.
     If the diff file is missing, fetch the diff yourself — bounded the same
-    way: jj diff --from [BASE_CHANGE] --to [HEAD_CHANGE] --stat first, then a
-    per-file jj diff --from [BASE_CHANGE] --to [HEAD_CHANGE] -- <path> for each
-    file you must judge.
+    way: git diff --stat [BASE_SHA]..[HEAD_SHA] first, then a per-file
+    git diff for each file you must judge.
     Do not crawl the broader codebase. Inspect code outside the diff only
     to evaluate a concrete risk you can name — one focused check per named
     risk, and name both the risk and what you checked in your report.
@@ -72,7 +71,7 @@ Dispatch a subagent with this prompt:
     checking the call sites is the right method.
 
     Your review is read-only on this checkout. Do not mutate the working
-    copy, @, or any bookmark in any way.
+    tree, the index, HEAD, or branch state in any way.
 
     ## Do Not Trust the Report
 
@@ -201,13 +200,11 @@ Dispatch a subagent with this prompt:
   task under review.
 - `[REPORT_FILE]` — REQUIRED: the file the implementer wrote its detailed
   report to
-- `[BASE_CHANGE]` — the change id the task started from (the BASE the controller
-  recorded before dispatching the implementer)
-- `[HEAD_CHANGE]` — the change id the implementer committed and reported
+- `[BASE_SHA]` — commit before this task
+- `[HEAD_SHA]` — current commit
 - `[DIFF_FILE]` — REQUIRED: the path the controller wrote the review
-  package to (`scripts/review-package <implement-step-id> BASE @-` prints the unique
-  path it wrote; BASE is the change id the task started from and `@-` the change the
-  implementer committed; the package never enters the controller's context)
+  package to (`scripts/review-package <implement-step-id> BASE HEAD` prints the unique
+  path it wrote; the package never enters the controller's context)
 
 **Reviewer returns:** Spec Compliance verdict (✅/❌/⚠️), Strengths, Issues
 (Critical/Important/Minor), Task quality verdict

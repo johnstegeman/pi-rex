@@ -33,51 +33,49 @@ Tests failing (<N> failures). Must fix before completing:
 ## Step 2: Detect Environment
 
 ```bash
-ROOT=$(jj workspace root)
-# <root>/.jj/repo is a pointer FILE in a linked workspace, the store DIRECTORY in the wrapper.
-if [ -f "$ROOT/.jj/repo" ]; then
-  SHARED=$(cd "$ROOT/.jj" && cd "$(cat repo)" && pwd -P)
-else
-  SHARED=$(cd "$ROOT/.jj/repo" && pwd -P)
-fi
-WRAPPER=$(dirname "$(dirname "$SHARED")")
-# Capture now, while still inside the workspace — Step 7 removes the directory
-WORKSPACE=$ROOT
-jj workspace list
-jj bookmark list -r @     # does @ carry a bookmark?
+GIT_DIR=$(cd "$(git rev-parse --git-dir)" 2>/dev/null && pwd -P)
+GIT_COMMON=$(cd "$(git rev-parse --git-common-dir)" 2>/dev/null && pwd -P)
+# Capture now, while still inside the workspace — Step 5 changes directory
+# before cleanup (Step 6) needs this value
+WORKTREE_PATH=$(git rev-parse --show-toplevel)
 ```
 
-The workspace's position decides how cleanup works; the bookmark list only tells you whether the work still needs naming.
+This determines which menu to show and how cleanup works:
 
 | State | Menu | Cleanup |
 |-------|------|---------|
-| `WORKSPACE` is the wrapper or `<wrapper>/main` | Standard 3 options | No workspace of ours to forget |
-| `WORKSPACE` is any other path | Standard 3 options | Provenance-based (see Step 7) |
+| `GIT_DIR == GIT_COMMON` (normal repo) | Standard 3 options | No worktree to clean up |
+| `GIT_DIR != GIT_COMMON`, named branch | Standard 3 options | Provenance-based (see Step 6) |
+| `GIT_DIR != GIT_COMMON`, detached HEAD | Reduced 2 options (no merge) | Externally managed — leave in place |
 
-**A change without a bookmark is not a second menu.** In git a detached HEAD forced a reduced
-menu, because merging needed a branch. Here `@` is always a change and one
-`jj bookmark create` names it, so the menu stays the menu and the only thing a missing
-bookmark changes is that the option you choose creates it.
+## Step 3: Determine Base Branch
 
-## Step 3: Determine Base Bookmark
-
-The base is whatever this work forked from — usually named in the plan, the conversation, or the
-bookmark the workspace sits on. In jj terms it is a bookmark, local or remote (`main`, or
-`main@origin`), and the branch point is the change
-`jj log -r 'fork_point(main | @)' -n 1 --no-graph -T 'change_id.short()'` names. If it is not
-already known, ask: "This change split from <your best guess> - is that correct?"
-Confirm before integrating: moving the wrong base bookmark forward is expensive to undo.
+The base branch is whatever this work forked from — usually named in the
+plan, the conversation, or the branch's upstream. If it is not already
+known, ask: "This branch split from <your best guess> - is that correct?"
+Confirm before merging: merging into the wrong base is expensive to undo.
 
 ## Step 4: Present Options
 
-**Present exactly these 3 options:**
+**Normal repo and named-branch worktree — present exactly these 3 options:**
 
 ```
 Implementation complete. What would you like to do?
 
-1. Merge back to <base-bookmark> locally
+1. Merge back to <base-branch> locally
 2. Push and create a Pull Request
-3. Keep the change as-is (I'll handle it later)
+3. Keep the branch as-is (I'll handle it later)
+
+Which option?
+```
+
+**Detached HEAD — present exactly these 2 options:**
+
+```
+Implementation complete. You're on a detached HEAD (externally managed workspace).
+
+1. Push as new branch and create a Pull Request
+2. Keep as-is (I'll handle it later)
 
 Which option?
 ```
@@ -92,33 +90,29 @@ is theirs.
 
 ### Option 1: Merge Locally
 
-The rebase happens in this workspace: the **branch** moves onto the current remote base — every committed change of this branch, not just the working copy — and nothing is pushed until the rebased result is green:
-
 ```bash
-jj git fetch
-# -b moves the branch (the change and its ancestors) onto the new base. -s @ would move only
-# the empty @ and strand the committed changes below it. The destination flag is -o/--onto, never -d.
-jj rebase -b @ -o main@origin
+# Get main repo root for CWD safety
+MAIN_ROOT=$(git -C "$(git rev-parse --git-common-dir)/.." rev-parse --show-toplevel)
+cd "$MAIN_ROOT"
 
-# Verify tests on the rebased result, in this workspace
+# Merge first — verify success before removing anything
+git checkout <base-branch>
+git pull
+git merge <feature-branch>
+
+# Verify tests on merged result
 <test command>
 ```
 
-If tests fail on the rebased result: stop, leave the change and its bookmark where they are,
-and investigate — nothing has been pushed, and the rebase is one `jj undo` away from being gone.
+If tests fail on the merged result: stop, leave the worktree and branch in
+place, and investigate — nothing has been pushed, so the merge is local
+and recoverable.
 
-Once the rebased result is green: move the base bookmark forward onto it and push it:
-
-```bash
-jj bookmark set main -r @-
-jj git push -b main
-```
-
-Then clean up the workspace (Step 7), and drop the feature bookmark — `main` now contains
-that change, so the bookmark is redundant:
+Once the merged result is green: clean up the worktree (Step 6), then
+delete the branch:
 
 ```bash
-jj bookmark delete <feature-bookmark>   # only when the change carried one
+git branch -d <feature-branch>
 ```
 
 ### Option 2: Push and Create PR
@@ -127,60 +121,54 @@ If there are any CI checks set up in Github, (eg in .github/workflows), you must
 them and re-run the checks before continuing. Do not create a PR until the checks succeed. If you
 cannot get the steps to succeed, stop and ask the user for advice.
 
-**PR shape — ask before pushing:**
+**PR shape — ask before pushing** (this applies to the detached-HEAD PR path
+too):
 
 ```
 Which PR shape?
 
-1. All changes — the PR shows the branch's full history
-2. Squashed — the PR shows one clean change for the whole thing
+1. All commits — the PR shows the branch's full history
+2. Squashed — the PR shows one clean commit for the whole change
 ```
 
-For **all changes**, push the bookmark as-is. For **squashed**, collapse the branch to a single
-change first — this rewrites the branch, so it must happen before the push and PR creation, never
-on an already-open PR. The rebuild shape leaves exactly one change, on the branch point:
+For **all commits**, push the branch as-is. For **squashed**, collapse the
+branch to a single commit first — this rewrites the branch, so it must happen
+before the push and PR creation, never on an already-open PR:
 
 ```bash
-TIP=<tip-change>     # @- before the rebuild: the branch's last committed change
-BASE=<base-change>   # the branch point from Step 3
-jj new "$BASE"       # a fresh empty change on the base
-jj restore --from "$TIP"
-jj commit -m "<one message for the whole change>"
+BASE=$(git merge-base <base-branch> HEAD)
+git reset --soft "$BASE"
+git commit -m "<one message for the whole change>"
 ```
-
-The collapse shape folds every later change into the branch's first one —
-`jj squash --from <tip-change> --into <first-change>` — and leaves the changes it emptied in
-place; abandon them (`jj abandon <change>`) if you use it.
 
 - Compose the single message from the whole change — subject from the
   plan/spec or the branch's purpose, body for the why and the notable pieces —
   and show it to your human partner before committing.
-- Only squash a branch no one else has based work on. The original changes
-  remain recoverable from `jj op log`, and `jj undo` puts them back.
+- Only squash a branch no one else has based work on. The original commits
+  remain recoverable via the reflog.
+- If the branch was already pushed, the squashed push needs
+  `--force-with-lease` (never a bare `--force`).
 
-Then name the work and push:
+Then push:
 
 ```bash
-jj bookmark set <name> -r @-    # create-or-move; after a squash add --allow-backwards
-jj git push -b <name>
+git push -u origin <feature-branch>
+# From a detached HEAD, name the new branch on the remote:
+# git push origin HEAD:refs/heads/<new-branch>
+# A previously-pushed branch that was just squashed needs --force-with-lease.
 ```
 
-jj's push is lease-guarded on its own — it moves the remote bookmark only if the remote's state
-matches what jj last fetched, the same guarantee git spells with a lease-guarded force push — and
-**jj has no force flag to pass**, not even a leased one. A rewritten branch pushes normally. If a
-push is rejected, the remote moved: `jj git fetch`, resolve, push again.
-
-Then create the pull/merge request against the base bookmark with the forge's
+Then create the pull/merge request against <base-branch> with the forge's
 tooling — its CLI if one is available, or the creation URL most forges
 print when you push — following the repo's PR template and conventions if
 present, and report the URL to your human partner. Do not use a heredoc
 for the PR body.
 
-Keep the workspace — your human partner iterates on PR feedback there.
+Keep the worktree — your human partner iterates on PR feedback there.
 
 ### Option 3: Keep As-Is
 
-Report: "Keeping change <change-id> (<bookmark>, if `@` carries one). Workspace preserved at <path>."
+Report: "Keeping branch <name>. Worktree preserved at <path>."
 
 ### If your human partner asks to discard the work
 
@@ -189,24 +177,25 @@ work away. Confirm first:
 
 ```
 This will permanently delete:
-- Bookmark <name> (if any)
-- Changes <change-list>   (change ids, tip first)
-- Workspace at <path>
+- Branch <name>
+- All commits: <commit-list>
+- Worktree at <path>
 
 Type 'discard' to confirm.
 ```
 
-Wait for that exact confirmation. When it arrives, abandon **every change the confirmation listed**
-— `jj abandon` rebases descendants onto the parent and never reaches ancestors, so abandoning only
-the tip leaves the rest of the branch behind. Abandoning the change that carries the bookmark
-deletes the bookmark too, so there is nothing extra to delete:
+Wait for that exact confirmation. When it arrives:
 
 ```bash
-cd "$WRAPPER"
-jj abandon <change-list>   # every change id from the confirmation, not just the tip
+MAIN_ROOT=$(git -C "$(git rev-parse --git-common-dir)/.." rev-parse --show-toplevel)
+cd "$MAIN_ROOT"
 ```
 
-Then clean up the workspace (Step 7) — which forgets it and removes its directory.
+Then clean up the worktree (Step 6) and force-delete the branch:
+
+```bash
+git branch -D <feature-branch>
+```
 
 ## Step 6: Clear the phase
 
@@ -215,47 +204,31 @@ Then clean up the workspace (Step 7) — which forgets it and removes its direct
 ## Step 7: Cleanup Workspace
 
 **Runs for Option 1 and confirmed discards.** Options 2 and 3 always
-preserve the workspace. Use the `WORKSPACE`/`WRAPPER` values captured in Step 2, from before
-any `cd`.
+preserve the worktree. Both callers have already changed directory to the
+main repo root — worktree removal must run from outside the worktree —
+and use the `GIT_DIR`/`GIT_COMMON`/`WORKTREE_PATH` values captured in
+Step 2, from before that directory change.
 
-**If `WORKSPACE` is the wrapper or `<wrapper>/main`:** not an isolated workspace — there is
-nothing of ours to forget. Done.
+**If `GIT_DIR == GIT_COMMON`:** Normal repo, no worktree to clean up. Done.
 
-**If `WORKSPACE` is a sibling of `main` under the wrapper** — the placement the
-`/skill:using-jj-workspaces` Step 1 creates — we own cleanup. Forgetting the workspace is a
-repository operation; removing the directory is a filesystem one, and it must happen from
-outside the directory:
+**If `WORKTREE_PATH` is under `.worktrees/` or `worktrees/`:** Superpowers
+created this worktree — we own cleanup:
 
 ```bash
-WRAPPER=/path/step-2-printed      # ← substitute both paths Step 2 printed
-WORKSPACE=/path/step-2-printed
-DIRTY=$(cd "$WORKSPACE" && jj diff --from @- --to @ --name-only)
-if [ -n "$DIRTY" ]; then
-  printf 'NOT deleting %s — uncommitted work:\n%s\n' "$WORKSPACE" "$DIRTY"
-  exit 1                          # report these paths; the human decides what to do with them
-fi
-jj workspace forget <name>        # the workspace name from `jj workspace list`
-cd "$WRAPPER" && rm -rf -- "$WORKSPACE"   # only the workspace path, never the wrapper or main
+git worktree remove "$WORKTREE_PATH"
+git worktree prune  # Self-healing: clean up any stale registrations
 ```
 
-**The dirty check is not optional.** `rm -rf` refuses nothing, and uncommitted work lives in
-`@`: it is outside every bookmark and outside every `@-` range, so an Option-1 push that
-succeeds still leaves it only in this directory. If the check reports paths, stop and report
-them instead of deleting; commit or carry them over first, deliberately. On a confirmed discard
-that advice is not for you to follow — the work is part of what the human asked to lose — so the
-check is there to show it to them once more, paths and all, while they can still say stop.
-
-**Otherwise** the workspace lives outside the wrapper layout — your host environment or your
-human partner created it. Leave it in place, and never `jj workspace forget` a workspace you
-did not create. If your platform provides a workspace-exit tool, use it.
+**Otherwise:** The host environment owns this workspace — leave it in
+place. If your platform provides a workspace-exit tool, use it.
 
 ## Integration
 
 - **`/skill:subagent-driven-development`** - After all tasks complete, this skill finishes the work
 - **`/skill:executing-plans`** - After all batches complete, this skill finishes the work
-- **`/skill:using-jj-workspaces`** - Cleans up the workspace created by that skill
+- **`/skill:using-git-worktrees`** - Cleans up the worktree created by that skill
 
 ## Reference material
 
-- [reference/rationalizations.md](reference/rationalizations.md) — the common excuses that lead to skipping tests, merging without consent, or over-cleaning workspaces, and the reality that counters each.
-- [reference/quick-reference.md](reference/quick-reference.md) — the option-by-option summary of merge, push, workspace, and bookmark-cleanup behavior.
+- [reference/rationalizations.md](reference/rationalizations.md) — the common excuses that lead to skipping tests, merging without consent, or over-cleaning worktrees, and the reality that counters each.
+- [reference/quick-reference.md](reference/quick-reference.md) — the option-by-option summary of merge, push, worktree, and branch-cleanup behavior.

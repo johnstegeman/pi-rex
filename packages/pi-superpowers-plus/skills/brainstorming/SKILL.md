@@ -4,7 +4,7 @@ description: "You MUST use this before any creative work - creating features, bu
 disable-model-invocation: true
 ---
 
-> **Related skills:** Consider `/skill:using-jj-workspaces` to set up an isolated
+> **Related skills:** Consider `/skill:using-git-worktrees` to set up an isolated
 > workspace. Only work that sizes to a project continues in `/skill:writing-plans`
 > (run `/plan`); a fast task and a small change both do not. A small change
 > continues in the molecule's `implement` step instead.

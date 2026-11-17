@@ -23,10 +23,10 @@ scoped re-review. Five rounds maximum per task:
 **Covering-test command known — the gated path.** When the implementer's report names a re-runnable covering-test command (or the task's package has a test script to fall back to), a fix round runs as a `SubagentWorkflow` script so the suite verifies the fix instead of prose:
 
 ```
-SubagentWorkflow({ scriptPath: "<skill>/scripts/fix-loop.js", args: { taskBeadId, reportFilePath, findings, gate, fixBase, head, gateBeadId, reviewPackage, workspace } })
+SubagentWorkflow({ scriptPath: "<skill>/scripts/fix-loop.js", args: { taskBeadId, reportFilePath, findings, gate, fixBase, head, gateBeadId, reviewPackage } })
 ```
 
-Two of those args name changes, and they are not interchangeable. `fixBase` is the **change id** the previous review saw — the start of the re-review range. `head` is the change id at dispatch, and the script uses it **only as a label** in the re-review prompt: the round's package is built to **`@-`, the last committed change**, because the fix agent commits inside the round and a package ending at the dispatch-time change would omit the very fix the re-review exists to judge. Pass the change id `jj log -r @- --no-graph -T 'change_id.short()'` prints now; you do not need to write a symbolic `@-` yourself, and passing the dispatch-time change id is correct. `workspace` is optional and names the fix round's workspace, **absolute**: a fix round is a range in the item's own workspace (a wave item's, or the feature workspace), the child's gate runs in the controller's cwd, and `@-` only names a change in the workspace that holds it — so the script prefixes both the gate and the re-review command with `cd '<workspace>' && ` when you name one.
+Two of those args describe heads, and they are not interchangeable. `fixBase` is the head the previous review saw — the start of the re-review range. `head` is the head at dispatch, and the script uses it **only as a label** in the re-review prompt: the round's package is built to the **runtime `HEAD`**, because the fix agent commits inside the round and a package ending at the dispatch-time head would omit the very fix the re-review exists to judge. Pass whatever the current head is; you do not need to pass a symbolic `HEAD` yourself, and passing the dispatch-time SHA is correct.
 
 The script gates the fix agent on `gate` — a non-zero exit fails the agent and its output becomes the error — resumes the same child once on rejection (`resume: 'fix'`; `gate` and `resume` cannot combine), then re-verifies with a fresh gated call. One round = one invocation. When the gate still fails after the one resume, the script returns `{ passed: false }`: **adjudicate now** per the breaker rules below — continuing would burn guaranteed-failing rounds. The round's scoped re-review runs as the script's pipeline stage 2 (the child builds the review package itself via the `reviewPackage` path). Re-review verdicts ride back in the envelope; a `null` re-review means the controller re-runs the scoped re-review once on the prose path — never assume a clean round. Rounds ≥ 2 of a multi-round gated loop are fresh children fed the report file (the within-round resume replaces rounds 1-3's controller resume for this task). If `SubagentWorkflow` is absent (pi <0.84 / disabled / stand-down) or a `passed: false` envelope's `reason` is `'bad-args'` or the gate command itself is broken (exit 127 / "command not found"), validate the command's shape before re-running it yourself: accept only `cd <path> && <simple test command>` where the simple test command is a plain executable with args and the command contains none of `;`, `|`, `>`, `<`, `&`, `$(`, `${`, or backticks. If the command fails that shape check, DO NOT re-run it — treat the round as `passed: false` on the broken-gate path and fall back to the prose path (or substitute the task package's `npm test` as a safe alternative). Then repair or drop the gate and continue on the prose path; the fix is not at fault.
 
@@ -63,11 +63,8 @@ report file for what was tried." A loop that survives three resumes usually
 means the implementer cannot see its own problem — fresh eyes in one move.
 
 **Every round, either way:** the implementer fixes, re-runs the tests
-covering the amended code, commits once with `jj commit -m "<the fix>"`,
-appends its fix report to the same report file, and returns the short
-contract with the change id it left behind. Uncommitted work stays in `@`
-and is outside every range, so a fix that never commits reads as an empty
-package — which is exactly the guard below. Before re-dispatching the reviewer, confirm
+covering the amended code, appends its fix report to the same report file,
+and returns the short contract. Before re-dispatching the reviewer, confirm
 the fix report contains the covering tests, the command run, and the
 output; dispatch the re-review once all three are present. Name the
 covering test files in the fix message — a one-line fix does not need the
@@ -76,9 +73,8 @@ covering tests, the command run, and the output" check is superseded —
 the script's gate result is the test evidence; on the prose path it
 applies as written.
 
-**The re-review is scoped.** Run `scripts/review-package <implement-step-id> FIX_BASE @-`
-where FIX_BASE is the change id the previous review saw and `@-` is the change id the
-fixer just committed, and dispatch
+**The re-review is scoped.** Run `scripts/review-package <implement-step-id> FIX_BASE HEAD`
+where FIX_BASE is the head the previous review saw, and dispatch
 [re-review-prompt.md](../re-review-prompt.md) with the findings list, the
 task bead id, the report file, and the printed diff path. The re-reviewer verdicts
 each finding ADDRESSED or NOT ADDRESSED and flags new breakage in the fix
@@ -87,9 +83,9 @@ findings list. Out-of-scope observations are dispositioned per [disposition.md](
 extend the loop.
 
 **After each round,** append to the ledger:
-`Task <N>: fix round <R>/5 (<X> addressed, <Y> open — <finding one-liners>; changes <base-cid>..<head-cid>)`
+`Task <N>: fix round <R>/5 (<X> addressed, <Y> open — <finding one-liners>; commits <a7>..<b7>)`
 
-Gated rounds use one of these instead: `Task <N>: fix round <R>/5 gated: <cmd> passed — <X> addressed, <Y> open; changes <base-cid>..<head-cid>`, and on a failed gate `Task <N>: fix round <R>/5 GATE FAILED (<cmd>) — <output tail>; <ruling>`. Every range in a ledger line is a **change-id** range, never a commit id: a fix round amends the change, and jj rewrites commit ids when it does. `passed: false` rulings use the existing breaker entries unchanged (parked / deferred / `Task <N>: BLOCKED — <reason>`).
+Gated rounds use one of these instead: `Task <N>: fix round <R>/5 gated: <cmd> passed — <X> addressed, <Y> open; commits <base>..<head>`, and on a failed gate `Task <N>: fix round <R>/5 GATE FAILED (<cmd>) — <output tail>; <ruling>`. `passed: false` rulings use the existing breaker entries unchanged (parked / deferred / `Task <N>: BLOCKED — <reason>`).
 
 Never fix findings yourself in the controller session — your context stays
 clean for coordination, and controller fixes skip review.

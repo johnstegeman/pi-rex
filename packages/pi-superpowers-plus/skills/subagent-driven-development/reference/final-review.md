@@ -6,18 +6,18 @@
         scriptPath: "<skill-scripts-dir>/final-review.js", // the dir containing this skill's scripts/ (e.g. packages/pi-superpowers-plus/skills/subagent-driven-development/scripts/)
         args: {
           packagePath: "<printed package path>",
-          base: "<MERGE_BASE change id>",
-          head: "<HEAD change id — @->",
+          base: "<MERGE_BASE>",
+          head: "<HEAD>",
           description: "<what was implemented — one paragraph from the After-All-Tasks summary>",
           gateBeadId: "<plan-approval-gate-bead-id>",
           dimensions: ["<optional — the lenses to run; see rule 2>"], // optional: omit for all five; scale to the diff
-          findingsFile: "<sdd-workspace>/final-review-<run-id>.jsonl", // absolute path, ignored scratch — keeps the run's return envelope compact
+          findingsFile: "<sdd-workspace>/final-review-<run-id>.jsonl", // absolute path, git-ignored — keeps the run's return envelope compact
         },
       })
 
   The parked-findings list is never a reason to take this path — the controller dispositions it (rule 1 below).
 
-  It runs in the background — wait for the completion notification. Both `base` and `head` are **change ids**, never commit ids: `base` is the branch point (`jj log -r 'fork_point(main | @)' -n 1 --no-graph -T 'change_id.short()'`) and `head` is `@-`, the last committed change. Pass `findingsFile` (a FRESH absolute path to a JSONL under the ignored sdd workspace — the children append to it, so a stale file for the same range from an earlier run would otherwise merge into the new run) so the workflow persists its findings instead of returning them inline: the run's return value is then the compact envelope `{ findingsFile, count, degraded, dimStatus, refuted, persisted }` (`persisted` tells whether the writer child reported writing the file — the audit below is the real check), and the full per-finding payload is read from the JSONL file — find lines carry `kind: "find"` with the dimension on the line itself (`dimension: <DIM>`) and the schema-validated findings array (each finding item carries `file`, optional `line`, `severity`, `description` — the dimension does not ride per item); verify lines carry `kind: "verify"` with the copied fields `file`, `line`, `severity`, `description` plus the adversarial `verdict { isReal, reason }`. Join verify lines to findings by `file:line` — the script's key is the location; a finding
+  It runs in the background — wait for the completion notification. Pass `findingsFile` (a FRESH absolute path to a JSONL under the git-ignored sdd workspace — the children append to it, so a stale file for the same range from an earlier run would otherwise merge into the new run) so the workflow persists its findings instead of returning them inline: the run's return value is then the compact envelope `{ findingsFile, count, degraded, dimStatus, refuted, persisted }` (`persisted` tells whether the writer child reported writing the file — the audit below is the real check), and the full per-finding payload is read from the JSONL file — find lines carry `kind: "find"` with the dimension on the line itself (`dimension: <DIM>`) and the schema-validated findings array (each finding item carries `file`, optional `line`, `severity`, `description` — the dimension does not ride per item); verify lines carry `kind: "verify"` with the copied fields `file`, `line`, `severity`, `description` plus the adversarial `verdict { isReal, reason }`. Join verify lines to findings by `file:line` — the script's key is the location; a finding
 with no `line` keeps `file` plus its normalized description. Finders are instructed to set `line` whenever the defect sits on a single line — the key is the location, so a missing line defeats the merge — while a genuinely file-level defect still carries none. A verify line may carry
 `alsoDescribed`: the other phrasings of the same location, which the refuter judged as one
 item. A verify line's verdict covers every phrasing at that location. If one phrasing fails

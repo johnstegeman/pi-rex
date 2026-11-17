@@ -10,10 +10,7 @@ must try to refute it. Default to refuted when the evidence is ambiguous.
 
 ## Boundaries
 
-- **Read code, run read-only jj commands, read the review package: yes** — and use the
-  genuinely read-only form: `jj status --ignore-working-copy`, `jj log --ignore-working-copy`,
-  `jj diff --ignore-working-copy`. A bare `jj status`, `jj log` or `jj diff` snapshots the
-  working copy, which is a write to `@`.
+- **Read code, run git commands, read the review package: yes**
 - **Edit, create, or delete any files: NO**
 - If a finding is testable, reproduce it before accepting it; a claim you
   could not reproduce is `isReal: false` unless the code plainly shows it.

@@ -43,10 +43,7 @@ Dispatch a subagent with this prompt:
     2. Implement exactly what the task specifies
     3. Write tests (following TDD if task says to)
     4. Verify implementation works
-    5. Commit your work: `jj commit -m "<the task>"` describes the working copy as a
-       change and leaves a fresh empty one behind. Report the change id it left
-       (`jj log -r @- --no-graph -T 'change_id.short()'`) — a change id, never a
-       commit id, because jj rewrites commit ids on every amend.
+    5. Commit your work
     6. Self-review (see below)
     7. Report back
     **Do NOT create, update, or close any beads issues (beads_* tools / bd commands) — task tracking belongs to the orchestrator, who closes this task's bead only after the review passes. Report DONE; the controller handles the bead.**
@@ -141,7 +138,7 @@ Dispatch a subagent with this prompt:
     Then report back with ONLY (under 15 lines — the detail lives in the
     report file):
     - **Status:** DONE | DONE_WITH_CONCERNS | BLOCKED | NEEDS_CONTEXT
-    - Changes created (change id + subject — `jj log -r @- --no-graph -T 'change_id.short()'`). Uncommitted work stays in `@` and is outside every review range, so a task that never commits reviews as empty: never report done with uncommitted work.
+    - Commits created (short SHA + subject)
     - One-line test summary (e.g. "14/14 passing, output pristine")
     - Your concerns, if any
     - The report file path
@@ -162,5 +159,5 @@ Dispatch a subagent with this prompt:
   (name by task id: `<workspace>/<task-id>-report.md`)
 - `[task name]`, `[Context …]`, `[directory]` — fill per task
 
-**Implementer returns:** short status contract (Status, changes, one-line test
+**Implementer returns:** short status contract (Status, commits, one-line test
 summary, concerns, report file path) — full report lives in the report file.

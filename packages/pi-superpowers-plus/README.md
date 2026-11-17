@@ -124,11 +124,26 @@ Notes:
 
 The package ships **13 skills**, of which **11 are hidden** (`disable-model-invocation: true`) and load only when invoked via `/skill:`. The system prompt is the only always-on context, so it carries just the two visible skills — `using-superpowers` and `systematic-debugging`: **~52 tokens** of descriptions, versus the upstream [`coctostan/pi-superpowers`](https://github.com/coctostan/pi-superpowers) package's **~450 tokens** across all 13 visible skills. That bounded default context is what lets each `SKILL.md` stay lean rather than self-contained — it is a decision tree that links out to on-demand `reference/` files, so the always-on cost stays low and the full detail loads only when a skill is invoked.
 
-After the reference split, `pi-superpowers-plus` ships roughly **1.8x the upstream baseline**
-across the 12 shared skills (down from ~2x before the split); the split tracked in
-`pi-packages-axam` is complete. Run `wc -c skills/*/SKILL.md` for current sizes rather than
-trusting a table that rots with every edit.
+The per-skill `SKILL.md` sizes below (approximate KB, at time of writing) compare each skill against the upstream package. After the reference split, `pi-superpowers-plus` is roughly **1.4x the upstream baseline** across the 12 shared skills (down from ~2x before the split); the split tracked in `pi-packages-axam` is complete. (The design spec's per-skill size estimates were rough targets, not goals; the measured values in the table supersede them.)
 
+| Skill | pi-superpowers (KB) | pi-superpowers-plus (KB) | Change |
+|---|---:|---:|---:|
+| `brainstorming` | 2.5 | 10.6 | +324% |
+| `dispatching-parallel-agents` | 6.2 | 6.5 | +5% |
+| `executing-plans` | 2.7 | 5.3 | +95% |
+| `finishing-a-development-branch` | 4.3 | 6.6 | +53% |
+| `receiving-code-review` | 6.2 | 5.8 | -6% |
+| `requesting-code-review` | 2.9 | 3.5 | +21% |
+| `subagent-driven-development` | 10.2 | 23.4 | +129% |
+| `systematic-debugging` | 9.8 | 5.1 | -48% |
+| `test-driven-development` | 9.8 | 9.0 | -8% |
+| `using-git-worktrees` | 5.5 | 5.3 | -3% |
+| `using-superpowers` | — | 5.0 | — |
+| `verification-before-completion` | 4.1 | 5.0 | +23% |
+| `writing-plans` | 3.3 | 8.5 | +156% |
+| `writing-skills` | 21.5 | — | — |
+
+Across the 12 shared skills, total `SKILL.md` content is **67.5KB -> ~94.6KB**; across all 13, upstream is ~89.0KB and `pi-superpowers-plus` is ~99.5KB. (Upstream's 13th skill is `writing-skills`; this package's is `using-superpowers`.)
 
 ## The Workflow
 
@@ -162,7 +177,7 @@ These skills are used within the main workflow as needed:
 |-------|---------------|
 | `/skill:test-driven-development` | During execution |
 | `/skill:systematic-debugging` | When tests fail repeatedly |
-| `/skill:using-jj-workspaces` | Before execution - creates an isolated jj workspace |
+| `/skill:using-git-worktrees` | Before execution - creates isolated branch workspace |
 | `/skill:dispatching-parallel-agents` | When multiple independent problems need solving concurrently |
 | `/skill:receiving-code-review` | When acting on review feedback - prevents blind agreement |
 
@@ -351,7 +366,7 @@ pi-superpowers-plus/
 │   ├── requesting-code-review/
 │   ├── receiving-code-review/
 │   ├── dispatching-parallel-agents/
-│   ├── using-jj-workspaces/
+│   ├── using-git-worktrees/
 │   └── finishing-a-development-branch/
 ├── extensions/                        # Runtime pi extensions (.mjs) with .ts type sources
 │   ├── phase-commands.mjs / .ts       # /skill: phase command expansion

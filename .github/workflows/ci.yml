@@ -111,19 +111,5 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: packages/${{ matrix.package }}/package-lock.json
-      # The jj-driven SDD script tests (pi-superpowers-plus/test/jj-scripts.test.mjs) need
-      # a real jj on PATH: a pinned, checksum-verified binary, the same shape the
-      # workflow-lint job uses for actionlint. Bump the version and the digest together.
-      - name: Install jj (pinned 0.46.0)
-        run: |
-          set -euo pipefail
-          JJV=0.46.0
-          JJ_SHA256=fce0271158e665ceb82dc66c5eb95b1728649094e9133074f3b5baece345fc08
-          asset="jj-v${JJV}-x86_64-unknown-linux-musl.tar.gz"
-          curl -fsSL -o "$asset" "https://github.com/jj-vcs/jj/releases/download/v${JJV}/${asset}"
-          echo "${JJ_SHA256}  ${asset}" | sha256sum -c -
-          tar -xzf "$asset"
-          sudo mv jj /usr/local/bin/jj
-          jj --version
       - name: Gate ${{ matrix.package }}
         run: node scripts/ci/package-gate.mjs "${{ matrix.package }}"

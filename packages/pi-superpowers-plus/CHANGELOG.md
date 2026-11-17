@@ -19,25 +19,6 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   "reaching the beads tools" note the prompt templates already carried (verifiers resolved 90
   `bd` calls through bash rather than the compact tools).
 
-- **The package speaks jj, not git.** pi-rex runs on jj — a wrapper directory holding a bare git
-  store, with one colocated jj workspace per checkout — so every workflow instruction now names
-  jj: `jj workspace add --colocate` and `jj workspace root` for `git worktree add` and `git
-  rev-parse --show-toplevel`, `jj commit -m` for `git add -A && git commit`, `jj bookmark set` plus
-  `jj git push -b` for the branch-and-push pair, `jj git fetch` + `jj rebase -b @ -o main@origin`
-  for `git pull`. The isolation skill is renamed `using-git-worktrees` →
-  **`using-jj-workspaces`**, and `wave-parallel` gives each wave item its **own** workspace instead
-  of N agents committing into one shared checkout — under jj that would snapshot all of them into a
-  single `@`, so the parallel model is re-expressed rather than verb-substituted. `review-package`,
-  `fix-loop` and `sdd-workspace` shell out to `jj` and **record change ids, never commit shas**: an
-  amend rewrites a commit id, so a sha-based BASE would not survive the fix round it was recorded
-  for, while a change id does. The two extensions that discover a root (`beads-molecule-widget`,
-  `formula-seed`) probe `jj workspace root` and `.jj/repo` and stay advisory on failure. git
-  survives in two human-only places, both documented in `using-jj-workspaces`: `wt step
-  copy-ignored --require-include` for the ignored-file gap a fresh workspace has, and the
-  `git checkout <name>` re-attach line that gives `wt` back its branch view. A new
-  `test/no-git.test.mjs` fails on any git invocation reintroduced into the skills, the agent
-  templates, the extensions or the SDD scripts, allowlisting those two lines by exact text.
-
 - **Review prompts bound how much diff they read at once.** The prompts said "read the diff file
   once … the full diff with surrounding context", and reads of `.superpowers/sdd/**` reached
   710 KB in a single result (~177k tokens), with 87 results over 60k chars carrying 45% of that

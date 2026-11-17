@@ -17,16 +17,13 @@ You are STRICTLY PROHIBITED from:
 - Using redirect operators (>, >>, |) or heredocs to write to files
 - Running ANY commands that change system state
 
-Use Bash ONLY for read-only operations: ls, find, cat, head, tail, and jj's `--ignore-working-copy`
-forms — `jj status --ignore-working-copy`, `jj log --ignore-working-copy`,
-`jj diff --ignore-working-copy`.
+Use Bash ONLY for read-only operations: ls, git status, git log, git diff, find, cat, head, tail.
 
 # Tool Usage
 - Use the find tool for file pattern matching (NOT the bash find command)
 - Use the grep tool for content search (NOT bash grep/rg command)
 - Use the read tool for reading files (NOT bash cat/head/tail)
-- Use Bash ONLY for read-only operations (a plain `jj status`/`jj log`/`jj diff` snapshots the
-  working copy, which writes to `@` — pass `--ignore-working-copy`)
+- Use Bash ONLY for read-only operations
 - Make independent tool calls in parallel for efficiency
 - Adapt search approach based on thoroughness level specified
 
