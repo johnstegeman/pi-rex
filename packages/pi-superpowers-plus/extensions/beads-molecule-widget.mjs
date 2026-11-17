@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { charWidth, displayWidth } from "../pane/text-width.mjs";
 import { parseFormulaSteps } from "./formula-parse.mjs";
 
 /**
@@ -8,26 +9,11 @@ import { parseFormulaSteps } from "./formula-parse.mjs";
  */
 
 // ---- minimal display-width + truncation + paint-after-cut helpers ----
-// (self-contained here rather than depending on another package's internals;
-// the width-safety rule is: measure the plain-text twin, only paint fragments
-// after they've already been cut to width.)
-function charWidth(cp) {
-  if (cp === 0x200d) return 0;
-  if ((cp >= 0x0300 && cp <= 0x036f) || (cp >= 0xfe00 && cp <= 0xfe0f)) return 0;
-  if (
-    (cp >= 0x1100 && cp <= 0x115f) ||
-    (cp >= 0x2e80 && cp <= 0xa4cf) ||
-    (cp >= 0xac00 && cp <= 0xd7a3) ||
-    (cp >= 0x1f300 && cp <= 0x1f9ff)
-  )
-    return 2;
-  return 1;
-}
-export function displayWidth(s) {
-  let w = 0;
-  for (const ch of String(s)) w += charWidth(ch.codePointAt(0));
-  return w;
-}
+// (the width itself comes from pane/text-width.mjs, shared with the pane program that clamps
+// the finished lines; the rule here is: measure the plain-text twin, only paint fragments that
+// have already been cut to width.)
+export { displayWidth };
+
 function truncToWidth(s, width) {
   s = String(s);
   if (width <= 0) return "";
@@ -571,12 +557,14 @@ function resolveRows(steps, keys) {
   return rows;
 }
 
-/** Keep ≤ justUnder slots, closed rows last; tail `+N more` counts the overflow. */
-function fitRows(rows) {
-  const noTailSlots = MAX_LINES - 1; // content rows without a tail line
+/** Keep ≤ maxLines-1 content rows when the view fits; on overflow it reserves the last line
+ * for the `+N more` tail, so only maxLines-2 rows fit. Closed rows come last. `maxLines` is
+ * always passed explicitly: the caller owns the default (MAX_LINES) and the floor below it. */
+function fitRows(rows, maxLines) {
+  const noTailSlots = maxLines - 1; // content rows without a tail line
   if (rows.length <= noTailSlots) return { kept: rows, more: 0 };
-  // Over flow: reserve the last line for "+N more", so only MAX_LINES-2 fit.
-  const budget = MAX_LINES - 2;
+  // Over flow: reserve the last line for "+N more", so only maxLines-2 fit.
+  const budget = maxLines - 2;
   const pinned = rows.filter((r) => r.pinned);
   const others = rows.filter((r) => !r.pinned);
   const open = others.filter((r) => !r.closed);
@@ -593,8 +581,23 @@ function fitRows(rows) {
   return { kept, more: rows.length - kept.length };
 }
 
-/** Render the molecule widget: header + one phase-specific view. Returns [] when there's nothing to draw. */
-export function moleculeWidgetLines(state, width, theme) {
+/**
+ * Render the molecule widget: header + one phase-specific view. Returns [] when there's
+ * nothing to draw. `options.maxLines` is the view's height: the header, one line per rendered
+ * row and the `+N more…` tail all count against it, so a caller drawing into a fixed-height box
+ * (the Rex pane's ten lines) can size the view to it. Defaults to MAX_LINES.
+ *
+ * The cap has one documented exception: a pinned row — the current step, the `⏸ Waiting on you`
+ * line — is never dropped, and neither is the tail that counts what was hidden. So a view whose
+ * pinned rows do not fit the room the cap leaves is exactly as tall as its header, its pinned
+ * rows and its tail (`maxLines: 2` with one pinned row is three lines), which is what the tail
+ * is there to explain.
+ *
+ * A null-ish `options` is the same as omitting it: the adapter passes whatever it has, and
+ * `options?.maxLines` reads a missing object and a missing key alike.
+ */
+export function moleculeWidgetLines(state, width, theme, options) {
+  const maxLines = options?.maxLines ?? MAX_LINES;
   const fg = themeOf(theme);
   if (!state || !Array.isArray(state.steps) || state.steps.length === 0 || !(width > 0)) return [];
 
@@ -735,7 +738,7 @@ export function moleculeWidgetLines(state, width, theme) {
   // step keeps its top placement above the checklist).
   if (!gateCurrent && awaitingLine) rows.push(awaitingLine);
 
-  const { kept, more } = fitRows(rows);
+  const { kept, more } = fitRows(rows, maxLines);
   const lines = [header, ...kept.map((r) => r.text)];
   if (more > 0) lines.push(fg("muted", truncToWidth(`\u2514\u2500\u2500 +${more} more\u2026`, width)));
   return lines.filter(Boolean);
