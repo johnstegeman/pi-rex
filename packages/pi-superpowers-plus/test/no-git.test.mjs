@@ -27,9 +27,6 @@ const SURFACES = [
   { dir: "skills", exclude: ["skills/systematic-debugging"] },
   { dir: "agent-templates" },
   { dir: "extensions" },
-  // The widget's Rex pane: the renderer, the bridge, the layout arithmetic and the state
-  // protocol. They ship and they run on the user's tab, so they are a workflow surface too.
-  { dir: "pane" },
   { dir: "skills/subagent-driven-development/scripts" },
 ];
 
@@ -271,16 +268,10 @@ test("the allowlist is exactly two required occurrences, each present once", () 
   assert.equal(files.size, ALLOWED_OCCURRENCES.length, "each allowed occurrence lives in its own file");
 });
 
-test("the scan covers the five surfaces and the systematic-debugging exclusion", () => {
+test("the scan covers the four surfaces and the systematic-debugging exclusion", () => {
   const surfaces = scannedSurfaces();
   const dirs = surfaces.map((surface) => surface.dir);
-  assert.deepEqual(dirs, [
-    "skills",
-    "agent-templates",
-    "extensions",
-    "pane",
-    "skills/subagent-driven-development/scripts",
-  ]);
+  assert.deepEqual(dirs, ["skills", "agent-templates", "extensions", "skills/subagent-driven-development/scripts"]);
 
   const all = scannedFiles(surfaces);
   assert.ok(all.length > 60, `the scan must cover the package's workflow surfaces; found ${all.length} files`);
@@ -290,17 +281,11 @@ test("the scan covers the five surfaces and the systematic-debugging exclusion",
   );
   // The one surface inside another: the SDD scripts are the part of `skills/**` §4 names twice.
   assert.deepEqual(
-    surfaces[4].files.sort(),
+    surfaces[3].files.sort(),
     surfaces[0].files.filter((file) => file.startsWith("skills/subagent-driven-development/scripts/")).sort(),
     "the SDD scripts surface is the shell-script corner of skills/**",
   );
-  for (const file of [
-    "skills/brainstorming/SKILL.md",
-    "agent-templates/implementer.md",
-    "extensions/set-phase.mjs",
-    "pane/widget-pane.mjs",
-    "pane/pane-bridge.mjs",
-  ]) {
+  for (const file of ["skills/brainstorming/SKILL.md", "agent-templates/implementer.md", "extensions/set-phase.mjs"]) {
     assert.ok(all.includes(file), `${file} is inside a scanned surface`);
   }
 });

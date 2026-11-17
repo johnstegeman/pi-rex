@@ -100,24 +100,6 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   reworded, `## Self-Review` gains upstream's **Review Focus** item (item 4; the local
   lifecycle-duplicate check moves to item 6).
 
-### Removed
-
-- **The in-TUI molecule widget is gone — it is a Rex floating pane now (breaking).**
-  `ui.setWidget("beads-mol", …)`, the widget factory that fed it and the "no Rex, no widget"
-  fallback are deleted: the active workflow step is drawn in **one floating pane per Rex tab**,
-  top right, ten rows including the header, created on the first frame there is something to show
-  rather than at pi startup, and nothing appears in any pi TUI — not the root
-  session, not an extra split, not a subagent child. The tab's pane is owned by one process at a
-  time and ownership is re-asserted before every frame, through `rex whoami --json` and
-  `session.new_layer`/`session.view` (`pi-superpowers-plus/pane/`) — the pane itself is the
-  registry, so the next process to draw takes the tab once its owner's pane exits. The
-  owner renders the lines with `ctx.ui.theme` and writes them to `frame.json`, and the pane reports
-  its own size back in `geometry.json` under `$TMPDIR/pi-rex/widgets/window-<uuid>/<pid>/`. The
-  triggers, the `bd` queries, the multi-worktree guard, the contention gate, the coalescer and the
-  per-turn `agent_start` backstop are unchanged, as is the `jj workspace root` scope. `session_shutdown`
-  closes the pane, and a pane whose owner died closes itself. `pane/` now ships in the package, and
-  `test/no-tui-widget.test.mjs` fails if `setWidget` reappears under `extensions/`.
-
 ### Added
 
 - **Plan-level Global Constraints and Review Focus on the plan-approval gate bead.**

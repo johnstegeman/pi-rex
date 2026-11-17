@@ -1133,69 +1133,6 @@ for (const line of manyLines) assert.ok(displayWidth(line) <= 300);
 // width truncation still enforced at narrow width
 for (const line of moleculeWidgetLines(implState, 30)) assert.ok(displayWidth(line) <= 30);
 
-// ---------- maxLines option: the pane fits its own height ----------
-// `maxLines` caps EVERY rendered line (header and `+N more…` tail included); the
-// 15-line default is unchanged, so the pi TUI keeps drawing what it drew before.
-{
-  const implementing = (kids) => ({
-    molecule_id: "m1",
-    molecule_title: "superpowers-workflow",
-    current_step: null,
-    steps: [
-      {
-        id: "m1.1",
-        title: "Implement the thing",
-        labels: ["step:implement"],
-        issue_type: "task",
-        status: "open",
-        step_status: "ready",
-        is_current: false,
-        created_at: "2026-01-01T00:00:00Z",
-      },
-      ...Array.from({ length: kids }, (_, i) => ({
-        id: `m1.1.${i + 1}`,
-        title: `Task ${i + 1}: thing`,
-        labels: [],
-        issue_type: "task",
-        status: "open",
-        step_status: "ready",
-        is_current: i === kids - 1,
-        created_at: new Date(Date.UTC(2026, 0, 2, 0, 0, i)).toISOString(),
-      })),
-    ],
-  });
-
-  // The pin, not the position: the current kid is the LAST one, which the open-first slice
-  // would never reach - so this row surviving is what pinning is for.
-  const capped = moleculeWidgetLines(implementing(10), 60, null, { maxLines: 10 });
-  assert.equal(capped.length, 10, `10-line cap, got ${capped.length}`);
-  assert.match(capped.at(-1), /\+3 more/, `tail counts what it hid: ${capped.at(-1)}`);
-  assert.ok(
-    capped.some((l) => l.includes("Task 10: thing")),
-    "the pinned LAST task survives the 10-line cap",
-  );
-
-  // Default stays 15: 21 rows overflow into a full 15-line view.
-  assert.equal(moleculeWidgetLines(implementing(20), 60, null).length, 15);
-  assert.equal(moleculeWidgetLines(implementing(20), 60, null, { maxLines: 15 }).length, 15);
-  // Below the room the cap leaves, the pinned row and the tail still render: `maxLines: 2`
-  // with one pinned row is three lines, which is the exception the option's doc states.
-  const underCap = moleculeWidgetLines(implementing(3), 60, null, { maxLines: 2 });
-  assert.equal(underCap.length, 3, `a 2-line cap renders header + pinned row + tail: ${underCap}`);
-  assert.ok(
-    underCap.some((l) => l.includes("Task 3: thing")),
-    "the pinned row is never cut",
-  );
-  assert.match(underCap.at(-1), /\+3 more/, `and the tail still counts what it hid: ${underCap.at(-1)}`);
-
-  // A null-ish options object is the same as omitting it - the adapter passes whatever it has.
-  assert.deepEqual(
-    moleculeWidgetLines(implementing(3), 60, null, null),
-    moleculeWidgetLines(implementing(3), 60, null),
-  );
-  assert.equal(moleculeWidgetLines(implementing(3), 60, null, undefined).length, 5);
-}
-
 // ---------- Finding 7: bead ids on step rows ----------
 // stepRow rows (brainstorming formula steps) append the bead id after the title
 {

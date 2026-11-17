@@ -1,4 +1,3 @@
-import { PANE_ROWS } from "../pane/pane-layout.mjs";
 import {
   applyErrorFrame,
   applyMoleculeFrame,
@@ -55,19 +54,10 @@ function sanitizeLogText(value) {
  * refresh state, the coalesced change trigger, the beads:changed subscription,
  * and the generation guard that makes overlapping refreshes last-write-wins.
  * Knows nothing about pi: every external effect is injected.
- *
- * The widget's only output is the injected `surface` (the Rex pane bridge):
- * `width()` is null until the pane has reported its geometry, `publish(lines)`
- * replaces what the pane shows, and `clear()` leaves it empty. Rows are rendered
- * with the caller's `theme` into `width - 1` columns - the pane keeps the last
- * column free so a wide glyph never wraps - and capped at PANE_ROWS lines, the
- * whole pane including its header.
  */
 export function createMoleculeWidgetController({
   exec,
   subscribeChanges,
-  surface = null,
-  theme = null,
   warn = console.warn,
   windowMs = 10000,
   timers,
@@ -75,6 +65,7 @@ export function createMoleculeWidgetController({
   contentionGate = null,
   now = () => Date.now(),
 }) {
+  let ui = null;
   let cwd = null;
   let activeMolecule = null;
   let lockedMoleculeId = null;
@@ -85,18 +76,18 @@ export function createMoleculeWidgetController({
 
   function render() {
     try {
-      if (!surface) return;
+      if (!ui?.setWidget) return;
       if (!activeMolecule) {
-        surface.clear();
+        ui.setWidget("beads-mol", undefined);
         return;
       }
-      const width = surface.width();
-      // The pane surface answers a fallback width until the pane reports its own, so the first frame
-      // is drawn at that and repainted at the real width when the report lands. This guard is for
-      // callers that can answer a non-positive width (a TUI surface that has no columns yet): never
-      // publish a zero-width frame, and let their next render catch up.
-      if (!(width > 0)) return;
-      surface.publish(moleculeWidgetLines(activeMolecule, width - 1, theme, { maxLines: PANE_ROWS }));
+      ui.setWidget(
+        "beads-mol",
+        (_tui, theme) => ({
+          render: (width) => moleculeWidgetLines(activeMolecule, width - 1, ui?.theme ?? theme).map((l) => ` ${l}`),
+        }),
+        { placement: "aboveEditor" },
+      );
     } catch (err) {
       warn("[pi-superpowers-plus] molecule widget render failed:", sanitizeLogText(err?.message ?? err));
     }
@@ -309,7 +300,8 @@ export function createMoleculeWidgetController({
   // `initialRefresh: false` binds the session without issuing a `bd` query.
   // The adapter passes it so pi startup never touches the beads DB; the first
   // `beads:changed`/`superpowers:phase` event (or an explicit refresh) paints.
-  function bindSession({ cwd: nextCwd, workspaceKey: nextKey, initialRefresh = true }) {
+  function bindSession({ ui: nextUi, cwd: nextCwd, workspaceKey: nextKey, initialRefresh = true }) {
+    ui = nextUi ?? null;
     cwd = nextCwd ?? cwd;
     applyWorkspaceKey(nextKey);
     if (!unsubscribe) {
@@ -338,6 +330,7 @@ export function createMoleculeWidgetController({
     coalescer = null;
     unsubscribe?.();
     unsubscribe = null;
+    ui = null;
     activeMolecule = null;
     lockedMoleculeId = null;
     activeWorkspaceKey = null;
