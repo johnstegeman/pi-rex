@@ -342,6 +342,16 @@ export function topicFor(state) {
 }
 
 /**
+ * The pane's title: `Superpowers: <topic>`, or null when there is nothing to name. The body no
+ * longer draws this sentence, so the title is the one place the topic is stated. Null means
+ * "no title to give" — the caller keeps whatever label the pane already has.
+ */
+export function moleculeWidgetTitle(state) {
+  if (!state || !Array.isArray(state.steps) || state.steps.length === 0) return null;
+  return `Superpowers: ${topicFor(state)}`;
+}
+
+/**
  * The formula's `wrap-up` step, matched by title (the formula and the widget ship together; the
  * title is the coupling, pinned cross-file by test/workflow-formula.test.mjs). One predicate for
  * both the phase decision and the view row, so the two can never disagree.
@@ -445,12 +455,6 @@ export const BRAINSTORM_VIEW = [
 ];
 
 export const FINISH_VIEW = ["verify", "smoke-test-approved", "finish"];
-
-const PHASE_LABEL = {
-  brainstorming: "Brainstorming",
-  implementing: "Implementing",
-  finishing: "Finishing",
-};
 
 /** Plan-order chain for the current phase (brainstorm/finish views; implement head + kids). */
 function chainForPhase(state, phase) {
@@ -559,7 +563,11 @@ function resolveRows(steps, keys) {
 
 /** Keep ≤ maxLines-1 content rows when the view fits; on overflow it reserves the last line
  * for the `+N more` tail, so only maxLines-2 rows fit. Closed rows come last. `maxLines` is
- * always passed explicitly: the caller owns the default (MAX_LINES) and the floor below it. */
+ * always passed explicitly: the caller owns the default (MAX_LINES) and the floor below it.
+ *
+ * Its one caller passes `maxLines + 1`, and the `+1` is deliberate rather than an off-by-one:
+ * these row maths still reserve a line for the header the view no longer draws, so the caller
+ * hands that slot back to buy one more content row. Deleting the `+1` costs the view a row. */
 function fitRows(rows, maxLines) {
   const noTailSlots = maxLines - 1; // content rows without a tail line
   if (rows.length <= noTailSlots) return { kept: rows, more: 0 };
@@ -582,16 +590,18 @@ function fitRows(rows, maxLines) {
 }
 
 /**
- * Render the molecule widget: header + one phase-specific view. Returns [] when there's
- * nothing to draw. `options.maxLines` is the view's height: the header, one line per rendered
- * row and the `+N more…` tail all count against it, so a caller drawing into a fixed-height box
- * (the Rex pane's ten lines) can size the view to it. Defaults to MAX_LINES.
+ * Render the molecule widget's body: one phase-specific view, no header row — the pane's title
+ * carries `Superpowers: <topic>` now. Returns [] when there's nothing to draw, which includes a
+ * fully-done molecule (its pane is meant to retire, not to show a goodbye line).
+ * `options.maxLines` is the view's height: one line per rendered row and the `+N more…` tail all
+ * count against it, so a caller drawing into a fixed-height box (the Rex pane's ten lines) can
+ * size the view to it. Defaults to MAX_LINES.
  *
  * The cap has one documented exception: a pinned row — the current step, the `⏸ Waiting on you`
  * line — is never dropped, and neither is the tail that counts what was hidden. So a view whose
- * pinned rows do not fit the room the cap leaves is exactly as tall as its header, its pinned
- * rows and its tail (`maxLines: 2` with one pinned row is three lines), which is what the tail
- * is there to explain.
+ * pinned rows do not fit the room the cap leaves is exactly as tall as its pinned rows and its
+ * tail (`maxLines: 2` with one pinned row is two lines), which is what the tail is there to
+ * explain.
  *
  * A null-ish `options` is the same as omitting it: the adapter passes whatever it has, and
  * `options?.maxLines` reads a missing object and a missing key alike.
@@ -601,31 +611,13 @@ export function moleculeWidgetLines(state, width, theme, options) {
   const fg = themeOf(theme);
   if (!state || !Array.isArray(state.steps) || state.steps.length === 0 || !(width > 0)) return [];
 
-  const topic = topicFor(state);
-  const phase = phaseFor(state);
+  // A finished molecule draws nothing: the title names the topic, and "finished" is exactly the
+  // state whose pane goes away. Returning here (rather than drawing the last phase's closed
+  // rows) is what leaves the body empty.
   const allDone = state.steps.every((s) => s.step_status === "done");
+  if (allDone) return [];
 
-  if (allDone) {
-    return [
-      assemble(
-        [
-          { text: "\u2713 Superpowers: ", paint: (t) => fg("accent", t) },
-          { text: `${topic} \u2014 finished`, paint: (t) => fg("text", t) },
-        ],
-        width,
-      ).text,
-    ];
-  }
-
-  const header = assemble(
-    [
-      { text: "Superpowers:", paint: (t) => fg("accent", t) },
-      { text: ` ${topic}`, paint: (t) => fg("text", t) },
-      { text: ` \u00b7 ${PHASE_LABEL[phase]}`, paint: (t) => fg("muted", t) },
-      { text: ` \u00b7 ${state.doneCount}/${state.total}`, paint: (t) => fg("muted", t) },
-    ],
-    width,
-  ).text;
+  const phase = phaseFor(state);
 
   const rows = [];
 
@@ -738,8 +730,10 @@ export function moleculeWidgetLines(state, width, theme, options) {
   // step keeps its top placement above the checklist).
   if (!gateCurrent && awaitingLine) rows.push(awaitingLine);
 
-  const { kept, more } = fitRows(rows, maxLines);
-  const lines = [header, ...kept.map((r) => r.text)];
+  // fitRows still reserves one line for the header it used to draw, so hand that slot back: the
+  // cap now covers content rows plus the tail, and nothing else.
+  const { kept, more } = fitRows(rows, maxLines + 1);
+  const lines = kept.map((r) => r.text);
   if (more > 0) lines.push(fg("muted", truncToWidth(`\u2514\u2500\u2500 +${more} more\u2026`, width)));
   return lines.filter(Boolean);
 }

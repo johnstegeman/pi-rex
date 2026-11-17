@@ -21,10 +21,13 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { displayWidth } from "../extensions/beads-molecule-widget.mjs";
 import widget, { createTaskChain } from "../extensions/beads-molecule-widget.ts";
+import { WIDGET_LABEL_PREFIX } from "../pane/pane-bridge.mjs";
 import { PANE_BOUNDS, PANE_ROWS } from "../pane/pane-layout.mjs";
 import { readFrame, readGeometry, stateDir, windowSlug, writeGeometry } from "../pane/pane-protocol.mjs";
 
-const LABEL = "superpowers-widget";
+// The block's label is the registry key: any label carrying this prefix, in this window, is a
+// widget to the bridge - so the fake paints the block it created with a prefixed one.
+const LABEL = `${WIDGET_LABEL_PREFIX}widget pane title`;
 
 // A colour code costs the pane no cells, and the pane clamps a line by its displayed width with the
 // escapes left aside - so the width check here measures the plain twin of each line.
@@ -43,11 +46,18 @@ async function waitFor(check, what) {
   assert.fail(`timed out waiting for ${what}`);
 }
 
-/** Wait until `count()` stops growing: one refresh is several bd calls, not one. */
-async function settles(count) {
+/**
+ * Wait until `count()` stops growing: one refresh is several bd calls, not one.
+ *
+ * `every` is the poll interval. It is 10 ms by default, which is what a case that is only waiting
+ * for a refresh to finish wants; a case timed against a grace a few milliseconds wide has to poll
+ * tighter, because the wait itself would otherwise eat the window it is measuring.
+ */
+async function settles(count, { every = 10 } = {}) {
   let last = count();
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    await new Promise((resolve) => setTimeout(resolve, 10));
+  // About a second of patience, however tightly the caller polls.
+  for (let attempt = 0; attempt < Math.ceil(1000 / every); attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, every));
     const now = count();
     if (now === last) return;
     last = now;
@@ -103,6 +113,10 @@ function makeHarness({ window, whoami, repoRoot = "/repo", foreignWidget = false
   const warnings = [];
   const dir = stateDir(tmpdir(), window, process.pid);
   const state = { repoRoot, whoami, foreignWidget, molecules, created: null, creates: 0, geometrySeq: 0 };
+  // `reportOnCreate` makes the fake renderer report its size as it starts, which is where a fresh
+  // pane's first report really lands: inside the create, before the verification read tells this
+  // process the layer is its own. Null means the case reports for itself.
+  state.reportOnCreate = null;
 
   const ok = (body) => ({ code: 0, stdout: JSON.stringify(body), stderr: "" });
 
@@ -110,7 +124,7 @@ function makeHarness({ window, whoami, repoRoot = "/repo", foreignWidget = false
   function blocks() {
     const found = [{ block_id: "block:shell", label: "shell" }];
     if (state.foreignWidget) found.push({ block_id: "block:foreign", label: LABEL });
-    else if (state.created) found.push({ block_id: state.created.blockId, label: LABEL });
+    else if (state.created) found.push({ block_id: state.created.blockId, label: state.created.label });
     return found;
   }
 
@@ -148,10 +162,40 @@ function makeHarness({ window, whoami, repoRoot = "/repo", foreignWidget = false
           return ok({ revision: 1, session_id: "session:s", windows: [{ window_id: window, layers }] });
         }
         if (method === "session.new_layer") {
-          // Every pane is a fresh layer with fresh ids, as a re-created one really is.
+          // Every pane is a fresh layer with fresh ids, as a re-created one really is. It wears the
+          // label the request asked for, TRIMMED, because that is what Rex stores: the model of the
+          // server here is not decorative - a create sent a bare `"Superpowers: "` is stored as
+          // `"Superpowers:"`, which the registry prefix does not match, and the bridge would read
+          // its own new pane as gone and abandon the widget on the verification read.
           state.creates += 1;
-          state.created = { layerId: `layer:mine-${state.creates}`, blockId: `block:mine-${state.creates}` };
+          state.created = {
+            layerId: `layer:mine-${state.creates}`,
+            blockId: `block:mine-${state.creates}`,
+            // What Rex STORES, not what it was sent: the server trims whitespace from both ends
+            // of a block label, so a bare `"Superpowers: "` would come back as `"Superpowers:"`
+            // and match no registry key.
+            label: String(body.layout?.block?.label ?? "").trim(),
+          };
+          // The renderer this create just started writes its own first report, and that is where
+          // it really lands: inside the create, before the verification read below tells this
+          // process the layer is its own.
+          if (state.reportOnCreate !== null) {
+            state.geometrySeq += 1;
+            writeGeometry(dir, {
+              seq: state.geometrySeq,
+              cols: state.reportOnCreate.cols,
+              rows: rowsAt(PANE_BOUNDS[3]),
+            });
+          }
           return ok({ layer_id: state.created.layerId, block_ids: [state.created.blockId], revision: 2 });
+        }
+        if (method === "session.set_block_label") {
+          // The pane's title IS its block label, so a relabel is what the tab paints next - and it
+          // is stored TRIMMED, exactly as the create above, because Rex trims every label it is
+          // given. A fake that kept a relabelled title verbatim would let a title that trims out of
+          // the registry key pass.
+          if (state.created) state.created.label = String(body.label ?? "").trim();
+          return ok({ revision: 5 });
         }
         if (method === "session.close_layer") {
           state.created = null;
@@ -309,7 +353,11 @@ for (const [caseName, whoami] of [
   assert.equal(request.window_id, "window:adapter-owner", "the pane belongs to this tab");
   assert.equal(request.focus, false, "the widget never steals focus");
   assert.deepEqual(request.bounds, PANE_BOUNDS, "the pane sits where the design puts it");
-  assert.equal(request.layout.block.label, LABEL, "the dedupe label");
+  // The pane is BORN wearing the frame's title, not the bare registry prefix: the wiring hands the
+  // title to the bridge before it re-asserts, so the create that makes the layer is the create
+  // that names it. Rex trims a label at both ends, and a trimmed `Superpowers:` matches no
+  // registry key - which is why the title has to arrive before the claim rather than after it.
+  assert.equal(request.layout.block.label, "Superpowers: superpowers-workflow", "the pane is born titled");
   assert.equal(request.layout.block.flavor, "com.superlogical.terminal.shell");
   assert.deepEqual(request.layout.block.options.exit, { on_completion: true }, "the pane leaves with its renderer");
 
@@ -461,15 +509,26 @@ for (const [caseName, whoami] of [
 
   const secondLayer = h.state.created.layerId;
   assert.notEqual(secondLayer, firstLayer, "the re-created pane is a new layer");
-  // The fresh pane's first report is byte-identical to the last one the bridge recorded, so the
-  // owner's own dedupe drops it and `onGeometry` never fires: the solve has to come from the file
-  // the layer's geometry is actually written to, not from the event.
-  writeGeometry(h.dir, readGeometry(h.dir));
+  // The fresh pane reports its own size as its renderer starts. Both panes in this harness sit at
+  // PANE_BOUNDS[3] and report the same ten rows, so this report is byte-identical to the dead
+  // pane's: nothing here can tell a cleared report from a stale one, and that the report really is
+  // the new pane's is pinned in test/pane-bridge-publish.test.mjs, by the case "a re-claim that is
+  // not a retire starts from no report at all".
+  h.report(60, rowsAt(PANE_BOUNDS[3]));
   await waitFor(() => h.methods("session.resize_layer").length === 4, "the new layer to be solved too");
   assert.equal(
     JSON.parse(h.methods("session.resize_layer")[2].at(-1)).layer_id,
     secondLayer,
     "the second pass resizes the pane that exists now",
+  );
+  // What is left to check here is the arithmetic of the pass: it solves 0.2, which is where THIS
+  // pane's ten rows are (sixteen rows at the default 0.35, thirty at the 0.7 probe). A pass fed a
+  // report the new pane never made - ten rows measured against the 0.35 the new layer really is at
+  // - would solve 0.35 instead, and leave the pane sixteen rows tall for the rest of the session.
+  assert.equal(
+    JSON.parse(h.methods("session.resize_layer")[3].at(-1)).bounds[3],
+    0.2,
+    "the re-created pane is solved from its own rows, not from the dead pane's",
   );
   assert.deepEqual(h.warnings, []);
   await h.shutdown();
@@ -478,9 +537,17 @@ for (const [caseName, whoami] of [
 
 // ---------- a report that landed before ownership is still solved ----------
 // The renderer is spawned by the create, so nothing orders its first geometry report against the
-// verification read that tells this process the layer is its own: the report is on disk before
-// there is an owner to hear it, and no event will ever fire for it. The solve is kicked from the
-// file on the first publish, which is what the plan's "two resize_layer calls" requires.
+// verification read that tells this process the layer is its own: the report lands while there is
+// no owner to hear it, and the event it raised reached a surface that draws nothing yet. The solve
+// is kicked from the file on the first publish, which is what the plan's "two resize_layer calls"
+// requires.
+//
+// The report comes from inside the create (`reportOnCreate`), because that is the only moment a
+// fresh renderer's first report can be written: the bridge clears whatever a previous pane left
+// behind before the layer exists, so nothing on disk can predate the create. What the case asserts
+// is the solve that report produces: the probe at 0.7, the solved height of 0.2 that the pane's own
+// rows give (0.35 would be a solve fed by a report the pane never made), and the width that report
+// named, in the frame drawn for it.
 {
   const h = makeHarness({
     window: "window:adapter-preplaced",
@@ -489,8 +556,9 @@ for (const [caseName, whoami] of [
   warnSink = h.warnings;
   widget(h.pi);
   await h.start({ cwd: "/repo", ui: h.ui() });
-  // Written while no pane, and no watch, exists yet.
-  h.report(60, rowsAt(PANE_BOUNDS[3]));
+  // The renderer this create starts reports its size as it comes up, which is before the
+  // verification read that tells this process the layer is its own.
+  h.state.reportOnCreate = { cols: 60 };
 
   h.subs["beads:changed"][0]();
   await waitFor(() => h.methods("session.new_layer").length === 1, "the first pane");
@@ -633,6 +701,208 @@ for (const [caseName, whoami] of [
 
   assert.equal(h.methods("session.new_layer").length, 0, "no molecule, no pane");
   assert.equal(h.frame(), null, "and no frame");
+  assert.deepEqual(h.warnings, []);
+  await h.shutdown();
+  h.cleanup();
+}
+
+// ---------- nothing to show: the pane retires after the grace, and the next frame brings it back ----------
+// The widget's promise is "shows only while a superpowers workflow is active", and the pane is the
+// widget: a workflow that finishes or is closed leaves the pane holding its last frame for the
+// grace, then the pane goes - and the next pour's first frame makes a new one, without a restart.
+{
+  const h = makeHarness({
+    window: "window:adapter-retire",
+    whoami: { session_id: "session:s", window_id: "window:adapter-retire" },
+  });
+  warnSink = h.warnings;
+  widget(h.pi, { idleGraceMs: 20 });
+  await h.start({ cwd: "/repo", ui: h.ui() });
+  h.subs["beads:changed"][0]();
+  await waitFor(() => h.methods("session.new_layer").length === 1, "the first pane");
+  await waitFor(() => (h.frame()?.lines?.length ?? 0) > 0, "the first frame");
+
+  // The molecule is closed: the next refresh finds nothing, so the controller asks for idle.
+  h.state.molecules = "[]";
+  await h.agentStart({ cwd: "/repo", ui: h.ui() });
+  await tick();
+  assert.equal(h.methods("session.close_layer").length, 0, "the pane keeps its last state during the grace");
+  assert.ok((h.frame()?.lines?.length ?? 0) > 0, "and its last frame is still painted");
+
+  // The grace runs out: the pane says goodbye, closes its layer, and leaves no stale frame behind
+  // for the renderer of the next one to read.
+  await waitFor(() => h.methods("session.close_layer").length === 1, "the idle pane to be retired");
+  assert.equal(h.methods("session.new_layer").length, 1, "retiring makes no second pane");
+  assert.equal(h.frame(), null, "the retired pane's frame is deleted");
+
+  // A pour right after: the owner is stood down, so the frame's own re-assert claims afresh.
+  h.state.molecules = RAW;
+  await h.agentStart({ cwd: "/repo", ui: h.ui() });
+  await waitFor(() => h.methods("session.new_layer").length === 2, "the comeback pane");
+  await waitFor(() => (h.frame()?.lines?.length ?? 0) > 0, "the comeback frame");
+  assert.equal(h.calls("rex").filter((call) => call.includes("whoami")).length, 1, "no restart: same session");
+  assert.deepEqual(h.warnings, []);
+  await h.shutdown();
+  assert.equal(h.methods("session.close_layer").length, 2, "the comeback pane is closed on shutdown");
+  h.cleanup();
+}
+
+// ---------- a frame names the pane: the title reaches the block BEFORE the claim that makes it ----------
+// The label IS the registry key and the pane's title, so this is the whole of "the window is called
+// Superpowers: <topic>". It also pins the ORDER, which is the whole of why the wiring hands the
+// title over synchronously: a pane created first would be created under the bridge's placeholder
+// and renamed by a second `rex` call that can be refused, and a pane created under a bare
+// `"Superpowers: "` label would come back from Rex's trim as `"Superpowers:"` - stored, but no
+// longer a widget, so the verification read would abandon the widget for the rest of the session.
+// (RAW carries no conversation step, so the topic falls back to the formula's own name.)
+{
+  const h = makeHarness({
+    window: "window:adapter-title",
+    whoami: { session_id: "session:s", window_id: "window:adapter-title" },
+  });
+  warnSink = h.warnings;
+  widget(h.pi);
+  await h.start({ cwd: "/repo", ui: h.ui() });
+  h.subs["beads:changed"][0]();
+  await waitFor(() => h.methods("session.new_layer").length === 1, "the pane to be created");
+  const born = JSON.parse(h.methods("session.new_layer")[0].at(-1)).layout.block.label;
+  assert.equal(born, "Superpowers: superpowers-workflow", "the pane is born under the topic the frame draws");
+  assert.equal(h.state.created.label, born, "and Rex stores that label, trimmed, unchanged");
+  assert.ok(born.trim().startsWith(WIDGET_LABEL_PREFIX), "the pane is in the registry from birth");
+  // No relabel was needed, because there was never a bare name on the tab to correct.
+  await tick();
+  assert.equal(h.methods("session.set_block_label").length, 0, "a titled birth needs no relabel");
+  assert.deepEqual(h.warnings, []);
+  await h.shutdown();
+  h.cleanup();
+}
+
+// ---------- a frame inside the grace cancels the retirement ----------
+// A re-pour a second after the last one is the case the grace exists for: the widget must simply
+// keep drawing, with no goodbye, no close and no second pane.
+{
+  const h = makeHarness({
+    window: "window:adapter-idle-cancel",
+    whoami: { session_id: "session:s", window_id: "window:adapter-idle-cancel" },
+  });
+  warnSink = h.warnings;
+  widget(h.pi, { idleGraceMs: 20 });
+  await h.start({ cwd: "/repo", ui: h.ui() });
+  h.subs["beads:changed"][0]();
+  await waitFor(() => h.methods("session.new_layer").length === 1, "the first pane");
+  await waitFor(() => (h.frame()?.lines?.length ?? 0) > 0, "the first frame");
+
+  // The empty refresh has to have FINISHED before the answering frame is drawn, or the grace was
+  // never armed and the case would pass without cancelling anything. The poll is tight because the
+  // grace is only 20 ms wide: a 10 ms wait would spend half of it proving the first half happened.
+  const queried = h.calls("bd").length;
+  h.state.molecules = "[]";
+  await h.agentStart({ cwd: "/repo", ui: h.ui() });
+  await settles(() => h.calls("bd").length, { every: 1 });
+  assert.ok(h.calls("bd").length > queried, "the empty refresh really queried bd");
+  const quiet = h.frame().seq;
+
+  // The workflow is there again before the grace expires: the frame is what cancels it.
+  h.state.molecules = RAW;
+  await h.agentStart({ cwd: "/repo", ui: h.ui() });
+  await waitFor(() => h.frame()?.seq > quiet, "the frame that answers the idle");
+
+  // Waiting out the grace proves the timer really was cancelled rather than merely harmless.
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(h.methods("session.close_layer").length, 0, "a frame inside the grace cancels the retirement");
+  assert.equal(h.methods("session.new_layer").length, 1, "and the pane that was there is the one kept");
+  assert.ok((h.frame()?.lines?.length ?? 0) > 0, "the widget is still drawn");
+  assert.deepEqual(h.warnings, []);
+  await h.shutdown();
+  h.cleanup();
+
+  // The cancel was a cancel, not a retire followed by a re-create: the pane still has its first
+  // layer, and shutdown is the only close.
+  assert.equal(h.methods("session.close_layer").length, 1, "shutdown closes the surviving pane once");
+}
+
+// ---------- the grace is a deadline, not a countdown: empty renders inside it do not move it ----------
+// A trigger storm is the ordinary case - `beads:changed` from another process, the per-turn resync,
+// a `superpowers:phase` event - and every one of them re-renders the same empty body. If an empty
+// render re-armed the grace, a finished workflow's pane would stay on the tab for as long as the
+// storm lasted; the deadline is what the human was promised, so only a frame may move it.
+{
+  const grace = 300;
+  const h = makeHarness({
+    window: "window:adapter-idle-deadline",
+    whoami: { session_id: "session:s", window_id: "window:adapter-idle-deadline" },
+  });
+  warnSink = h.warnings;
+  widget(h.pi, { idleGraceMs: grace });
+  await h.start({ cwd: "/repo", ui: h.ui() });
+  h.subs["beads:changed"][0]();
+  await waitFor(() => h.methods("session.new_layer").length === 1, "the first pane");
+  await waitFor(() => (h.frame()?.lines?.length ?? 0) > 0, "the first frame");
+
+  // The workflow ends: this render is the one that starts the clock.
+  h.state.molecules = "[]";
+  const armedAt = Date.now();
+  await h.agentStart({ cwd: "/repo", ui: h.ui() });
+  await settles(() => h.calls("bd").length, { every: 1 });
+  assert.equal(h.methods("session.close_layer").length, 0, "nothing is closed when the grace starts");
+
+  // Two more empty renders, both well inside the grace. Each is a storm trigger that renders the
+  // same nothing; neither may start the wait over.
+  for (const at of [120, 240]) {
+    await new Promise((resolve) => setTimeout(resolve, Math.max(0, armedAt + at - Date.now())));
+    await h.agentStart({ cwd: "/repo", ui: h.ui() });
+    await settles(() => h.calls("bd").length, { every: 1 });
+    assert.equal(h.methods("session.close_layer").length, 0, `the pane is still there ${at}ms in`);
+  }
+
+  // The pane goes on the deadline it was given, not on one pushed out by the storm: a re-arm at
+  // 240 ms would have moved it to 540 ms, and this case would then see nothing for another 300 ms.
+  await waitFor(() => h.methods("session.close_layer").length === 1, "the idle pane to retire");
+  const took = Date.now() - armedAt;
+  assert.ok(took < (grace * 4) / 3, `the deadline held through the empty renders: retired after ${took}ms`);
+  assert.equal(h.methods("session.new_layer").length, 1, "and once: no pane was re-created");
+
+  // Still one close, however long we keep watching: the extra empty renders did not leave timers.
+  await new Promise((resolve) => setTimeout(resolve, grace));
+  assert.equal(h.methods("session.close_layer").length, 1, "the pane is retired exactly once");
+  assert.deepEqual(h.warnings, []);
+  await h.shutdown();
+  h.cleanup();
+}
+
+// ---------- shutdown during an armed grace: one close, and no timer left running ----------
+// `session_shutdown` closes whatever pane this process owns; a grace still ticking must be
+// cancelled rather than racing that close - and it must not fire into the NEXT session in the same
+// process, where it would retire a pane it knows nothing about.
+{
+  const h = makeHarness({
+    window: "window:adapter-idle-shutdown",
+    whoami: { session_id: "session:s", window_id: "window:adapter-idle-shutdown" },
+  });
+  warnSink = h.warnings;
+  widget(h.pi, { idleGraceMs: 200 });
+  await h.start({ cwd: "/repo", ui: h.ui() });
+  h.subs["beads:changed"][0]();
+  await waitFor(() => h.methods("session.new_layer").length === 1, "the first pane");
+  await waitFor(() => (h.frame()?.lines?.length ?? 0) > 0, "the first frame");
+
+  h.state.molecules = "[]";
+  await h.agentStart({ cwd: "/repo", ui: h.ui() });
+  await tick(); // the grace is armed
+  assert.equal(h.methods("session.close_layer").length, 0, "the pane is still there when the grace starts");
+
+  await h.shutdown();
+  assert.equal(h.methods("session.close_layer").length, 1, "shutdown closes the pane once");
+
+  // A new session in the same process draws its own pane; a grace left ticking would retire it.
+  await h.start({ cwd: "/repo", ui: h.ui() });
+  h.state.molecules = RAW;
+  await h.agentStart({ cwd: "/repo", ui: h.ui() });
+  await waitFor(() => h.methods("session.new_layer").length === 2, "the new session's pane");
+  await waitFor(() => (h.frame()?.lines?.length ?? 0) > 0, "the new session's frame");
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.equal(h.methods("session.close_layer").length, 1, "no grace from the last session closed the new pane");
+  assert.ok((h.frame()?.lines?.length ?? 0) > 0, "and it is still painted");
   assert.deepEqual(h.warnings, []);
   await h.shutdown();
   h.cleanup();

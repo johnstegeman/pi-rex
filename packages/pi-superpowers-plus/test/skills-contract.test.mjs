@@ -294,6 +294,28 @@ test("the brainstorming pour runs first and can refuse", () => {
   assert.match(flat, /the molecule stays, and its skipped steps are closed as skipped/);
 });
 
+// `bd mol pour --var` splits a string form on every comma, so the old example's
+// `vars: "topic=<topic>"` is the one shape that cannot carry a topic with a comma in it.
+// The skill teaches an agent; whatever it teaches is what gets called. Pin the absence across
+// every skill file, then pin the object form where the pour example lives.
+test("no shipped skill pours a topic through the comma-split string form", () => {
+  const offenders = [];
+  // Every file `skillFiles()` yields — `.md` and `.js` alike: a script that emits the call
+  // teaches the same broken shape that prose does.
+  for (const f of skillFiles()) {
+    if (readFileSync(f, "utf8").includes('vars: "topic=')) offenders.push(f);
+  }
+  assert.deepEqual(offenders, [], 'a skill still teaches vars: "topic=<topic>", which a comma breaks');
+});
+test("the brainstorming pour example uses the object form", () => {
+  const skill = readFileSync(join(root, "skills", "brainstorming", "SKILL.md"), "utf8");
+  assert.match(
+    skill,
+    /beads_mol_pour\(\{ proto: "superpowers-workflow", vars: \{ topic: "<topic>" \} \}\)/,
+    "the pour example must show the form that survives a comma",
+  );
+});
+
 test("the brainstorming step table carries explore and the document-coverage close", () => {
   const skill = readFileSync(join(root, "skills", "brainstorming", "SKILL.md"), "utf8");
   // Flatten whitespace first: these phrases live in prose wrapped at ~80 columns, so a

@@ -934,6 +934,74 @@ export default function piBeadsLean(pi: any) {
     return { steps, stepToGate };
   }
 
+  // The ONE place the `vars` parameter becomes `--var` fragments: the real pour and
+  // molKeyToId's dry run are both built from this array, so the two cannot diverge.
+  //
+  // `bd mol pour --var` is a repeatable key=value with no quoting, so a comma inside a
+  // value is indistinguishable from a pair separator. The string form therefore keeps
+  // splitting on commas, and a fragment that yields no usable key=value pair is rejected
+  // HERE — naming the fragment and the object form — instead of reaching bd, where it
+  // fails as `invalid variable format 'PR flow'` or silently truncates the topic.
+  //
+  // Callers run this FIRST in the tool, before any probe (see beads_mol_pour): a value
+  // it rejects must cost no bd invocation at all, on a cold topology as much as a warm
+  // one.
+  //
+  // The result is an explicit union rather than a bare array: an array return would
+  // force the caller to discriminate on `Array.isArray`, and a third return shape
+  // added later would fall through to "no vars" and silently drop every pair.
+  type MolVarsParse = { pairs: string[] } | { error: string };
+  //
+  // One sentence for every rejected fragment, whichever form produced it — the
+  // string form split on a comma, or an object key read verbatim — because the
+  // requirement it states (a fragment is `key=value`) is the same and so is the
+  // remedy (the object form). `why` is the one clause that differs: what the
+  // offending fragment actually got wrong.
+  function varsFragmentError(fragment: string, why: string): { error: string } {
+    return {
+      error:
+        `vars is comma-separated key=value pairs, so a comma inside a value splits it: ` +
+        `"${fragment}" ${why}. Pass vars as an object instead, e.g. {"topic": "Design a, b"}`,
+    };
+  }
+  function parseMolVars(vars: unknown): MolVarsParse {
+    if (vars === undefined || vars === null || vars === "") return { pairs: [] };
+    if (typeof vars === "string") {
+      const pairs: string[] = [];
+      for (const raw of vars.split(",")) {
+        const fragment = raw.trim();
+        if (fragment === "") continue;
+        const eq = fragment.indexOf("=");
+        if (eq === -1) return varsFragmentError(fragment, 'has no "="');
+        // `=x` has no key: bd would read it as one variable with an empty name
+        // and answer `invalid variable format`, a layer further from the cause
+        // than this rejection is.
+        if (fragment.slice(0, eq).trim() === "") return varsFragmentError(fragment, "has an empty key");
+        pairs.push(fragment);
+      }
+      return { pairs };
+    }
+    if (typeof vars === "object" && !Array.isArray(vars)) {
+      const pairs: string[] = [];
+      for (const [rawKey, rawValue] of Object.entries(vars as Record<string, unknown>)) {
+        // --var cannot carry anything but text, and String(3) would hide the mistake
+        if (typeof rawValue !== "string")
+          return { error: `vars.${rawKey} must be a string, got ${typeof rawValue}.` };
+        // Both sides are trimmed: `{" topic ": " x "}` is the same pair as
+        // `topic=x`, and forwarded verbatim it would name a key bd never defined.
+        const key = rawKey.trim();
+        const value = rawValue.trim();
+        // Only trimming can empty a key here, so this is the same rejection the
+        // string form's `=x` gets.
+        if (key === "") return varsFragmentError(`${key}=${value}`, "has an empty key");
+        pairs.push(`${key}=${value}`);
+      }
+      return { pairs };
+    }
+    const kind = Array.isArray(vars) ? "array" : typeof vars;
+    return { error: `vars must be a string or an object of strings, got ${kind}.` };
+  }
+
   // Resolve formula step/gate keys -> runtime ids AFTER a pour. All reads run against the
   // owning repo `dir` (freshest data, avoids umbrella aggregation staleness). Returns null
   // whenever the map is incomplete — the caller then hard-fails WITHOUT partial labels.
@@ -2230,17 +2298,38 @@ export default function piBeadsLean(pi: any) {
     ...beadsExposure(TOOL.molPour),
     label: "Beads molecule pour",
     description:
-      "Instantiate a proto formula as a persistent molecule (bd mol pour). Prints the root issue id from bd's output. Refuses when the workspace already has an unfinished molecule, naming it (root id, linked bead, progress) so the human can choose: carry on with it, or clear it with bd delete <root> --cascade --force. Repo-scoped like beads_create.",
+      "Instantiate a proto formula as a persistent molecule (bd mol pour). Prints the root issue id from bd's output. Refuses when the workspace already has an unfinished molecule, naming it (root id, linked bead, progress) so the human can choose: carry on with it, or clear it with bd delete <root> --cascade --force. A value containing a comma must be passed in the object form. Repo-scoped like beads_create.",
     parameters: {
       type: "object",
       properties: {
         proto: { type: "string", description: "Proto/formula id, e.g. superpowers-workflow" },
-        vars: { type: "string", description: "Comma-separated key=value pairs, e.g. topic=foo,owner=bar" },
+        vars: {
+          // A `description` beside `oneOf` is an annotation: it changes no validation, but it is
+          // the only copy pi's codemode declaration renders (it reads the property's own
+          // description, never a branch's), so it has to carry both forms on its own.
+          description:
+            "Variable name to value as an object, or comma-separated key=value pairs, e.g. topic=foo,owner=bar. A value containing a comma must use the object form.",
+          oneOf: [
+            { type: "string", description: "Comma-separated key=value pairs, e.g. topic=foo,owner=bar" },
+            {
+              type: "object",
+              additionalProperties: { type: "string" },
+              description: "Variable name to value; use this form when a value may contain a comma",
+            },
+          ],
+        },
         repo: { type: "string", description: "Target repo (folder name or id prefix); defaults to the session cwd's repo" },
       },
       required: ["proto"],
     },
     async execute(_id: string, params: any, _signal?: any, _onUpdate?: any, ctx?: any) {
+      // Vars are parsed before ANYTHING else in this tool — above the topology probe
+      // and the proto check. `ensureTopology()` runs `bd info`/`bd where` whenever the
+      // topology is not resolved yet, so anything it precedes is only bd-free on a
+      // warm session; invalid vars must cost no bd call on a cold one either.
+      const parsed = parseMolVars(params?.vars);
+      if ("error" in parsed) return textResult(parsed.error);
+      const varPairs = parsed.pairs;
       await ensureTopology();
       if (!params?.proto) return textResult("proto is required");
       const target = resolveCreateTarget(params?.repo, "pour");
@@ -2260,8 +2349,6 @@ export default function piBeadsLean(pi: any) {
       const guardNote = probe.failed
         ? "\nworkspace molecule check failed — poured without the duplicate guard"
         : "";
-      const varPairs = String(params.vars ?? "")
-        .split(",").map((s: string) => s.trim()).filter(Boolean);
       const args = ["mol", "pour", String(params.proto)];
       for (const pair of varPairs) args.push("--var", pair);
       const r = await bd(args, repoDir);

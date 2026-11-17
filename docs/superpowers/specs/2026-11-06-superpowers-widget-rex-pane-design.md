@@ -8,6 +8,12 @@ Inputs: `pi-packages/main/docs/redevelopment/00-context-and-goals.md` §1b and Q
 `0.0.1793910724-g2e71f8`, api_revision 11 (`rex whoami`, `session.view`,
 `session.describe_block`, `api describe session.new_layer`).
 
+> **Amended 2026-11-10.** §1's label (`superpowers-widget`, compared for equality), §5's
+> blanked-pane bullet and §9's last bullet are superseded by
+> `2026-11-10-pane-title-lifecycle-and-tooling-design.md`: the label is `Superpowers: <topic>`
+> matched by prefix, the widget body no longer draws a header row, and an idle widget closes its
+> pane after a grace window. Everything else here stands.
+
 ## Intent
 
 Rex exists now, and the superpowers widget should feel like it belongs to Rex rather than to a
@@ -217,9 +223,11 @@ pane (a whole agent process to draw ten lines).
 - **Born** on the first frame there is something to show — the same trigger set the widget has
   today: `beads:changed`, a non-empty `superpowers:phase`, or the per-turn `agent_start`
   backstop. Not at pi startup.
-- **Blanked** when the molecule finishes and the workspace has no other active molecule — the
-  pane stays, empty, rather than flickering away and back between pours; it closes with its
-  owner.
+- **Blanked** when the molecule finishes and the workspace has no other active molecule. *Amended
+  2026-11-10:* a blank widget no longer stays as an empty pane — the pane closes after a four-
+  second grace window cancelled by the next frame, and the next frame with content re-creates it
+  (§1.4 of `2026-11-10-pane-title-lifecycle-and-tooling-design.md`). The grace exists so
+  back-to-back pours do not flicker.
 - **Closed** on `session_shutdown` (the owner writes `close: true`), and self-closed by the
   renderer if the owner dies without saying goodbye.
 - **Never reclaimed across processes.** The block ids are deliberately not persisted, so no later
@@ -287,5 +295,7 @@ not for a dashboard.
   flicker on a slow terminal.
 - Cleaning up stale state directories, and whether the final "session ended" line is worth
   keeping (the five-second poll interval is the design's answer, not a knob to rediscover).
-- Where the pane's label reads best: a human-facing `superpowers` label versus the
-  `superpowers-widget` the dedupe check keys on.
+- ~~Where the pane's label reads best: a human-facing `superpowers` label versus the
+  `superpowers-widget` the dedupe check keys on.~~ **Settled 2026-11-10:** the label is the
+  human sentence `Superpowers: <topic>` and ownership matches that prefix within our own window;
+  see `2026-11-10-pane-title-lifecycle-and-tooling-design.md` §1.
