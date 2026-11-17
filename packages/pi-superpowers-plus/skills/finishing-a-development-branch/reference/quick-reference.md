@@ -1,59 +1,31 @@
 # Quick Reference
 
-| Option | Merge | Push | Workspace | Bookmark cleanup |
-|--------|-------|------|-----------|------------------|
-| 1. Merge locally | yes, locally | yes (the base bookmark) | handed off, never deleted | yes |
-| 2. Create PR | on the forge, squashed | yes | kept for PR feedback, then handed off | after Step 8's proof |
-| 3. Keep as-is | - | - | kept | - |
-| Discard (explicit request only) | - | - | handed off | yes (every change, tip first) |
+| Option | Merge | Push | Keep Workspace | Cleanup Bookmark |
+|--------|-------|------|----------------|------------------|
+| 1. Merge locally | yes | yes (the base bookmark) | - | yes |
+| 2. Create PR | - | yes | yes | - |
+| 3. Keep as-is | - | - | yes | - |
+| Discard (explicit request only) | - | - | - | yes (abandon every change) |
 
-Option 1 does not rebase — a local merge has no forge to squash for it, so the branch collapses
-first and `main` must read as one commit. One recipe, every step of it visible in the log. Commit
-anything dirty in `@` first, then capture the tip: `jj new` folds that snapshot into the branch
-and this path abandons the branch's originals, so `$TIP` has to include it.
+Option 1 in jj: `jj git fetch`, `jj rebase -b @ -o main@origin` (`-b` moves the **branch** — the
+change and its ancestors; `-s @` would move only the empty `@` and strand the committed changes
+below it — and the destination flag is `-o`/`--onto`, never `-d`), the suite on the rebased
+result, then `jj bookmark set main -r @-` and `jj git push -b main` — and the workspace is
+forgotten afterwards (`jj workspace forget <name>`).
 
-```bash
-jj git fetch
-# commit what is uncommitted in @ first, then capture the tip
-TIP=<tip-commit-or-change-id>
-jj new main@origin
-jj restore --from "$TIP"        # the whole branch's tree, collapsed into one change
-jj commit -m "<message>"        # composed with your human partner first
-```
-
-Run the suite on the collapsed change; if it fails, stop with the branch's changes and bookmark
-where they are — nothing has been pushed, and one `jj undo` takes the collapse back. Then
-`jj bookmark set main -r @-` and `jj git push -b main`. Once the push lands, abandon the originals:
-`jj log -r "main@origin..$TIP" --no-graph -T 'change_id.short() ++ "\n"'` lists them, `jj abandon`
-takes every change id it printed, tip first, and `jj bookmark delete` takes the feature bookmark if
-it is still there — an empty list means there is nothing to abandon, so the delete is the whole
-cleanup.
-
-Option 2 has one shape, not two. Run the repo's CI checks locally first, if `.github/workflows`
-holds any, and open no PR until they pass. Then push the branch's real commits —
-`jj bookmark set <name> -r @-`, `jj git push -b <name>` — and let GitHub squash them; a tip squashed
-locally is a sibling of the old one, and a rebase-merge of that pair is how a local squash turns
-into divergence. The PR title and body become the commit body GitHub copies onto `main`, so compose
-them and show them to your human partner before `gh pr create`, with no heredoc. Capture the pushed
-tip's commit id before the merge — after a `--delete-branch` fetch its change id stops resolving,
-and that commit id is what Step 8's proof still compares. Check the merge shapes the forge allows
-(`gh repo view --json squashMergeAllowed,rebaseMergeAllowed`) before you tell them to merge; if
-rebase is allowed, the no-divergence guarantee rests on squash alone. The merge is theirs:
-`gh pr merge <n> --squash --delete-branch`, or the green button with squash selected — and Step 8
-runs on their word that it happened.
-
-Step 8's proof is `jj-finish-audit pair <merge-commit> <leftover>`, invoked as
-`bash <this skill's directory>/scripts/jj-finish-audit …` from the workspace whose store it
-audits, after a `jj git fetch`: `verdict: safe-to-delete` with exit 0 is the only pass, and
-non-zero never is. The script is read-only, and the `jj bookmark delete` and `jj abandon` stay with
-the agent, one command at a time. Cold, `jj-finish-audit state` prints the inventory of
-divergence, bookmarks and workspaces and judges nothing — but a `divergent:` count above zero is
-what signals a replayed merge, and non-empty stderr means the inventory is incomplete: stop and
-report. A dirty workspace, an `@origin`-only bookmark and a repo with no `main@origin` are each a
-stop and a report, not a judgment call.
+Option 2 in jj: `jj bookmark set <name> -r @-` (create-or-move; after a squash add
+`--allow-backwards`, because the squashed change is a sibling of the old tip), then
+`jj git push -b <name>`, then the forge's PR command (`gh pr create` or equivalent).
 
 jj's push is lease-guarded by itself and has **no** force flag — not `--force`, not
-`--force-with-lease`. A rejected push means the remote moved, so fetch and resolve.
+`--force-with-lease`. A rewritten branch pushes normally; a rejected push means the remote moved,
+so fetch and resolve.
+
+PR shape (asked when a PR option is chosen): **all changes** (push as-is) or
+**squashed** — collapse to one change before pushing (the rebuild shape: `jj new <base>`,
+`jj restore --from <tip>`, `jj commit -m "<composed message>"`, shown to the human first,
+or `jj squash --from <tip> --into <first>` with the emptied changes abandoned). Never squash an
+already-open PR.
 
 No bookmark on `@` is not a reduced menu: `jj bookmark set <name> -r @-` names the work, and
 every option above starts there. The git "detached HEAD" state has no jj equivalent worth its

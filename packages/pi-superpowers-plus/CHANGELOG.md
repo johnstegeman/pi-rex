@@ -19,14 +19,6 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   "reaching the beads tools" note the prompt templates already carried (verifiers resolved 90
   `bd` calls through bash rather than the compact tools).
 
-- **`finishing-a-development-branch` finishes without surprises on a jj repo whose GitHub history
-  is squash-merged.** Option 2 offers one PR shape — push the branch's real commits and let the
-  forge squash them, because a tip squashed locally is a sibling of the old one and a rebase-merge
-  of that pair is how this repo grew divergent commits — and it names the merge as the human's.
-  A new Step 8 runs after they say the PR merged: `jj-finish-audit pair` proves tree identity
-  before anything is deleted, `jj-finish-audit state` prints the cold-start inventory, and the
-  workspace is reported and handed off instead of removed.
-
 - **The package speaks jj, not git.** pi-rex runs on jj — a wrapper directory holding a bare git
   store, with one colocated jj workspace per checkout — so every workflow instruction now names
   jj: `jj workspace add --colocate` and `jj workspace root` for `git worktree add` and `git
