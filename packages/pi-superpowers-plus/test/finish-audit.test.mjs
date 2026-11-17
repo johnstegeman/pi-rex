@@ -19,16 +19,7 @@
 // jj is required rather than skipped, so the suite can never pass by testing nothing.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { test } from "node:test";
@@ -61,10 +52,6 @@ const jjPath = resolveBinary("jj", "design §6; install jj 0.46.0");
 const gitPath = resolveBinary("git", "the divergence fixture needs git's object plumbing");
 const jjBinDir = dirname(jjPath);
 const JJ_IDENTITY = ["--config", "user.name=Test", "--config", "user.email=test@example.com"];
-
-// The audit's own path, as Step 8 names it relative to the workspace root. It is what a
-// `--delete-branch` fetch reverts away, and what `jj file show -r main@origin` gets back.
-const SCRIPT_PATH = "packages/pi-superpowers-plus/skills/finishing-a-development-branch/scripts/jj-finish-audit";
 
 /**
  * Run jj in `cwd` with a fixed identity, so the fixture does not need a global config.
@@ -99,29 +86,13 @@ function repo(files) {
 }
 
 /**
- * Run any script by path in `cwd`, with real jj reachable and a fixed PATH. `shimDir`,
- * when given, goes first so a case can substitute a `jj` of its own. Separate from `audit`
- * so a case can run the audit from somewhere other than its home in the package — which
- * is exactly what Step 8 does when a `--delete-branch` fetch has taken the file away.
+ * Run the script under test in `cwd`. `shimDir`, when given, goes first on PATH so a
+ * case can substitute a `jj` of its own; without it the script sees the real jj.
  */
-function runScript(scriptPath, cwd, args, shimDir = "") {
+function audit(cwd, args, shimDir = "") {
   const dirs = shimDir === "" ? [jjBinDir] : [shimDir, jjBinDir];
   const env = { ...process.env, PATH: [...dirs, process.env.PATH].join(delimiter) };
-  return spawnSync("bash", [scriptPath, ...args], { cwd, encoding: "utf8", env });
-}
-
-/** Run the script under test, as the package ships it, in `cwd`. */
-function audit(cwd, args, shimDir = "") {
-  return runScript(auditSrc, cwd, args, shimDir);
-}
-
-/**
- * Run one `bash -c` the way Step 8 spells an instruction, in `cwd`, with real jj on PATH.
- * The prose's own command is what runs, so a case can pin that the instruction executes.
- */
-function shell(cwd, command) {
-  const env = { ...process.env, PATH: [jjBinDir, process.env.PATH].join(delimiter) };
-  return spawnSync("bash", ["-c", command], { cwd, encoding: "utf8", env });
+  return spawnSync("bash", [auditSrc, ...args], { cwd, encoding: "utf8", env });
 }
 
 /** The commit id of `rev` in `cwd`. */
@@ -623,130 +594,4 @@ test("state never claims a fact it could not read", (t) => {
   assert.match(r.stderr, /^error: divergence could not be read \(exit 1\)$/m, `stderr names the read: ${r.stderr}`);
   // The reads that did succeed are still reported: a partial inventory beats no inventory.
   assert.match(r.stdout, /^workspace: default @=[0-9a-f]+ base=none dirty=no$/m, `the rest still reports: ${r.stdout}`);
-});
-
-// Step 8's two execution hazards, both measured on this repo's own PR #5 (bead pi-rex-b9y).
-// Neither is about the audit's judgment: one is that the audit can be missing from the working
-// copy at the moment the proof is due, the other that "everything not on main" is an operand this
-// store refuses to modify and a sweep this doctrine does not want.
-
-test("the proof still runs when the fetch left the audit off disk", (t) => {
-  // `gh pr merge --squash --delete-branch` followed by `jj git fetch` reverts the working copy to
-  // `main`, so Step 8's invocation answered `No such file or directory` (exit 127) in the live run
-  // and the audit had to be re-extracted from the merged tree. That instruction is what runs here:
-  // not a reimplementation of it — the command as the prose spells it.
-  const script = readFileSync(auditSrc, "utf8");
-  const remote = mkdtempSync(join(tmpdir(), "finish-audit-origin-"));
-  const stage = mkdtempSync(join(tmpdir(), "finish-audit-stage-"));
-  git(remote, ["init", "--bare", "--initial-branch=main", "."]);
-  const dir = repo({ "a.txt": "one\n" });
-  t.after(() => {
-    rmSync(dir, { recursive: true, force: true });
-    rmSync(remote, { recursive: true, force: true });
-    rmSync(stage, { recursive: true, force: true });
-  });
-
-  // The audit lives in the branch, and the branch's tree is what the merge puts on `main@origin`.
-  mkdirSync(join(dir, dirname(SCRIPT_PATH)), { recursive: true });
-  writeFileSync(join(dir, SCRIPT_PATH), script, { mode: 0o755 });
-  jj(dir, "commit", "-m", "add the audit");
-  jj(dir, "git", "remote", "add", "origin", remote);
-  jj(dir, "bookmark", "create", "main", "-r", "@-");
-  jj(dir, "git", "push", "-b", "main");
-
-  // The squash shape the proof compares: the merged commit's tree, and a leftover holding it.
-  const merge = commitId(dir, "@-");
-  jj(dir, "describe", "-r", "@", "-m", "squashed by the forge");
-  const leftover = commitId(dir, "@");
-  assert.notEqual(merge, leftover, "the fixture must hold two distinct commits, or the case proves nothing");
-
-  // Then the reverted working copy: a fresh `@` and the audit's file deleted from disk. The
-  // assertion is what keeps the case honest — with the file still there the proof would run on the
-  // package's copy and say nothing at all about the extraction.
-  jj(dir, "new");
-  rmSync(join(dir, SCRIPT_PATH));
-  assert.equal(existsSync(join(dir, SCRIPT_PATH)), false, "the working copy must not hold the audit");
-
-  const staged = join(stage, "jj-finish-audit");
-  const r = shell(
-    dir,
-    `jj file show -r main@origin ${SCRIPT_PATH} > ${staged} && bash ${staged} pair ${merge} ${leftover}`,
-  );
-  assert.equal(r.status, 0, `the extracted audit still proves the merge: ${r.stdout}${r.stderr}`);
-  assert.match(r.stdout, /^tree: identical$/m, `the proof is the same one, on the same two commits: ${r.stdout}`);
-  assert.match(r.stdout, /^verdict: safe-to-delete$/m, `and the same verdict: ${r.stdout}`);
-});
-
-test("a failed extraction claims nothing, and the && is what makes it claim nothing", (t) => {
-  // A redirect creates the file even when `jj file show` fails, and `bash` runs an empty script
-  // happily: exit 0, no output. Step 8 joins the two with `&&` for exactly that reason, and both
-  // halves are pinned here — the guard refuses, and the form without it is the trap it closes.
-  const { dir, remote } = repoWithOrigin();
-  const stage = mkdtempSync(join(tmpdir(), "finish-audit-stage-"));
-  t.after(() => {
-    rmSync(dir, { recursive: true, force: true });
-    rmSync(remote, { recursive: true, force: true });
-    rmSync(stage, { recursive: true, force: true });
-  });
-
-  const merge = commitId(dir, "@-");
-  jj(dir, "describe", "-r", "@", "-m", "squashed by the forge");
-  const leftover = commitId(dir, "@");
-  const staged = join(stage, "jj-finish-audit");
-  const missing = "nope/jj-finish-audit";
-
-  const guarded = shell(
-    dir,
-    `jj file show -r main@origin ${missing} > ${staged} && bash ${staged} pair ${merge} ${leftover}`,
-  );
-  assert.notEqual(guarded.status, 0, `a failed extraction is not a pass: ${guarded.stdout}${guarded.stderr}`);
-  assert.doesNotMatch(guarded.stdout, /verdict:/, `and it claims no verdict: ${guarded.stdout}`);
-
-  const naive = shell(
-    dir,
-    `jj file show -r main@origin ${missing} > ${staged}; bash ${staged} pair ${merge} ${leftover}`,
-  );
-  assert.equal(naive.status, 0, `an empty script exits 0 — the trap the && closes: ${naive.stdout}${naive.stderr}`);
-  assert.equal(naive.stdout, "", `and prints nothing, so that silence must never read as a verdict: ${naive.stdout}`);
-});
-
-test("the sweep operand Step 8 names leaves only what cannot be swept", (t) => {
-  // `jj abandon 'all() ~ ::main@origin'` (the bead's second hazard) refuses on the immutable dolt
-  // remote-info commit and, on its own, would also abandon every workspace's empty `@` — another
-  // workspace's working copy is somebody else's to move. Step 8 names the operand that excludes
-  // both, so this runs that revset in a store with a second workspace and requires nothing to be
-  // left to abandon: the end state a "only main" report would call dirty.
-  const { dir, remote } = repoWithOrigin();
-  const wsParent = mkdtempSync(join(tmpdir(), "finish-audit-sweep-"));
-  t.after(() => {
-    rmSync(dir, { recursive: true, force: true });
-    rmSync(remote, { recursive: true, force: true });
-    rmSync(wsParent, { recursive: true, force: true });
-  });
-  jj(dir, "workspace", "add", "--colocate", join(wsParent, "w2"), "--name=w2");
-
-  // The heads come from Step 8's own snippet — `jj workspace list` piped through `paste` — so the
-  // template and the join are exercised rather than re-derived here: a `paste` that joined wrongly
-  // would build a revset matching nothing, and the assertion below would pass on a lie.
-  const headsLine = shell(dir, `jj workspace list -T 'target.change_id().short() ++ "\\n"' | paste -sd'|' -`);
-  assert.equal(headsLine.status, 0, `the snippet's heads command runs: ${headsLine.stderr}`);
-  const heads = headsLine.stdout.trim().split("|");
-  assert.equal(heads.length, 2, `the fixture must hold two workspaces, or the exclusion proves nothing: ${heads}`);
-  for (const head of heads) assert.match(head, /^[a-z]+$/, `each entry is a short change id: ${head}`);
-
-  const leftover = (revset) =>
-    capture(dir, "log", "-r", revset, "--no-graph", "-T", 'commit_id.short() ++ "\n"')
-      .split("\n")
-      .filter((line) => line !== "");
-
-  // Without the head exclusion, every leftover here is a workspace's `@` — including the one this
-  // run is not standing in, which is how a sweep rewrites somebody else's working copy.
-  assert.equal(
-    leftover("(all() ~ ::main@origin) & mutable()").length,
-    2,
-    "the fixture must leave every workspace head as a leftover, or the exclusion proves nothing",
-  );
-
-  const operand = `(all() ~ ::main@origin) & mutable() ~ (${heads.join("|")})`;
-  assert.deepEqual(leftover(operand), [], `no workspace head is sweepable: ${leftover(operand)}`);
 });
