@@ -63,7 +63,7 @@ Expected: PASS
 
 - [ ] **Step 5: Commit through the vcs tool**
 
-`vcs({ verb: "commit", where: "<workspace>", message: "feat(scope): add specific feature" })`
+`await tools.vcs({ verb: "commit", where: "<workspace>", message: "feat(scope): add specific feature" })`
 — from a codemode script, like the `beads_*` tools. It records everything the workspace
 holds, so there is nothing to stage by hand, and its result names the commit it made.
 

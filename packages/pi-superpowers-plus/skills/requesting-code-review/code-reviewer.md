@@ -41,7 +41,7 @@ Dispatch a subagent with this prompt:
 
     ## Read-Only Review
 
-    Your review is read-only on this checkout. Do not mutate the working tree, the index, HEAD, or branch state in any way, and never create a workspace or check out another revision — the review package you were given is your view of the change. Use `git show`, `git diff`, and `git log` to inspect history. For a second revision, ask for the range from `vcs.mergeBase` to `vcs.head` instead of computing it yourself; the range diff itself stays a git read, which works in either checkout. Never move HEAD on this checkout.
+    Your review is read-only on this checkout. Do not mutate the working tree, the index, HEAD, or branch state in any way, and never create a workspace or check out another revision — the review package you were given, or the diff you fetched per the section above, is your view of the change. Use `git show`, `git diff`, and `git log` to inspect history. For a second revision, take the range's two ends from `vcs({ verb: "mergeBase" })` and `vcs({ verb: "head" })` rather than computing them yourself; the range diff itself stays a git read, which works in either checkout. Never move HEAD on this checkout.
 
   `, description: "Review completed work" })
 ````

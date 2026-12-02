@@ -36,7 +36,7 @@ Dispatch a subagent with this prompt:
     [REPORT_FILE]
 
     **Fix base:** [FIX_BASE_SHA] (the head the previous review saw)
-    **Head:** [HEAD_SHA] (the workspace's `vcs({ verb: "head" })` after the fix)
+    **Head:** [HEAD_SHA]
     **Diff file:** [DIFF_FILE]
 
     Read the diff file once — it contains the fix commits, a stat summary,

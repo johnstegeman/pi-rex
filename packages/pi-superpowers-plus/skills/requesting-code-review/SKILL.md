@@ -34,9 +34,10 @@ Call `set_phase({ phase: "development" })` — code review is still the developm
 ## How to Request
 
 **1. Get the range from the vcs tool** (`vcs` has codemode exposure too, like the `beads_*` tools):
-```
-BASE_SHA = vcs({ verb: "mergeBase" }).mergeBase   # the branch point, resolved by the module
-HEAD_SHA = vcs({ verb: "head" }).head.id          # the commit the work sits on
+```bash
+# branch point. The module prefers origin/main, then main, and refuses loudly when neither resolves.
+BASE_SHA=await tools.vcs({ verb: "mergeBase" })
+HEAD_SHA=await tools.vcs({ verb: "head" })   # { head: { id } }
 ```
 
 Inside `/skill:subagent-driven-development`, pass the per-task BASE recorded before the implementer was dispatched — never `HEAD~1`, which drops all but the last commit of a multi-commit task.
@@ -68,7 +69,7 @@ Dispatch a `code-reviewer` subagent, filling the template at [code-reviewer.md](
 You: Let me request code review before proceeding.
 
 BASE_SHA=$TASK_BASE   # the per-task base recorded before the implementer was dispatched
-HEAD_SHA=vcs({ verb: "head" }).head.id
+HEAD_SHA=await tools.vcs({ verb: "head" })
 
 [Dispatch code reviewer subagent]
   DESCRIPTION: Added verifyIndex() and repairIndex() with 4 issue types
