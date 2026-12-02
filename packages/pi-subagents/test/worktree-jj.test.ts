@@ -194,14 +194,23 @@ describe.skipIf(JJ === undefined)("worktree isolation in a real jj checkout", ()
 
     const note = await closureNote(pi, repoDir, result.workspace!, "");
     expect(note).toContain(`Changes saved to bookmark \`${result.workspace}\``);
-    expect(note).toContain("jj rebase");
+    expect(note).toContain(`\`vcs land merge\` and ref \`${result.workspace}\``);
+    // A rebase is named nowhere: it would rewrite the commit this note just named.
+    expect(note).not.toContain("rebase");
     expect(note).not.toMatch(/git merge/);
 
-    // The step is real jj: the note's own rebase runs in this repo, against the bookmark the
-    // teardown left behind.
-    jj(repoDir, "rebase", "-b", result.workspace!, "-d", "@");
-    expect(jj(repoDir, "log", "--no-graph", "-r", "pi-agent-jj-closure", "-T", "description")).toContain(
-      "jj closure work",
+    // The fallback the note spells, run for real in this repo: a merge commit whose parents are
+    // the base checkout's head and the item, the bookmark moved onto it, then an empty working copy
+    // above it. `@` of this repo is its empty working-copy commit, so the head is `@-`.
+    const baseHead = jj(repoDir, "log", "--no-graph", "-r", "@-", "-T", "commit_id");
+    jj(repoDir, "new", baseHead, result.workspace!);
+    jj(repoDir, "bookmark", "set", "landed", "-r", "@");
+    jj(repoDir, "new");
+    // The work is in the landed tree, and the name the teardown reported still names the item's
+    // **own** commit — which is the property a rebase would have destroyed.
+    expect(jj(repoDir, "file", "list", "-r", "landed")).toContain("closure.txt");
+    expect(jj(repoDir, "log", "--no-graph", "-r", result.workspace!, "-T", "description")).toContain(
+      "pi-agent: jj closure work",
     );
   });
 

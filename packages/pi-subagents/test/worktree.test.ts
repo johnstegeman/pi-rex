@@ -630,10 +630,17 @@ describe("closure note", () => {
     const note = describeClosure(at("jj", "feat"), "pi-agent-a");
 
     expect(note).toContain("Changes saved to bookmark `pi-agent-a`");
-    // The landing step: rebase the bookmark's work onto this workspace's working copy, then move
-    // the bookmark that is checked out here onto the rebased commit.
-    expect(note).toContain("`jj rebase -b pi-agent-a -d @`");
-    expect(note).toContain("`jj bookmark set feat -r pi-agent-a`");
+    // The landing step is the verb, with the ref this note just named: `land merge` takes exactly
+    // that. A rebase would not be the same operation — it rewrites the commit this note names, so
+    // the id the implementer reported would stop pointing at anything — so it is not offered, by
+    // name or as the fallback.
+    expect(note).toContain("`vcs land merge` and ref `pi-agent-a`");
+    expect(note).not.toContain("rebase");
+    // The manual fallback spells the same merge for a human at a shell: a merge commit on the base
+    // checkout's head, the bookmark moved onto it, then an empty working copy above it.
+    expect(note).toContain("`jj new <base-head> pi-agent-a`");
+    expect(note).toContain("`jj bookmark set feat -r @`");
+    expect(note).toContain("`jj new`");
     // The obligation carried out of Task 9's review: a jj developer is never handed a git command.
     expect(note).not.toMatch(/git merge/);
     expect(note).not.toContain("branch");
@@ -643,9 +650,11 @@ describe("closure note", () => {
     const note = describeClosure(at("jj"), "pi-agent-a");
 
     expect(note).toContain("Changes saved to bookmark `pi-agent-a`");
-    expect(note).toContain("`jj rebase -b pi-agent-a -d @`");
-    expect(note).toContain("point a bookmark at the rebased commit");
+    expect(note).toContain("`vcs land merge` and ref `pi-agent-a`");
+    expect(note).toContain("`jj new <base-head> pi-agent-a`");
+    expect(note).toContain("point a bookmark at the merge commit");
     expect(note).not.toMatch(/git merge/);
+    expect(note).not.toContain("rebase");
   });
 
   it("renders the checkout it was given, from pi-vcs's status", async () => {

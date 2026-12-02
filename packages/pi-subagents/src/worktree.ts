@@ -26,8 +26,8 @@
  *   - **The next step is written in the developer's own VCS.** The result line telling a human how
  *     to use the work outlives the copy, so it cannot be a fixed string: a jj developer told to
  *     `git merge` is told to run a command their checkout does not have. `describeClosure` renders
- *     it from the module's `status` — the branch and merge on git, the bookmark and the rebase on
- *     jj (`closureNote` is the caller-side half that reads the status).
+ *     it from the module's `status` — the branch and merge on git, the bookmark and pi-vcs's own
+ *     landing verb on jj (`closureNote` is the caller-side half that reads the status).
  *
  * A copy is created **unprovisioned** (`provision: false`): the five sequential installs a lockfile
  * in five packages would cost run inside `workspace.new`, while a subagent's pool slot is held,
@@ -260,21 +260,34 @@ async function holdsNoWork(exec: Exec, worktree: WorktreeInfo): Promise<boolean>
  * is derived from pi-vcs's `status` of the checkout the work came from:
  *
  *   - git: the branch, and the merge that brings it into what is checked out here;
- *   - jj: the bookmark, and the two steps that do the same job in jj — rebase the bookmark's work
- *     onto this workspace's working copy (`@`), then move the bookmark checked out here onto the
- *     rebased commit. `status.branch` is where that second name comes from; when nothing is
- *     checked out, the step says to point a bookmark at it rather than inventing a name.
+ *   - jj: the bookmark, and the verb that lands it — `vcs land merge` with the ref this note
+ *     names, which is exactly the `ref` that verb takes. A one-line manual fallback spells the
+ *     same thing for a human at a shell, because the alternative that used to be spelled here
+ *     (`jj rebase -b <name> -d @`) is not the same operation: it **rewrites** the commit this note
+ *     has just named, so the id the implementer reported stops pointing at anything, and it leaves
+ *     the item's bookmark on the head it rebased onto, so `main` then names the item rather than
+ *     the merged result. `jj new <base-head> <name>` is a merge commit: the note's name keeps
+ *     naming the item's own commit. `status.branch` is where the name the fallback advances comes
+ *     from; when nothing is checked out, it says to point a bookmark at the merge commit rather
+ *     than inventing one.
  *
- * Nothing is guessed: a value the module did not report is described as absent.
+ * Nothing is guessed: a value the module did not report is described as absent, and `<base-head>`
+ * stays a placeholder because the commit that checkout is on is a question for the human's own
+ * checkout, not for this sentence.
  */
 export function describeClosure(at: VcsStatus, name: string, repoNote = ""): string {
   if (at.vcs === "git") {
     return `Changes saved to branch \`${name}\`${repoNote}. Merge with: \`git merge ${name}\``;
   }
   const move = at.branch === undefined
-    ? "then point a bookmark at the rebased commit"
-    : `then \`jj bookmark set ${at.branch} -r ${name}\``;
-  return `Changes saved to bookmark \`${name}\`${repoNote}. Bring it in with: \`jj rebase -b ${name} -d @\`, ${move}.`;
+    ? "then point a bookmark at the merge commit (`jj bookmark set <bookmark> -r @`)"
+    : `then \`jj bookmark set ${at.branch} -r @\``;
+  return (
+    `Changes saved to bookmark \`${name}\`${repoNote}. Land it with \`vcs land merge\` and ref ` +
+    `\`${name}\` — or by hand in the checkout main lives in: \`jj new <base-head> ${name}\` (a merge ` +
+    `commit, where <base-head> is the commit that checkout is on), ${move}, then \`jj new\` to leave ` +
+    "the checkout empty above the landed work"
+  );
 }
 
 /**

@@ -1003,7 +1003,7 @@ describe("AgentManager — isolation: worktree fails loud, no silent fallback", 
   /**
    * The sentence appended to a finished isolated agent's result. It is the only place a human is
    * told what to do with the work now that the copy is gone, and the copy's VCS decides what that
-   * sentence can say: on git a branch and `git merge`, on jj a bookmark and a rebase. A jj
+   * sentence can say: on git a branch and `git merge`, on jj a bookmark and pi-vcs's landing verb. A jj
    * developer handed `git merge` is the defect Task 9's review carried into this one.
    */
   describe("the closure note appended to an isolated agent's result", () => {
@@ -1057,7 +1057,8 @@ describe("AgentManager — isolation: worktree fails loud, no silent fallback", 
       const result = await runWithClosure(at("jj", "feat-0qhx"));
 
       expect(result).toContain("Changes saved to bookmark `pi-agent-a`");
-      expect(result).toContain("`jj rebase -b pi-agent-a -d @`");
+      expect(result).toContain("`vcs land merge` and ref `pi-agent-a`");
+      expect(result).not.toContain("rebase");
       expect(result).not.toMatch(/git merge/);
     });
   });
@@ -1131,7 +1132,9 @@ describe("AgentManager — isolation: worktree fails loud, no silent fallback", 
     await record.promise;
 
     expect(record.status).toBe("stopped");
-    expect(record.error).toBe("its work was saved as `pi-agent-a`");
+    // The pointer stands alone under `Error:` here, so it carries its own sentence — a lowercase
+    // "its work was saved as" read as the tail of something that was never written.
+    expect(record.error).toBe("the run stopped; its work was saved as `pi-agent-a`");
     expect(record.error).not.toContain("the run failed");
     expect(record.result).toContain("Changes saved to branch `pi-agent-a`.");
   });
