@@ -147,6 +147,11 @@ Enforced in two layers, so a future edit cannot quietly reintroduce the problem:
    `git merge <x>` offered to a human as the next step. Prose is the half a subcommand list
    cannot see.
 
+**Scan set.** The guard reads skills, agent templates, model-facing prose in `packages/*/src`
+(prompt strings, tool descriptions), and non-test scripts. It does **not** read test files or
+fixtures: `packages/pi-subagents/test` builds real git repos on purpose (about 100 `git` mentions),
+and a guard that forbade that would rewrite the fixtures rather than the product.
+
 ## `packages/pi-vcs`
 
 One importable module (dependency-injected `exec`, so unit tests need no VCS) plus one extension
@@ -164,6 +169,7 @@ registering a codemode tool, following pi-beads' shape: `main`/`exports` = `./sr
 | `changed(where)` | `status --porcelain --no-optional-locks` | `jj diff --from @- --to @ --name-only` | teardown lost-work guard, dirty-start check |
 | `commit(message, where)` | `add -A` + `commit --no-verify` | `jj commit -m` | implementer prompts, wave-parallel |
 | `head(where)` → `{vcs, id, changeId?}` | `rev-parse HEAD` | `jj log -r @- -T commit_id` + change id | SDD ledger / BASE |
+| `mergeBase(where)` → revision | `merge-base <base-rev> HEAD` (`origin/main`, else `main`) | `jj log -r 'heads(::@- & bookmarks("main") | trunk())'` — one revision, resolved by the module | review path ranges, `land`'s merge target, wave N+1 base |
 | `land(outcome, …)` | merge / push+PR / squash recipes | bookmark set + `jj git push -b` / rebase / squash | finishing skill |
 
 `land`'s four outcomes, each with a git recipe and a jj recipe: **merge locally**, **push + PR**
@@ -175,9 +181,21 @@ is the module's job.
 
 ### `status` returns `{vcs, root, base}` — the shared contract
 
-`base = <root>/main` when that workspace exists, else `<root>`. This is rex-config's convention and
-this epic adopts it verbatim, because `land` and the finishing skill need to know where `main` is,
-and so does a wave's next-item base.
+`base` is a **directory**, not a revision: `base = <root>/main` when that workspace exists, else
+`<root>`. This is rex-config's convention and this epic adopts it verbatim.
+
+It is not enough on its own, and the doc says so here rather than leaving it to be discovered: this
+repo's own checkouts are **linked worktrees** (`feat-0qhx`), where `main` is a sibling directory and
+`<root>/main` never exists — so the rule alone would name the feature checkout as its own base.
+Resolution order is therefore: **the main worktree of the common git dir** (`git worktree list
+--porcelain`, the entry flagged main/bare) → `<root>/main` (rex-config's wrapper layout) → `<root>`.
+rex-config's rule is the wrapper case of this one, so the two never disagree on the shapes either
+repo tests.
+
+A **revision** for a range never comes from `base`. `mergeBase(where)` resolves it (git:
+`merge-base <base-rev> HEAD`; jj: the module's own revset), and that is what the review path and
+`land` consume. Conflating the two was the builder check's first question, and the answer is two
+fields, not one.
 
 The same rules rex-config states and this module must match:
 
@@ -200,6 +218,26 @@ rex-config fetches this at a **pinned commit with a sha256 check**. A pin is del
 the repos independent (a pi-rex commit cannot redden rex-config's suite), and the check catches a
 divergent copy the moment either side bumps.
 
+## How pi-subagents reaches pi-vcs
+
+There are no npm workspaces in this repo and no cross-package import anywhere today, while
+`packages/pi-subagents` has `rootDir: "src"`, a `dist` build and its own gate — so a bare relative
+import would fail its typecheck and reshape its published `dist`.
+
+**Decision:** `packages/pi-subagents` declares `"pi-vcs": "file:../pi-vcs"` in `dependencies` and
+imports `pi-vcs` by name; the root `package.json` mirrors the same `file:` entry, which is what
+`scripts/ci/check-deps-mirror.mjs` requires. If the mirror gate rejects a `file:` range, the fallback
+is a relative import plus `"include": ["src/**/*.ts", "../pi-vcs/src/**/*.ts"]` and a `rootDir` of
+`"."` in pi-subagents' tsconfig — a build-layout change, which is why it is second.
+
+## The model-facing surface
+
+The codemode tool exposes the read verbs and the ones the flow needs mid-task — `status`, `changed`,
+`head`, `mergeBase`, `workspace.new`, `workspace.rm`, `commit`. **`land` is not in it.** Landing
+rewrites history or pushes it, and the human chooses the outcome in the finishing flow; the skill
+prints the four outcomes, the human picks, and the flow calls `land` with that outcome already
+decided. An agent that could call `land` could push a branch a human never approved.
+
 ## Change map
 
 | surface | today | after |
@@ -210,7 +248,7 @@ divergent copy the moment either side bumps.
 | `pi-subagents/src/agent-manager.ts:1187` | result string "Changes saved to branch `X`. Merge with: `git merge X`" | derived from the module: git names the branch and the merge command, jj names the workspace/bookmark and the rebase step |
 | `skills/using-git-worktrees/` (9 + 3 refs) | GIT_DIR/GIT_COMMON detect, `git worktree add -b`, detached-HEAD reporting | renamed **`using-isolated-workspaces`**: Step 0 = `vcs.status`, Step 1 = `vcs.workspace.new`, branch-state reporting dropped |
 | `skills/finishing-a-development-branch/SKILL.md` (16) + refs | checkout/merge/push/reset/worktree remove | outcomes only; each executed by `vcs.land` |
-| `skills/requesting-code-review/code-reviewer.md:42` (and `re-review-prompt.md`) | reviewer runs `git worktree add /tmp/review-[SHA] [SHA]`, range from `git merge-base origin/main HEAD` | no worktree in the review path (the review package is already mandatory); range from `vcs.head`/`vcs.base`; the range diff stays git |
+| `skills/requesting-code-review/code-reviewer.md:42` (and `re-review-prompt.md`) | reviewer runs `git worktree add /tmp/review-[SHA] [SHA]`, range from `git merge-base origin/main HEAD` | no worktree in the review path (the review package is already mandatory); the range ends at `vcs.head` and starts at `vcs.mergeBase`; the range diff itself stays git |
 | SDD `scripts/review-package` (4), `sdd-workspace` (2) | `git rev-parse` + ranges | **no change** once commits go through `vcs.commit` |
 | SDD `scripts/wave-parallel.js` (3) | N implementers commit to one shared branch, `$(git rev-parse HEAD)` | one workspace per item, item base from `vcs.head`, per-item gate prefixed `cd '<ws>' && ` (a child's gate otherwise runs in the controller's cwd) |
 | `writing-plans/reference/task-template.md` (2), `verification-before-completion` (1) | `git add`/`git commit` steps | `vcs.commit` |
@@ -260,6 +298,17 @@ These are calls, not agreements — check them while reading:
 5. **The guard's fail set is split by intent**, resolving the bead's "fails on any `git`
    subcommand" (which would fail the SDD ranges the bead keeps as git): mutating git and any `jj`
    outside pi-vcs fail; read-only git is allowed; prose is caught by a second, phrase-level lint.
+6. **`base` is a directory, a range's revision is `mergeBase`'s job** — two fields, because a
+   range needs a revision and `land` needs a directory. Base resolution order is main worktree
+   → `<root>/main` → `<root>`, which makes rex-config's rule the wrapper case of the same rule.
+7. **pi-subagents takes a `file:../pi-vcs` dependency**, mirrored at root, rather than a relative
+   import — the repo has no workspaces and pi-subagents builds to `dist`.
+8. **`land` is not exposed to agents.** The tool carries reads plus workspace create/remove and
+   `commit`; the finishing flow calls `land` after the human picks an outcome.
+9. **The guard does not scan tests or fixtures** — `pi-subagents/test` builds real git repos on
+   purpose, and rewriting those fixtures is not what this epic is for.
+10. **`status` growing a sixth field is expected** (`dirty`, `worktree`), and the five contract
+    fields shared with rex-config are `vcs`, `root`, `base`, and those two.
 
 ## What is left to the builder
 
