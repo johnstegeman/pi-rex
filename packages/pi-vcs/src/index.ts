@@ -41,7 +41,7 @@ export type { VcsHead } from "./head.ts";
 export { mergeBase } from "./mergeBase.ts";
 export { provisionWorkspace } from "./provision.ts";
 export { commit } from "./commit.ts";
-export type { CommitOptions } from "./commit.ts";
+export type { CommitOptions, CommitResult } from "./commit.ts";
 export { prune, workspaceNew, workspaceRm } from "./workspace.ts";
 export type { WorkspaceInfo, WorkspaceNewOptions } from "./workspace.ts";
 export { VCS_VERBS, registerVcsTool } from "./tool.ts";

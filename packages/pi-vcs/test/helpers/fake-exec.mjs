@@ -16,7 +16,10 @@ export function fakeExec(table) {
   const calls = [];
   const exec = async (cmd, argv, opts) => {
     const key = [cmd, ...argv].join(" ");
-    calls.push({ line: key, cwd: opts?.cwd });
+    // `timeoutMs` is recorded too: a command run with no bound is a hang waiting to happen (an
+    // install inside workspace creation holds a pool slot), so "was it bounded" is part of the
+    // interface a test has to be able to see.
+    calls.push({ line: key, cwd: opts?.cwd, timeoutMs: opts?.timeoutMs });
     const hit = table[key];
     if (hit === undefined) throw new Error("unexpected command: " + key);
     return { code: 0, stdout: "", stderr: "", ...hit };

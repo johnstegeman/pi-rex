@@ -18,7 +18,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { VcsError, provisionWorkspace } from "../src/index.ts";
+import { TIMEOUT_EXIT, VcsError, provisionWorkspace } from "../src/index.ts";
 import { fakeExec, lines } from "./helpers/fake-exec.mjs";
 
 /**
@@ -37,6 +37,13 @@ function tree(t, files) {
   return root;
 }
 
+/**
+ * The recorded calls reduced to what most of these tests are about — the command line and the
+ * directory it ran in. The timeout is pinned once, in its own test below, so a test that only cares
+ * about "which install ran where" does not have to repeat the bound.
+ */
+const where = (calls) => calls.map(({ line, cwd }) => ({ line, cwd }));
+
 test("a package-lock.json is provisioned with npm ci, in its own directory", async (t) => {
   const root = tree(t, { "pkg/package.json": "{}", "pkg/package-lock.json": "{}" });
   const { exec, calls } = fakeExec({ "npm ci": {} });
@@ -45,7 +52,7 @@ test("a package-lock.json is provisioned with npm ci, in its own directory", asy
   // Exactly one command, with the lockfile's directory as its cwd: `calls` is deep-equal to a
   // one-element list so a second install (or one run from the workspace root) fails the test
   // instead of hiding behind an `includes`.
-  assert.deepEqual(calls, [{ line: "npm ci", cwd: join(root, "pkg") }]);
+  assert.deepEqual(where(calls), [{ line: "npm ci", cwd: join(root, "pkg") }]);
 });
 
 test("each lockfile picks its own install command", async (t) => {
@@ -64,7 +71,7 @@ test("each lockfile picks its own install command", async (t) => {
     const root = tree(t, files);
     const { exec, calls } = fakeExec({ [command]: {} });
     assert.deepEqual(await provisionWorkspace(exec, root), [line], `${command} was not chosen`);
-    assert.deepEqual(calls, [{ line: command, cwd: join(root, "pkg") }], `${command} ran in the wrong place`);
+    assert.deepEqual(where(calls), [{ line: command, cwd: join(root, "pkg") }], `${command} ran in the wrong place`);
   }
 });
 
@@ -107,7 +114,7 @@ test("nested packages are each provisioned, in sorted order by relative path", a
     "npm ci in alpha/deep",
     "npm ci in zeta",
   ]);
-  assert.deepEqual(calls, [
+  assert.deepEqual(where(calls), [
     { line: "yarn install --immutable", cwd: join(root, "alpha") },
     { line: "npm ci", cwd: join(root, "alpha", "deep") },
     { line: "npm ci", cwd: join(root, "zeta") },
@@ -119,7 +126,7 @@ test("the workspace root itself is provisioned as \".\"", async (t) => {
   const { exec, calls } = fakeExec({ "npm ci": {} });
 
   assert.deepEqual(await provisionWorkspace(exec, root), ["npm ci in ."]);
-  assert.deepEqual(calls, [{ line: "npm ci", cwd: root }]);
+  assert.deepEqual(where(calls), [{ line: "npm ci", cwd: root }]);
 });
 
 test("node_modules, .git, .jj, .venv, dist, build and target are not walked", async (t) => {
@@ -175,4 +182,31 @@ test("a failing install stops the walk, so later packages are not installed over
 
   await assert.rejects(() => provisionWorkspace(exec, root), (error) => error instanceof VcsError);
   assert.deepEqual(lines(calls), ["npm ci"]);
+});
+
+test("every install is bounded by a timeout — a stalled install must not hold a slot forever", async (t) => {
+  // Provisioning happens inside workspace creation, which happens while a subagent's pool slot is
+  // held. An install with no timeout could hold that slot for the rest of the session, and nothing
+  // upstream would ever interrupt it. 15 minutes is the bound; the literal is asserted so lowering
+  // it is a visible edit rather than a quiet policy change.
+  const root = tree(t, { "package-lock.json": "", "package.json": "{}" });
+  const { exec, calls } = fakeExec({ "npm ci": {} });
+
+  await provisionWorkspace(exec, root);
+
+  assert.equal(calls[0].line, "npm ci");
+  assert.equal(calls[0].timeoutMs, 15 * 60 * 1000);
+});
+
+test("an install that hits its timeout is reported as the existing 124 failure", async (t) => {
+  // The bound produces TIMEOUT_EXIT (124), not a special case: the failure text already says
+  // "exited 124", which is what every other bounded command in this package says.
+  const root = tree(t, { "package-lock.json": "", "package.json": "{}" });
+  const { exec } = fakeExec({ "npm ci": { code: TIMEOUT_EXIT, stderr: "" } });
+
+  await assert.rejects(
+    () => provisionWorkspace(exec, root),
+    (error) =>
+      error instanceof VcsError && /npm ci in \. failed/.test(error.message) && /exited 124/.test(error.message),
+  );
 });

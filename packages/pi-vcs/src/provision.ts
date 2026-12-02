@@ -61,6 +61,19 @@ const SKIPPED = new Set(["node_modules", ".git", ".jj", ".venv", "dist", "build"
 
 const MANIFEST = "package.json";
 
+/**
+ * How long one install may take — 15 minutes.
+ *
+ * Provisioning runs inside workspace creation, i.e. while a subagent's pool slot is held, so an
+ * install that stalls (a registry that never answers, an `npm ci` prompting for something it cannot
+ * ask for) would otherwise hold the slot for the rest of the session with no timeout at all. The
+ * bound is generous on purpose — a large monorepo's cold `npm ci` takes minutes — and it is one
+ * number for every installer rather than a per-command table: the failure mode is a hang, not a
+ * slow install, and 15 minutes is far past any of them. A run that hits it comes back as
+ * `TIMEOUT_EXIT` (124), which the existing failure path already reports as "exited 124".
+ */
+const INSTALL_TIMEOUT_MS = 15 * 60 * 1000;
+
 /** One directory to install in, and how it is named in the answer. */
 interface Install {
   dir: string;
@@ -81,7 +94,10 @@ export async function provisionWorkspace(exec: Exec, dir: string): Promise<strin
   const installed: string[] = [];
   for (const install of plan(root)) {
     const label = install.argv.slice(0, 2).join(" ");
-    const result = await exec(install.argv[0], install.argv.slice(1), { cwd: install.dir });
+    const result = await exec(install.argv[0], install.argv.slice(1), {
+      cwd: install.dir,
+      timeoutMs: INSTALL_TIMEOUT_MS,
+    });
     if (result.code !== 0) {
       // Both paths, on purpose: the relative one matches the answer's own vocabulary ("npm ci in
       // pkg"), and the absolute one is where the half-installed tree actually is.

@@ -47,8 +47,28 @@ export interface CommitOptions {
   where: string;
   /** The commit message, passed to the VCS verbatim; a blank one is refused (`committedMessage`). */
   message: string;
-  /** jj only: the bookmark to point at the commit this call makes. Ignored on git. */
+  /**
+   * The name the commit should carry afterwards. Both VCSs honour it, each with its own object:
+   *
+   *   - jj: the **bookmark** to point at the new commit (`jj bookmark set <name> -r @-`);
+   *   - git: the **branch** to create at it. A branch is not decoration on git — it is the only
+   *     thing that keeps a commit reachable once the checkout that recorded it is gone, which is
+   *     exactly what happens when an isolated copy is torn down.
+   *
+   * A name that is already taken on git is not an error: the new commit gets its own suffixed name
+   * instead of clobbering whatever held it, and the name actually created comes back as
+   * `CommitResult.ref` — the caller has to be told, because that is the name to merge.
+   */
   bookmark?: string;
+}
+
+/**
+ * What `commit` made, and what names it. `ref` is present only when the caller asked for one, and
+ * it is the name that exists afterwards — identical to the requested one on jj and usually on git,
+ * suffixed on git when the requested name was taken.
+ */
+export interface CommitResult extends VcsHead {
+  ref?: string;
 }
 
 /**
@@ -66,6 +86,12 @@ const JJ_COMMIT_ARGV = (message: string): string[] => ["commit", "-m", message];
 /** `-r @-` is the commit `jj commit` just made — see the header for why this runs after it. */
 const JJ_BOOKMARK_SET_ARGV = (bookmark: string): string[] => ["bookmark", "set", bookmark, "-r", "@-"];
 
+/** `git branch <name>`: create the branch at the checkout's HEAD, which is the commit just made. */
+const GIT_BRANCH_ARGV = (name: string): string[] => ["branch", name];
+
+/** Swallowed when the name is taken — see `gitBranchAtHead`, which retries instead of failing. */
+const BRANCH_NAME_TAKEN = "that branch name is already taken";
+
 /**
  * What a failed commit could not do. It cannot say "nothing was changed": a command killed at its
  * timeout may have staged, recorded, or half-recorded, so the caller is sent to look.
@@ -74,7 +100,7 @@ const NOT_COMMITTED =
   "the commit did not complete, so the checkout may already hold staged or recorded changes — " +
   "read vcs.status before retrying";
 
-export async function commit(exec: Exec, opts: CommitOptions): Promise<VcsHead> {
+export async function commit(exec: Exec, opts: CommitOptions): Promise<CommitResult> {
   const message = committedMessage(opts);
   const { vcs, root } = await detect(exec, opts.where);
 
@@ -82,7 +108,12 @@ export async function commit(exec: Exec, opts: CommitOptions): Promise<VcsHead> 
     for (const argv of GIT_COMMIT_SEQUENCE(message)) {
       await mutate(exec, { vcs: "git", root, argv, verb: "commit", failure: NOT_COMMITTED });
     }
-    return madeCommit(exec, { where: opts.where, root });
+    // The ref is created before the id is read, deliberately: the branch is what keeps the commit
+    // reachable, so a failed read must never be the reason the work ends up unnamed. HEAD here is
+    // the commit just made, because the two commands above ran where the caller stands.
+    const ref = await gitBranchAtHead(exec, root, unset(opts.bookmark));
+    const made = await madeCommit(exec, { where: opts.where, root });
+    return ref === undefined ? made : { ...made, ref };
   }
 
   await mutate(exec, {
@@ -99,20 +130,56 @@ export async function commit(exec: Exec, opts: CommitOptions): Promise<VcsHead> 
   const made = await madeCommit(exec, { where: opts.where, root });
 
   const bookmark = unset(opts.bookmark);
-  if (bookmark !== undefined) {
-    await mutate(exec, {
-      vcs: "jj",
-      root,
-      argv: JJ_BOOKMARK_SET_ARGV(bookmark),
-      verb: "commit",
-      // Partial success, said plainly: the commit exists, and retrying the verb would make another.
-      failure:
-        `the commit ${made.id} was made, but the bookmark ${bookmark} was not set; set it with ` +
-        `jj bookmark set ${bookmark} -r @-`,
-    });
+  if (bookmark === undefined) return made;
+  await mutate(exec, {
+    vcs: "jj",
+    root,
+    argv: JJ_BOOKMARK_SET_ARGV(bookmark),
+    verb: "commit",
+    // Partial success, said plainly: the commit exists, and retrying the verb would make another.
+    failure:
+      `the commit ${made.id} was made, but the bookmark ${bookmark} was not set; set it with ` +
+      `jj bookmark set ${bookmark} -r @-`,
+  });
+
+  // A jj bookmark names one commit and `bookmark set` is an update, so the requested name is the
+  // name that exists — no suffixing, unlike git's branch.
+  return { ...made, ref: bookmark };
+}
+
+/**
+ * Create a branch at the checkout's HEAD (the commit just made) and return the name that now exists.
+ *
+ * The retry is the old isolation seam's rule, kept because it protects somebody else's work: a name
+ * that is already taken is a previous run of the same agent or a branch the developer already had,
+ * and clobbering it would move a ref other work is reachable through. So the second attempt appends
+ * a suffix — and the created name is what comes back, because the caller merges *that* branch.
+ *
+ * Only the second attempt's failure is fatal, and it is worded as partial success: the commit is
+ * already recorded, so retrying the verb would make a second one; the remedy is naming this commit.
+ */
+async function gitBranchAtHead(
+  exec: Exec,
+  root: string,
+  name: string | undefined,
+): Promise<string | undefined> {
+  if (name === undefined) return undefined;
+  try {
+    await mutate(exec, { vcs: "git", root, argv: GIT_BRANCH_ARGV(name), verb: "commit", failure: BRANCH_NAME_TAKEN });
+    return name;
+  } catch (error) {
+    if (!(error instanceof VcsError)) throw error;
   }
 
-  return made;
+  const unique = `${name}-${Date.now()}`;
+  await mutate(exec, {
+    vcs: "git",
+    root,
+    argv: GIT_BRANCH_ARGV(unique),
+    verb: "commit",
+    failure: `the commit was made, but no branch names it; name it with git branch ${unique}`,
+  });
+  return unique;
 }
 
 /**

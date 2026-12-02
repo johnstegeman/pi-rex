@@ -28,6 +28,10 @@ const GIT_COMMIT = "git --no-optional-locks commit --no-verify -m ship it";
 const JJ_COMMIT = "jj commit -m ship it";
 const JJ_BOOKMARK = "jj bookmark set pi-agent-abc -r @-";
 
+// git's counterpart of the bookmark: a branch, which is what keeps the commit reachable once the
+// checkout that recorded it is gone.
+const GIT_BRANCH = "git --no-optional-locks branch pi-agent-abc";
+
 const JJ_HEAD = 'jj log --no-graph -r @- -T commit_id ++ " " ++ change_id.short() ++ "\\n"';
 const GIT_HEAD = "git --no-optional-locks rev-parse HEAD";
 
@@ -54,7 +58,7 @@ function jjCheckout(extra) {
 
 /** The git commands that write VCS state — the ones a jj checkout must never see. */
 function gitMutations(recorded) {
-  return recorded.filter((line) => /^git --no-optional-locks (add|commit)\b/.test(line));
+  return recorded.filter((line) => /^git --no-optional-locks (add|commit|branch)\b/.test(line));
 }
 
 test("commit on git stages everything, then commits without hooks, and returns the new head", async () => {
@@ -120,7 +124,10 @@ test("commit on jj sets the bookmark at @- after the commit", async () => {
       [JJ_HEAD]: { code: 0, stdout: `${NEW_ID} ${NEW_CHANGE}\n` },
     }),
   );
-  await commit(exec, { where: "/r", message: "ship it", bookmark: "pi-agent-abc" });
+  const made = await commit(exec, { where: "/r", message: "ship it", bookmark: "pi-agent-abc" });
+  // A jj bookmark names one commit and `bookmark set` updates it, so the requested name is the name
+  // that exists afterwards — reported back the same way git's branch is.
+  assert.deepEqual(made, { vcs: "jj", id: NEW_ID, changeId: NEW_CHANGE, ref: "pi-agent-abc" });
 
   const recorded = lines(calls);
   assert.ok(recorded.includes(JJ_BOOKMARK), `expected exactly ${JJ_BOOKMARK}, got ${recorded.join(" | ")}`);
@@ -133,7 +140,89 @@ test("commit on jj sets the bookmark at @- after the commit", async () => {
   assert.deepEqual(gitMutations(recorded), []);
 });
 
-test("commit on git ignores a bookmark instead of inventing a branch", async () => {
+test("commit on git creates the branch the bookmark names, at the commit it just made", async () => {
+  // Both VCSs honour the name, with their own object. On git that branch is not decoration: it is
+  // the only thing that keeps the commit reachable once an isolated copy — the checkout that
+  // recorded it — is removed.
+  const { exec, calls } = fakeExec(
+    gitCheckout({
+      [GIT_ADD]: {},
+      [GIT_COMMIT]: {},
+      [GIT_BRANCH]: {},
+      [GIT_HEAD]: { code: 0, stdout: `${NEW_ID}\n` },
+    }),
+  );
+  const made = await commit(exec, { where: "/r", message: "ship it", bookmark: "pi-agent-abc" });
+
+  // The created name comes back, because that is what the caller merges.
+  assert.deepEqual(made, { vcs: "git", id: NEW_ID, ref: "pi-agent-abc" });
+
+  const recorded = lines(calls);
+  assert.deepEqual(gitMutations(recorded), [GIT_ADD, GIT_COMMIT, GIT_BRANCH]);
+  // After the commit, and before the id is read: `git branch` names the checkout's HEAD, which is
+  // the commit the two commands above made — and the branch must exist even if reading the id
+  // fails afterwards, or the work would end up unnamed.
+  assert.equal(recorded.indexOf(GIT_BRANCH), recorded.indexOf(GIT_COMMIT) + 1, recorded.join(" | "));
+  assert.ok(recorded.indexOf(GIT_BRANCH) < recorded.indexOf(GIT_HEAD), recorded.join(" | "));
+  assert.equal(calls.find((call) => call.line === GIT_BRANCH).cwd, "/r", "the branch is created at the root");
+});
+
+test("a branch name that is already taken gets a suffix, and the name created is returned", async (t) => {
+  // A taken name is a previous run of the same agent, or a branch the developer already had.
+  // Moving it would make work that branch holds unreachable, so the new commit gets its own name —
+  // and the caller has to be told which one, or it merges nothing. The clock is pinned so the
+  // suffix is knowable: the table double matches whole command lines.
+  const NOW = 1_700_000_000_000;
+  t.mock.method(Date, "now", () => NOW);
+  const SUFFIXED = `git --no-optional-locks branch pi-agent-abc-${NOW}`;
+  const { exec, calls } = fakeExec(
+    gitCheckout({
+      [GIT_ADD]: {},
+      [GIT_COMMIT]: {},
+      [GIT_BRANCH]: { code: 128, stderr: "fatal: a branch named 'pi-agent-abc' already exists" },
+      [SUFFIXED]: {},
+      [GIT_HEAD]: { code: 0, stdout: `${NEW_ID}\n` },
+    }),
+  );
+  const made = await commit(exec, { where: "/r", message: "ship it", bookmark: "pi-agent-abc" });
+
+  assert.equal(made.ref, `pi-agent-abc-${NOW}`);
+  assert.deepEqual(
+    lines(calls).filter((line) => / branch /.test(line)),
+    [GIT_BRANCH, SUFFIXED],
+    "the taken name is retried with a suffix, and the branch already there is left alone",
+  );
+  // Nothing force-moves a ref: the first branch is somebody else's work.
+  assert.equal(lines(calls).some((line) => /branch -[fFmM]/.test(line)), false);
+});
+
+test("a branch that cannot be created at all is reported as partial success naming the remedy", async (t) => {
+  // The commit is already recorded; retrying the verb would make a second one. The remedy is naming
+  // this commit, so the message carries the branch command to run.
+  const NOW = 1_700_000_000_000;
+  t.mock.method(Date, "now", () => NOW);
+  const { exec } = fakeExec(
+    gitCheckout({
+      [GIT_ADD]: {},
+      [GIT_COMMIT]: {},
+      [GIT_BRANCH]: { code: 128, stderr: "fatal: not a git repository" },
+      [`git --no-optional-locks branch pi-agent-abc-${NOW}`]: { code: 128, stderr: "fatal: not a git repository" },
+      [GIT_HEAD]: { code: 0, stdout: `${NEW_ID}\n` },
+    }),
+  );
+  await assert.rejects(
+    () => commit(exec, { where: "/r", message: "ship it", bookmark: "pi-agent-abc" }),
+    (error) =>
+      error instanceof VcsError &&
+      error.verb === "commit" &&
+      /the commit was made, but no branch names it/.test(error.message) &&
+      error.message.includes(`git branch pi-agent-abc-${NOW}`),
+  );
+});
+
+test("commit on git without a bookmark creates no branch", async () => {
+  // The ref is there because a caller asked for it. A plain commit is ordinary work in the
+  // checkout the caller stands in — nothing is being torn down, so nothing needs naming.
   const { exec, calls } = fakeExec(
     gitCheckout({
       [GIT_ADD]: {},
@@ -141,17 +230,8 @@ test("commit on git ignores a bookmark instead of inventing a branch", async () 
       [GIT_HEAD]: { code: 0, stdout: `${NEW_ID}\n` },
     }),
   );
-  await commit(exec, { where: "/r", message: "ship it", bookmark: "pi-agent-abc" });
-
-  const recorded = lines(calls);
-  // git has branches, not bookmarks, and creating one on the caller's behalf would be state it did
-  // not ask for. The plan pins "ignored".
-  assert.equal(
-    recorded.some((line) => /\b(bookmark|branch|switch|checkout)\b/.test(line)),
-    false,
-    `no branch or bookmark command may run on git: ${recorded.join(" | ")}`,
-  );
-  assert.deepEqual(gitMutations(recorded), [GIT_ADD, GIT_COMMIT]);
+  assert.deepEqual(await commit(exec, { where: "/r", message: "ship it" }), { vcs: "git", id: NEW_ID });
+  assert.deepEqual(gitMutations(lines(calls)), [GIT_ADD, GIT_COMMIT]);
 });
 
 test("commit returns the commit it just made, not the one the checkout was on", async () => {
