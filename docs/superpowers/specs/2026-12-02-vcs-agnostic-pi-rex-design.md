@@ -1,0 +1,320 @@
+# VCS-agnostic pi-rex — design
+
+Date: 2026-12-02
+Molecule: `pi-rex-mol-ls6` (superpowers-workflow)
+Beads: `pi-rex-0qhx` (this epic, settled with the human on 2026-12-01), `rex-config-826` (the
+twin epic in `~/Projects/_ai/rex-config/main`, read for the cross-repo contract)
+Inputs: the two beads above; the checkout at `feat-0qhx` on 2026-12-02 (no `packages/pi-vcs`,
+`packages/pi-subagents/src/worktree.ts` = 205 lines, `using-git-worktrees` present,
+`.config/wt.toml` + `.worktreeinclude` present, no `no-git` guard test, 113 raw `git` mentions
+across `packages/` and `scripts/`); probes run on **jj 0.47.1** and git 2.x, recorded in the bead
+and reproduced in the twin epic's scratch wrappers.
+
+## Intent
+
+A developer who works in jj uses pi-rex exactly as a git developer does: the same skills, the same
+agent prompts, the same results. Nothing is configured, no README step is performed, and no agent
+ever reads "if git do X, if jj do Y". This is a feature, not a repair — the human's words: *"I want
+my whole setup to work the same way regardless of whether the developer prefers git or jj."* Today
+they use git only because the harness expects it; they will switch to jj once the whole harness,
+rex-config included, supports it.
+
+So the deliverable is not a jj conversion. It is one code path whose VCS is *discovered* from the
+checkout.
+
+## Why this shape, and not the earlier ones
+
+Two jj attempts were built and reverted: a full jj-only conversion (`49da486`, `48581bf`,
+`b027edc`, reverted by `b2044b1 9eec9c8 7ba07ea 79b8f04 0f71c34`; rationale in closed epic
+`pi-rex-40k0`), and rex-config's dojjo era. Both wrote a second set of instructions. This design
+leans on a measured fact instead:
+
+> In a colocated jj repo every checkout is also a git checkout, so the git plumbing is the
+> intersection of the two VCSs.
+
+| probe | colocated jj workspace | git worktree | plain git |
+|---|---|---|---|
+| `jj workspace add <dir>` | creates `.jj` **and** a real git worktree (`.git` → `<primary>/.git/worktrees/<name>`) | n/a | n/a |
+| `git rev-parse --show-toplevel` | workspace root | worktree root | root |
+| `git rev-parse --git-common-dir` | primary `.git` | primary `.git` | `.git` |
+| `git status --porcelain` | the `@` diff | the index diff | the index diff |
+| `git log/diff A..B` on jj commits | works (shared object store) | works | works |
+| `git commit` | works; jj imports it | works | works |
+| `bd where` | same DB as primary | same DB | own DB |
+| `git checkout -b foo` | works; jj imports `foo` as a bookmark | works | works |
+
+Where the intersection fails, and what this design does about it:
+
+| divergence | measured behaviour | consequence |
+|---|---|---|
+| `git rev-parse HEAD` | returns `@-` in a colocated jj checkout, always | recording BASE as HEAD silently drops the working-copy commit → BASE comes from `vcs.head` |
+| `git worktree add --detach <dir> HEAD` inside a jj repo | succeeds, produces a checkout with **no `.jj`**, at `@-` | the isolated agent sits in a non-jj checkout and the developer's in-flight change is not in the copy → workspaces are created by the module, jj creates jj workspaces |
+| landing / merging | git: checkout base + merge + push -u; jj: bookmark set + `jj git push -b` + rebase/squash | no shared command sequence → the `land` verb owns the four outcomes |
+| committing | raw `git commit` in a jj workspace leaves a duplicate change in the log | commits go through `vcs.commit` |
+
+## Goals
+
+1. `vcs.status` resolves `{vcs, root, base}` in one place, with no configuration, from a plain git
+   repo, a linked git worktree, a git wrapper with a `main` worktree, a colocated jj workspace, a
+   non-colocated jj checkout, and a jj wrapper.
+2. Every write path that used to shell `git` now asks the module, and the module refuses to mutate
+   git in a jj checkout.
+3. A model-facing surface (skill text, agent template, prompt string, script) never names a VCS or
+   asks an agent to choose one — enforced by CI, not by review.
+4. A wave of subagents gets one isolated workspace per item in both VCSs, each gate runs in its own
+   workspace, and teardown never destroys uncommitted work.
+5. Finishing a development branch names outcomes, not commands.
+
+## Non-goals
+
+- A jj-only mode, a `--vcs` flag, or a second instruction set for jj.
+- Keying anything on jj change ids. After `vcs.commit`, `git rev-parse HEAD` names the task commit
+  in both VCSs, so git ranges stay correct and unchanged.
+- Making rex-config depend on pi-rex, or the reverse. rex-config answers VCS questions
+  independently; the only shared thing is the contract artifact (§ Shared contract).
+- Publishing pi-vcs to npm, or any new CLI surface for non-TS callers. pi-vcs is used by pi and by
+  nothing else; rex-config's Lua does its own detection.
+
+## Anti-goals (a failure even if it works)
+
+- **A silent degraded mode.** An old jj, or a colocation that fails, is a loud error naming the
+  remedy — never "carry on as if git".
+- **A config knob.** No `.pi` setting, no env var, no README step whose absence breaks a jj user.
+- **A hook as a prerequisite.** mise is lazy: gates go through `mise run`, and mise installs.
+- **"Works in jj" that quietly rewrote the developer's history.** `jj git colocation enable` is
+  verified non-destructive (history identical, dirty `@` intact); nothing else converts anything.
+
+## Constraints
+
+- **jj ≥ 0.47** — the version with `jj git colocation` and colocate-by-default.
+- **Start from a commit, never a dirty tree.** `jj workspace add` branches off the primary's `@-`;
+  `git worktree add HEAD` branches off HEAD. Both drop uncommitted work, so `status` reports
+  `dirty` and the isolation flow refuses to start on a dirty tree unless the caller passes an
+  explicit revision.
+- **Commit through the module.** After `jj commit -m`, `git rev-parse HEAD` in that workspace equals
+  the task commit and `git status` is clean (verified). That single fact keeps `review-package`,
+  `sdd-workspace`, `git log A..B` and `git diff A..B` unchanged.
+- **Reads must not write.** `git status` refreshes `.git/index` by default; every read passes
+  `--no-optional-locks`.
+- **pi-rex is now a public repo** (`johnstegeman/pi-rex`, verified public on 2026-12-02), which is
+  what makes § Shared contract fetchable by rex-config without a token.
+
+## Detection
+
+Two probes, no config read, no prose parsing:
+
+- `jj workspace root` — exits 1 outside a jj repo.
+- `git rev-parse --show-toplevel` — exits non-zero outside a git repo.
+
+| jjRoot | gitRoot | state | what the module does |
+|---|---|---|---|
+| — | yes | `git` | git backend; nothing to fix |
+| yes | yes | `jj` (colocated) | jj for creation/commit/land; git for reads |
+| yes | — | `jj` (non-colocated) | run `jj git colocation enable` once with a one-line notice, then re-probe |
+
+`jj git colocation enable` is idempotent ("Workspace is already colocated with Git." on a second
+run) and verified non-destructive on a repo with commits **and** a dirty `@`. `jj git init
+--colocate` in an existing repo fails ("The target repo already exists") — which is why the
+`colocation` subcommand is the one used.
+
+Workspace creation does not depend on the user's `git.colocate` setting: `jj workspace add
+--colocate` forces a git worktree and was verified to produce a git-visible workspace even when the
+*primary* is non-colocated.
+
+## The mutation invariant
+
+**In a jj checkout, only jj may mutate VCS state** — commits, refs/bookmarks, the index, workspace
+registrations. Git gets read verbs only. A plain-git checkout is unchanged: git does everything.
+
+"VCS state" only: writing project files, `.superpowers/` scratch dirs and `.gitignore` is ordinary
+filesystem work in both.
+
+Enforced in two layers, so a future edit cannot quietly reintroduce the problem:
+
+1. **In the module.** Every mutating git subcommand is gated on `state === "git"`; called from a jj
+   checkout it throws an error naming the intended verb.
+2. **In CI.** A guard test outside `packages/pi-vcs` fails on, with file, line and the verb to use
+   instead:
+   - **any mutating git subcommand** — `add`, `commit`, `branch`, the mutating `worktree` forms,
+     `checkout`, `merge`, `push`, `reset`, `stash`, `apply`, `init`, `ls-files`;
+   - **any `jj` subcommand at all**.
+
+   Read-only git (`log`, `diff`, `show`, `rev-parse`, `for-each-ref`, `cat-file`, `merge-base`,
+   `check-ref-format`, `status --no-optional-locks`) stays allowed in scripts: the bead keeps the
+   SDD ranges as git, and a colocated jj repo answers those correctly. A second, narrower lint
+   covers prose rather than commands — it fails on the phrases that make git the frame for an
+   agent: "use git worktree", "Git repository: yes", a "Branch:" stamp with no value, and
+   `git merge <x>` offered to a human as the next step. Prose is the half a subcommand list
+   cannot see.
+
+## `packages/pi-vcs`
+
+One importable module (dependency-injected `exec`, so unit tests need no VCS) plus one extension
+registering a codemode tool, following pi-beads' shape: `main`/`exports` = `./src/index.ts`,
+`pi.extensions` in the package manifest, registered in root `package.json` `pi.extensions`, added to
+`EXPECTED_PACKAGES` in `scripts/ci/packages.mjs` and the pinned array in
+`scripts/ci/manifest.test.mjs`, and mirrored in the root dependency list per
+`scripts/ci/check-deps-mirror.mjs`.
+
+| verb | plain git | jj | consumers |
+|---|---|---|---|
+| `status` → `{vcs, root, base, dirty, worktree, branch?}` | `rev-parse --git-dir/--git-common-dir/--show-toplevel` (+ `--no-optional-locks` status, symbolic branch) | `jj workspace root` + `jj workspace list` + `jj diff --from @- --to @` for dirtiness | isolation skill Step 0, widget, pi-beads key, subagent env, guard test fixtures |
+| `workspace.new(dir, from?)` | `git worktree add --detach <dir> <from\|HEAD>` | `jj workspace add --colocate --name <n> [-r <from>] <dir>` | isolation skill, pi-subagents `worktree.ts` |
+| `workspace.rm(dir)` | `git worktree remove --force` + `prune` | `jj workspace forget <name>` **then** `rm -rf <dir>` | same |
+| `changed(where)` | `status --porcelain --no-optional-locks` | `jj diff --from @- --to @ --name-only` | teardown lost-work guard, dirty-start check |
+| `commit(message, where)` | `add -A` + `commit --no-verify` | `jj commit -m` | implementer prompts, wave-parallel |
+| `head(where)` → `{vcs, id, changeId?}` | `rev-parse HEAD` | `jj log -r @- -T commit_id` + change id | SDD ledger / BASE |
+| `land(outcome, …)` | merge / push+PR / squash recipes | bookmark set + `jj git push -b` / rebase / squash | finishing skill |
+
+`land`'s four outcomes, each with a git recipe and a jj recipe: **merge locally**, **push + PR**
+(all commits, and squashed), **keep the workspace**, **discard with confirmation**.
+
+`workspace.rm` refuses on a dirty workspace. `git worktree remove` does that for free; `jj workspace
+forget` does not (verified: it unregisters the git worktree and leaves the directory), so the guard
+is the module's job.
+
+### `status` returns `{vcs, root, base}` — the shared contract
+
+`base = <root>/main` when that workspace exists, else `<root>`. This is rex-config's convention and
+this epic adopts it verbatim, because `land` and the finishing skill need to know where `main` is,
+and so does a wave's next-item base.
+
+The same rules rex-config states and this module must match:
+
+- the three-state probe, and the one-line notice on colocation;
+- `base` as above;
+- a branch/bookmark name is sanitized to a directory name the same way (`feat/x` → `feat-x`);
+- `git check-ref-format --branch` remains the name validator in both VCSs (verified: it works in a
+  colocated jj checkout, and is stricter than jj's own bookmark parser);
+- the jj floor of 0.47.
+
+### `packages/pi-vcs/fixtures/` — the shared artifact
+
+One file of directory shapes (git wrapper with `main`, plain git repo, linked git worktree,
+colocated jj wrapper, jj workspace, non-colocated jj checkout), each a **recipe** (the commands that
+build it in a temp dir) plus the expected `{vcs, root, base}` expressed relative to the probe
+directory, and a short prose contract beside it. Only a recipe can be shared: the trees themselves
+are built by running git and jj.
+
+rex-config fetches this at a **pinned commit with a sha256 check**. A pin is deliberate: it keeps
+the repos independent (a pi-rex commit cannot redden rex-config's suite), and the check catches a
+divergent copy the moment either side bumps.
+
+## Change map
+
+| surface | today | after |
+|---|---|---|
+| `packages/pi-subagents/src/worktree.ts` (205 lines) | every operation is `git` | delegates to pi-vcs; the workspace identity replaces `Info.branch`; teardown guarded by `changed` |
+| `pi-subagents/src/agent-manager.ts` (3 sites + error text), `prompts.ts`, `invocation-config.ts`, `types.ts`, `index.ts` (3 strings), `workflow/tool-description.ts` | "git worktree" in model-facing prose | "isolated workspace copy"; no VCS named |
+| `pi-subagents/src/env.ts`, `prompts.ts:66` | every subagent prompt stamped "Git repository: yes / Branch: `<branch>`" — an empty branch in a colocated jj checkout | `detectEnv` moves onto `vcs.status`: git reports the branch, jj reports the workspace and bookmark |
+| `pi-subagents/src/agent-manager.ts:1187` | result string "Changes saved to branch `X`. Merge with: `git merge X`" | derived from the module: git names the branch and the merge command, jj names the workspace/bookmark and the rebase step |
+| `skills/using-git-worktrees/` (9 + 3 refs) | GIT_DIR/GIT_COMMON detect, `git worktree add -b`, detached-HEAD reporting | renamed **`using-isolated-workspaces`**: Step 0 = `vcs.status`, Step 1 = `vcs.workspace.new`, branch-state reporting dropped |
+| `skills/finishing-a-development-branch/SKILL.md` (16) + refs | checkout/merge/push/reset/worktree remove | outcomes only; each executed by `vcs.land` |
+| `skills/requesting-code-review/code-reviewer.md:42` (and `re-review-prompt.md`) | reviewer runs `git worktree add /tmp/review-[SHA] [SHA]`, range from `git merge-base origin/main HEAD` | no worktree in the review path (the review package is already mandatory); range from `vcs.head`/`vcs.base`; the range diff stays git |
+| SDD `scripts/review-package` (4), `sdd-workspace` (2) | `git rev-parse` + ranges | **no change** once commits go through `vcs.commit` |
+| SDD `scripts/wave-parallel.js` (3) | N implementers commit to one shared branch, `$(git rev-parse HEAD)` | one workspace per item, item base from `vcs.head`, per-item gate prefixed `cd '<ws>' && ` (a child's gate otherwise runs in the controller's cwd) |
+| `writing-plans/reference/task-template.md` (2), `verification-before-completion` (1) | `git add`/`git commit` steps | `vcs.commit` |
+| `extensions/beads-molecule-widget.ts`, `pi-beads/src/index.ts:281`, `extensions/formula-seed.ts` | `git rev-parse` probes | rewire to `vcs.status` so a non-colocated repo works too |
+| `agent-templates/explore.md`, `default-agents.ts:54` | "use git status/log/diff" | "inspect history with the vcs tool" |
+| `.config/wt.toml`, `.worktreeinclude` | worktrunk-only (copy-ignored, `.env*`) | deleted; setup is lazy (mise) |
+| new `scripts/ci/` guard test | none | fail on a mutating `git` subcommand or any `jj` subcommand outside `packages/pi-vcs` (read-only git allowed), plus a prose lint; report file, line, verb |
+| `.github/workflows/ci.yml` | no jj | install a pinned jj so the pi-vcs e2e runs rather than skips |
+
+## Traps (measured, do not re-derive)
+
+- `git commit -- <paths>` (the obvious "commit only my files" hardening) fails on untracked files:
+  `fatal: pathspec 'd.txt' did not match any file(s) known to git`. There is no portable "commit
+  exactly these files" — one workspace per item is the answer.
+- `git worktree remove --force` on a jj workspace leaves a stale `jj workspace list` entry;
+  `jj workspace forget` leaves the directory. Teardown is both, in that order, after the dirty check.
+- `jj workspace add` from a linked git worktree must never happen (two repos over one store). The
+  module creates jj workspaces only from a jj checkout, and git worktrees only from a git checkout.
+- A fresh workspace has no `node_modules`: an implementer's `npm test` gate fails there. Setup is
+  lazy (mise), never a post-start hook; the shared policy is **gates go through `mise run`, and
+  mise installs** — a repo adopts mise before its hook file is deleted.
+
+## Prior art in this repo's history
+
+Reverted jj-only conversion: `49da486` (`2026-11-04-pi-superpowers-plus-jj-design.md`, the full
+git→jj mapping table), `48581bf` (`2026-11-05-jj-finishing-doctrine-design.md`), `b027edc`
+(isolation in workspaces + `scripts/ci/no-git.test.mjs`, 701 lines). Reverted by
+`b2044b1 9eec9c8 7ba07ea 79b8f04 0f71c34`.
+
+Reuse: the mapping table, the wave-per-item analysis (including the gate-cwd bug), the
+"prove before delete" instinct, and the guard-test shape. Do **not** revive: jj-only prose,
+change-id-keyed ranges, or per-VCS shell-outs scattered across three scripts.
+
+## Decisions made for the builder
+
+These are calls, not agreements — check them while reading:
+
+1. **Contract artifact lives in `packages/pi-vcs/fixtures/`**, fetched by rex-config at a pinned
+   commit with a sha256 check, rather than in a third repo or an npm package. pi-rex being public is
+   what makes it work; nothing is published.
+2. **`status` carries `base`**, adopting rex-config's `<root>/main`-else-`<root>` convention instead
+   of the bead's bare `root`.
+3. **The mise gate policy is written down here** ("gates go through `mise run`, mise installs") and
+   is the answer to a fresh workspace having no `node_modules` — it is a documentation change to the
+   plan/task templates rather than a new mechanism.
+4. **Fixtures are recipes, not trees**, because the shapes only exist after git and jj build them.
+5. **The guard's fail set is split by intent**, resolving the bead's "fails on any `git`
+   subcommand" (which would fail the SDD ranges the bead keeps as git): mutating git and any `jj`
+   outside pi-vcs fail; read-only git is allowed; prose is caught by a second, phrase-level lint.
+
+## What is left to the builder
+
+- The exact argv and error text of `land`'s four outcomes in each VCS.
+- Verb signatures and the `status` field set beyond the five contract fields.
+- How the guard test's allowlist is expressed (a path allowlist, a per-line pragma, or both).
+- Where the jj e2e tests live and how they skip — with the rule that a skip must be visible, not
+  silent.
+
+## Acceptance
+
+- With no configuration anywhere, a git checkout, a linked git worktree, a colocated jj workspace
+  and a non-colocated jj checkout all reach the same state: `vcs.status` resolves a root and a base,
+  and a workspace created by the flow is visible to git.
+- In a jj checkout no git command that writes VCS state is ever executed: the module gates every
+  mutating git call on a plain-git checkout and throws naming the verb otherwise, and the guard test
+  fails on a mutating git invocation outside pi-vcs.
+- Read-only git is genuinely read-only: probes pass `--no-optional-locks`, and no review path ever
+  creates a worktree.
+- A non-colocated jj repo is converted once by `jj git colocation enable` with a one-line notice,
+  a second run is a no-op, and history plus a dirty working copy survive.
+- pi-subagents isolation works in a colocated jj repo without leaving a non-jj checkout; teardown
+  never destroys uncommitted work in either VCS; the merge/next-step line in the result is derived
+  from the module.
+- Subagent prompts describe the checkout from `vcs.status` and never assert "Git repository: yes"
+  with an empty branch.
+- `review-package`, `sdd-workspace` and the fix-loop ranges need no VCS branching: after
+  `vcs.commit`, `git rev-parse HEAD` names the task commit in both.
+- No skill, agent template, prompt string or script tells an agent to choose a VCS: the guard test
+  fails on any mutating `git` subcommand and on any `jj` subcommand outside pi-vcs, and its prose
+  lint fails on the phrases that make git the frame, with file, line and verb.
+- wave-parallel runs one workspace per item in both VCSs, each gate runs in that item's workspace,
+  and wave N+1 bases on wave N's accumulated tip.
+- The finishing skill names outcomes only; `vcs.land` implements merge-locally, push+PR (all
+  commits and squashed), keep, and discard-with-confirmation, with jj doing the mutating on a jj
+  checkout.
+- The repo contains no VCS-specific automation: `.config/wt.toml` and `.worktreeinclude` are gone,
+  no hook is a prerequisite, and no script names a branch/bookmark.
+- CI runs the pi-vcs suite with jj installed (pinned), so nothing silently skips; root `npm test`
+  and every package gate stay green.
+
+## Work breakdown
+
+One plan carries all eight, in this order. Each is a plan task, not a separate epic.
+
+1. `packages/pi-vcs`: detection (+ self-colocation), `status`/`changed`/`head`, the fixtures
+   artifact and its prose contract, fake-exec unit tests, real-jj e2e, registry edits.
+2. `workspace.new`/`workspace.rm` with the dirty guard; `pi-subagents/src/worktree.ts` delegates;
+   model-facing prose de-gitted.
+3. `commit` verb + SDD implementer prompts; verify `review-package`/fix-loop unchanged.
+4. `using-git-worktrees` → `using-isolated-workspaces`, its refs, README and cross-skill "Related
+   skills" lines.
+5. `wave-parallel`: one workspace per item, wave base threading, gate cwd prefix.
+6. `land` verb + `finishing-a-development-branch` rewritten to outcomes; delete `.config/wt.toml`
+   and `.worktreeinclude`.
+7. VCS-neutrality guard test + CI (pinned jj install so the e2e is not skipped).
+8. Docs: one short VCS section in README (detection is automatic; what each VCS gives you) and the
+   remaining registry/dep-mirror edits.
