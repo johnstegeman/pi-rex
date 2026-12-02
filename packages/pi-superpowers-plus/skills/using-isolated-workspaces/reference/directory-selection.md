@@ -14,8 +14,13 @@ Follow this priority order. An explicit user preference always beats observed fi
 
 3. **If there is no other guidance available**, default to `.workspaces/` at the project root.
 
+Copies get a directory of their own, rather than a name beside the project's files, because that is
+what makes them one thing to find, one thing to remove, and one thing to keep out of the parent
+checkout's changed set.
+
 The copy goes directly inside the chosen directory, one subdirectory per workspace copy: `dir` is
-the full path to that subdirectory, and it must not exist yet.
+the full path to that subdirectory. Only the subdirectory has to be new — `workspace.new` creates
+the chosen directory itself if it is not there yet, so a first run needs no `mkdir`.
 
 ## Safety Verification (project-local directories only)
 
@@ -29,8 +34,9 @@ This is a read, and it is the one command here that names a version control syst
 it consults is the same file in either kind of checkout, so it answers identically in both. Nothing
 about the answer is specific to one of them.
 
-**If NOT ignored:** add the directory to the project's ignore file, commit that change through the
-tool (`tools.vcs({ verb: "commit" })`), then proceed.
+**If the check fails — the directory is not ignored:** add it to the project's ignore file, commit
+that change through the tool (`tools.vcs({ verb: "commit" })`), then proceed. A directory that is
+already covered needs nothing.
 
 **Why critical:** An unignored copy directory puts the entire copy inside the parent checkout's
 changed set, and the next commit records every file in it.

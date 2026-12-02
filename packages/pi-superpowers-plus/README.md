@@ -137,7 +137,7 @@ The per-skill `SKILL.md` sizes below (approximate KB, at time of writing) compar
 | `subagent-driven-development` | 10.2 | 23.4 | +129% |
 | `systematic-debugging` | 9.8 | 5.1 | -48% |
 | `test-driven-development` | 9.8 | 9.0 | -8% |
-| `using-isolated-workspaces` | 5.5 | 5.3 | -3% |
+| `using-isolated-workspaces` | 5.5 | 8.1 | +47% |
 | `using-superpowers` | — | 5.0 | — |
 | `verification-before-completion` | 4.1 | 5.0 | +23% |
 | `writing-plans` | 3.3 | 8.5 | +156% |

@@ -8,8 +8,8 @@ script: `await tools.vcs({ verb: "…", … })`.
 | Verb | Arguments | What it answers |
 |------|-----------|-----------------|
 | `status` | — | `{ status }` → `{ root, base, dirty, … }`: where the checkout is, where `main` lives, whether it holds uncommitted work |
-| `workspace.new` | `dir`, optional `from` | `{ "workspace.new": { path, name, provisioned, notices } }`: the created copy, provisioned from its own lockfiles; refuses a dirty source with no `from` |
-| `commit` | `where`, `message`, optional `bookmark` | `{ commit: { id, ref?, … } }`: records everything the copy holds, and names it when a bookmark is given |
+| `workspace.new` | `dir`, optional `from`, optional `name` (default: the last path segment of `dir`) | `{ "workspace.new": { path, name, provisioned, notices } }`: the created copy, provisioned from its own lockfiles; refuses a dirty source with no `from` |
+| `commit` | `message`, optional `where` (default: the current directory), optional `bookmark` | `{ commit: { id, ref?, … } }`: records everything the copy holds, and names it when a bookmark is given |
 | `workspace.rm` | `dir` (the copy's root) | `{ "workspace.rm": { removed } }`: removes the copy, and refuses one holding uncommitted work |
 
 ## Situation to action

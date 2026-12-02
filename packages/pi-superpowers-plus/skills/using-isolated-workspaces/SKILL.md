@@ -16,7 +16,7 @@ holds — uncommitted experiments, another task's edits, a branch someone else i
 Every step here is a verb on the `vcs` tool: it reads the checkout, creates the copy, commits in it,
 and removes it. The tool has `codemode` exposure, like the `beads_*` tools, so it is not in your
 tool list — call it from a script (`await tools.vcs({ verb: "status" })`). It works out from the
-directory itself which version control system owns the checkout, so you never choose one, and never
+directory itself which version control system owns the checkout, so you never choose one and never
 have to know which one is there.
 
 **Core principle:** Read the checkout first. Create the copy from a commit, never from uncommitted
@@ -27,10 +27,14 @@ work. Record and name the work before the copy goes.
 ## Step 0: Read the checkout
 
 ```js
-const { status } = await tools.vcs({ verb: "status" })
+const { status, error } = await tools.vcs({ verb: "status" })
 ```
 
-Three fields decide everything here:
+**If the result carries `error` rather than `status`, report that message verbatim and stop.**
+`vcs` returns its failures as results, not rejections, so a refused read is not something you can
+catch — and a missing `status` is not a clean checkout. Nothing has been created at this point.
+
+Three fields decide everything else:
 
 | Field | What it tells you |
 |-------|-------------------|
@@ -67,7 +71,8 @@ const { "workspace.new": copy } = await tools.vcs({
 })
 ```
 
-- `dir` must not exist yet. The copy's name defaults to its last path segment, and it is the
+- `dir` must not exist yet. Its parent directory does not have to: `workspace.new` creates it, so a
+  first run needs no `mkdir`. The copy's name defaults to `dir`'s last path segment, and it is the
   name the creation result reports back as `copy.name`.
 - **The copy starts from a commit.** With `dirty: true` and no `from`, the call refuses:
 
@@ -87,8 +92,10 @@ const { "workspace.new": copy } = await tools.vcs({
 
 ## Step 2: Work in the copy
 
-Work in the copy's `path`. When you skipped Step 1 — you were already in a copy, or the user
-declined one — it is the checkout you are standing in.
+Work in the copy's `path`, and **write that path down** — in the ledger, the report, or the task
+bead — before the first edit. Step 3 runs later, often in another turn of the conversation, and the
+path is the only handle teardown takes. When you skipped Step 1 — you were already in a copy, or the
+user declined one — that path is the checkout you are standing in.
 
 **Before the first edit, run the project's test command in the copy.** A fresh copy with a failing
 baseline makes every later failure ambiguous. If the baseline fails, report the failures and let
@@ -111,6 +118,11 @@ what you did. A name already in use comes back with a suffix, so take the name t
 the one you asked for: the result's `named:` line, or `commit.ref` in the structured result.
 
 ## Step 3: Tear the copy down
+
+Teardown belongs to the finishing handoff: once the work has landed,
+`/skill:finishing-a-development-branch` takes the copy down. Run this step yourself only when the
+copy's work is already committed and named and the copy has nothing left to keep — an abandoned
+copy, or a second copy you created and did not use.
 
 ```js
 await tools.vcs({ verb: "workspace.rm", dir: "<copy path>" })
