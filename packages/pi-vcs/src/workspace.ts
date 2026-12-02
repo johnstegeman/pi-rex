@@ -189,7 +189,7 @@ async function provisionCreated(
   } catch (error) {
     const orphan = await removeQuietly(exec, path);
     if (!(error instanceof VcsError)) throw error;
-    throw new VcsError(`${error.message}${orphan}`, error.verb);
+    throw new VcsError(`${error.message}${orphan}`, error.verb, error.code);
   }
 }
 

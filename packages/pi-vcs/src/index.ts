@@ -29,6 +29,7 @@
 import { registerVcsTool } from "./tool.ts";
 
 export { VcsError } from "./errors.ts";
+export type { VcsErrorCode } from "./errors.ts";
 export { SPAWN_FAILED_EXIT, TIMEOUT_EXIT, gitRead, nodeExec, piExec } from "./exec.ts";
 export type { Exec, ExecResult } from "./exec.ts";
 export { detect } from "./detect.ts";

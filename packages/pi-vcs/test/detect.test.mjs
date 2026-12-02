@@ -248,7 +248,7 @@ test("non-colocated jj: colocated once, with one notice", async () => {
   assertGitReadOnly(calls);
 });
 
-test("a failed conversion throws a VcsError naming the remedy", async () => {
+test("a failed conversion throws a VcsError naming the remedy, and is not 'no checkout'", async () => {
   const { exec } = fakeExec({
     [JJ_ROOT]: { code: 0, stdout: "/r\n" },
     [GIT_TOPLEVEL]: { code: 128, stderr: "fatal: not a git repository" },
@@ -260,6 +260,9 @@ test("a failed conversion throws a VcsError naming the remedy", async () => {
     (error) =>
       error instanceof VcsError &&
       error.verb === "detect" &&
+      // There IS a checkout (a jj repo that could not be colocated): reporting it as "no
+      // checkout" would be a false statement about the developer's directory.
+      error.code === undefined &&
       /jj git colocation enable/.test(error.message) &&
       /\/r/.test(error.message),
   );
@@ -448,7 +451,7 @@ test("a missing git with no jj is named, not read as 'not a checkout'", async ()
   );
 });
 
-test("neither VCS throws a VcsError naming the directory", async () => {
+test("neither VCS throws a VcsError naming the directory, coded as no checkout", async () => {
   const { exec, calls } = fakeExec({
     [JJ_ROOT]: { code: 1, stderr: "Error: no jj repo found" },
     [GIT_TOPLEVEL]: { code: 128, stderr: "fatal: not a git repository" },
@@ -458,6 +461,9 @@ test("neither VCS throws a VcsError naming the directory", async () => {
     (error) =>
       error instanceof VcsError &&
       error.verb === "detect" &&
+      // The one code a caller may read as "there is nothing here to describe". Everything else
+      // this module throws is a failure to use a repository, and must stay loud.
+      error.code === "no-checkout" &&
       /not a git or jj checkout: \/nowhere/.test(error.message),
   );
   // No colocation attempt: with no jj repo there is nothing to convert, and a stray

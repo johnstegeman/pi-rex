@@ -81,8 +81,11 @@ export async function detect(exec: Exec, where: string): Promise<VcsState> {
         notices: [],
       };
     }
-    // Both probes ran and neither said yes: nothing to convert, nothing half-created.
-    throw new VcsError(`not a git or jj checkout: ${where}`, "detect");
+    // Both probes ran and neither said yes: nothing to convert, nothing half-created. This — and
+    // only this — is the "there is no checkout here" answer, so it carries the one code that says
+    // so; every other refusal in this file is a failure to *use* a repository and must never be
+    // read as "no checkout".
+    throw new VcsError(`not a git or jj checkout: ${where}`, "detect", "no-checkout");
   }
 
   const jjRoot = answeredRoot("jj", JJ_ROOT_ARGV, where, jj);
