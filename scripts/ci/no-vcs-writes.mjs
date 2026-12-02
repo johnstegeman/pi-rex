@@ -120,12 +120,14 @@ const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
  * `ls-files` is in the write set although it reads: the plan pinned it there (it refreshes the
  * index cache), and nothing in this repo needs it.
  *
- * **Audited against `git help -a` once, in review, and six verbs were missing:** `revert`,
- * `commit-tree`, `hash-object`, `checkout-index`, `update-server-info` and `hook` all write VCS
- * state and all passed. The class is the point — a closed list is only as good as the pass that
- * built it — so the audit is recorded here: the list is now every command in `git help -a`'s
- * "Main Porcelain Commands", "Ancillary Commands" and plumbing sections that can write a ref, the
- * index, an object or a hook. A verb found missing belongs on this list with a FAIL case beside it.
+ * **Audited against `git help -a` twice, and eleven verbs were missing.** The first pass found
+ * `revert`, `commit-tree`, `hash-object`, `checkout-index`, `update-server-info` and `hook`; the
+ * second found `commit-graph`, `multi-pack-index`, `mktag`, `mktree` and `remote`. All eleven write
+ * VCS state and all passed. The class is the point — a closed list is only as good as the pass that
+ * built it — so both audits are recorded here, and the claim is now the narrow one a reader can
+ * check against `git help -a`: this list holds every **main porcelain, ancillary and plumbing**
+ * command that writes a ref, the index, an object, a hook, or the repository's own config. A verb
+ * found missing belongs on this list with a FAIL case beside it.
  *
  * Several verbs are dual-use — `branch`, `stash`, `tag`, `notes`, `worktree`, `reflog`,
  * `symbolic-ref`, `read-tree` all have read or listing forms. This list judges the *verb*, not the
@@ -146,6 +148,7 @@ const GIT_WRITES = new Map([
   ['clean', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['clone', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['commit', 'use vcs commit instead'],
+  ['commit-graph', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['commit-tree', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['fetch', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['filter-branch', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
@@ -157,6 +160,9 @@ const GIT_WRITES = new Map([
   ['maintenance', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['merge', 'use vcs land instead'],
   ['mergetool', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
+  ['mktag', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
+  ['mktree', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
+  ['multi-pack-index', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['mv', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['notes', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['pack-refs', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
@@ -164,6 +170,7 @@ const GIT_WRITES = new Map([
   ['pull', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['push', 'use vcs land instead'],
   ['read-tree', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
+  ['remote', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['rebase', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['reflog', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['repack', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],

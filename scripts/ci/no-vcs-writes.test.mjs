@@ -254,10 +254,15 @@ for (const c of PASS_CASES) {
 }
 
 test('every mutating git verb found missing in review is a FAIL, with its remedy', () => {
-  // The header's claim is that nothing outside packages/pi-vcs may write VCS state. A review found
-  // six real writers passing: each is now in GIT_WRITES with a remedy, and each has a case here so
-  // the list cannot lose one again without a red test.
-  for (const verb of ['revert', 'commit-tree', 'hash-object', 'checkout-index', 'update-server-info', 'hook']) {
+  // The header's claim is that nothing outside packages/pi-vcs may write VCS state. Two reviews
+  // found eleven real writers passing — six in the first, five more (`commit-graph`,
+  // `multi-pack-index`, `mktag`, `mktree`, `remote`) in the re-review that asked whether "every
+  // command in `git help -a`" was true. Each is in GIT_WRITES with a remedy and a case here, so the
+  // list cannot lose one again without a red test.
+  for (const verb of [
+    'revert', 'commit-tree', 'hash-object', 'checkout-index', 'update-server-info', 'hook',
+    'commit-graph', 'multi-pack-index', 'mktag', 'mktree', 'remote',
+  ]) {
     const { code, out } = runInScratch({ 'packages/x/skills/alpha/SKILL.md': `git ${verb} HEAD\n` });
     assert.equal(code, 1, `git ${verb} must fail the guard: ${out}`);
     assert.match(
