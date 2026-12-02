@@ -648,3 +648,86 @@ test("a prune that git refused is an error naming the command, not a silent succ
     (error) => error instanceof VcsError && error.verb === "prune" && /fatal: nope/.test(error.message),
   );
 });
+
+// ---------------------------------------------------------------------------------------------
+// workspace.new — a failed provisioning takes the copy back down
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * A table for "create a copy of /r at `dir`, then provision it". The teardown that follows a
+ * failed install runs *inside the copy*, and a table entry is keyed by the command line alone — so
+ * the two probes whose answer depends on where they run are getters switched by `created`, which
+ * the add turns on. Same trick the colocation tests use.
+ */
+function createThenTeardown(dir, extra) {
+  const state = { created: false };
+  const table = {
+    [JJ_ROOT]: JJ_ABSENT,
+    get [GIT_TOPLEVEL]() {
+      return { code: 0, stdout: `${state.created ? dir : "/r"}\n` };
+    },
+    get [GIT_STATUS]() {
+      return { code: 0, stdout: state.created ? (extra.copyDirty ?? "") : "" };
+    },
+    get [`git --no-optional-locks worktree add --detach ${dir} HEAD`]() {
+      state.created = true;
+      return { code: 0 };
+    },
+    [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/main" }, { path: dir }]) },
+    [`git --no-optional-locks worktree remove --force ${dir}`]: { code: 0 },
+    "git --no-optional-locks worktree prune": { code: 0 },
+    "npm ci": extra.install,
+  };
+  return { state, table };
+}
+
+test("a provisioning failure removes the copy it just created, and reports the install", async (t) => {
+  // A half-installed copy is unusable and still registered: the caller would be told to fix a
+  // lockfile while a workspace they never asked to keep sits on disk, and the next create for the
+  // same directory would fail on "already exists" for a reason they cannot see. So the teardown is
+  // attempted, and the error that reaches the caller is still the install's.
+  const dir = tree(t, { "package.json": "{}", "package-lock.json": "" });
+  const { table } = createThenTeardown(dir, {
+    install: { code: TIMEOUT_EXIT, stderr: "npm notice: still resolving" },
+  });
+  const { exec, calls } = fakeExec(table);
+
+  await assert.rejects(
+    () => workspaceNew(exec, { cwd: "/r", dir }),
+    (error) =>
+      error instanceof VcsError &&
+      error.verb === "workspace.new" &&
+      /npm ci in \. failed/.test(error.message) &&
+      // The bound that produced it is named: without it the stderr reads as an ordinary failure.
+      /exited 124/.test(error.message) &&
+      // The removal happened, so the error claims nothing was left behind.
+      !/left behind/.test(error.message),
+  );
+  assert.equal(
+    lines(calls).some((line) => /worktree remove --force/.test(line)),
+    true,
+    `the copy must be taken back down: ${lines(calls).join(" | ")}`,
+  );
+});
+
+test("a copy that cannot be removed is named in the error rather than left silently", async (t) => {
+  // The teardown can fail too — a partial install is work the dirty guard refuses to throw away.
+  // The install's failure is still the actionable one, so it is not replaced; the surviving copy is
+  // appended to it, because a workspace nobody knows about is worse than a failed command.
+  const dir = tree(t, { "package.json": "{}", "package-lock.json": "" });
+  const { table } = createThenTeardown(dir, {
+    install: { code: TIMEOUT_EXIT, stderr: "" },
+    copyDirty: "?? node_modules/\n",
+  });
+  const { exec } = fakeExec(table);
+
+  await assert.rejects(
+    () => workspaceNew(exec, { cwd: "/r", dir }),
+    (error) =>
+      error instanceof VcsError &&
+      /npm ci in \. failed/.test(error.message) &&
+      new RegExp(`the workspace at ${dir} could not be removed either and was left behind`).test(
+        error.message,
+      ),
+  );
+});

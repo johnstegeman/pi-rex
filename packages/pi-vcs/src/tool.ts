@@ -219,8 +219,9 @@ export function registerVcsTool(pi: any): void {
         bookmark: {
           type: "string",
           description:
-            "commit: jj only — the bookmark to point at the commit this call makes, which is how " +
-            "the work gets a name. Ignored on git.",
+            "commit: the name the new commit gets — a bookmark on jj, a branch on git. This is how " +
+            "the work stays findable after the copy it was made in is gone; a name already in use " +
+            "gets a suffix, and the name that exists comes back in the result.",
         },
       },
       required: ["verb"],
@@ -276,11 +277,12 @@ export function registerVcsTool(pi: any): void {
               message,
               ...(bookmark === undefined ? {} : { bookmark }),
             });
-            // The bookmark line is only true when the call actually set one: the module ignores it
-            // on git, and a jj commit without one has no bookmark to report.
+            // The name line reports the ref that now exists, from the result rather than from the
+            // request: a git branch may have had to take a suffix, and a call without a name has no
+            // ref to report.
             const text = [
               describeHead(made, "committed"),
-              ...(made.vcs === "jj" && bookmark !== undefined ? [`bookmark: ${bookmark}`] : []),
+              ...(made.ref === undefined ? [] : [`named: ${made.ref}`]),
             ].join("\n");
             return jsonResult(text, { commit: made });
           }

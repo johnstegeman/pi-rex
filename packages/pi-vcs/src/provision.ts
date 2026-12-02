@@ -32,7 +32,7 @@
 import { readdirSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { VcsError } from "./errors.ts";
-import type { Exec, ExecResult } from "./exec.ts";
+import { TIMEOUT_EXIT, type Exec, type ExecResult } from "./exec.ts";
 
 interface Lockfile {
   /** The file whose presence selects this install. */
@@ -156,8 +156,14 @@ function installFor(files: Set<string>): string[] | undefined {
  * What the install said, for the error. A failure with no stderr — a spawn failure keeps its
  * errno in the message, but an install killed by a signal can leave none — still has to explain
  * itself, so the exit code is the fallback rather than an empty tail.
+ *
+ * A timeout is the one code that has to be spelled out even when stderr is present: an install
+ * killed at the 15-minute bound can leave a progress line or a warning in stderr, and then the
+ * stderr alone reads as an ordinary install failure — hiding the only signal a caller needs
+ * (raise the bound, or the install is hanging rather than slow). So the code is appended there.
  */
 function detail(result: ExecResult): string {
   const stderr = result.stderr.trim();
+  if (result.code === TIMEOUT_EXIT) return `${stderr === "" ? "no output" : stderr} (exited ${result.code})`;
   return stderr === "" ? `exited ${result.code} with no output` : stderr;
 }

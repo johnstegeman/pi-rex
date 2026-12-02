@@ -275,6 +275,25 @@ test("commit routes where, message and bookmark to the commit", async () => {
   assert.match(text, /pi-agent-abc/);
 });
 
+test("commit with a bookmark on git reports the branch it created", async () => {
+  // The line is "the name that now exists", not "the name that was asked for": on git the name is a
+  // branch, and a taken one gets a suffix. Reporting the request would name a ref that may not be
+  // this commit's.
+  const id = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+  const { text, details } = await run(
+    gitCheckout({
+      [GIT_ADD]: { code: 0 },
+      "git --no-optional-locks commit --no-verify -m ship it": { code: 0 },
+      "git --no-optional-locks branch pi-agent-abc": { code: 0 },
+      [GIT_HEAD]: { code: 0, stdout: `${id}\n` },
+    }),
+    { verb: "commit", where: "/r", message: "ship it", bookmark: "pi-agent-abc" },
+  );
+  assert.equal(details.commit.id, id);
+  assert.equal(details.commit.ref, "pi-agent-abc");
+  assert.match(text, /named: pi-agent-abc/, `the created name must be in the text: ${text}`);
+});
+
 test("commit on git stages, records, and returns the new head", async () => {
   const id = "dddddddddddddddddddddddddddddddddddddddd";
   const { text, details, calls } = await run(

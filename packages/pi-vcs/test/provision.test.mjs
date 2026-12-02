@@ -198,6 +198,22 @@ test("every install is bounded by a timeout — a stalled install must not hold 
   assert.equal(calls[0].timeoutMs, 15 * 60 * 1000);
 });
 
+test("a timed-out install that left stderr still says it timed out", async (t) => {
+  // stderr usually wins the error text, but here it would hide the only signal that matters: an
+  // install killed at its bound can leave a progress line, and "npm notice: still resolving" reads
+  // as an ordinary failure rather than "this install hung".
+  const root = tree(t, { "package-lock.json": "", "package.json": "{}" });
+  const { exec } = fakeExec({ "npm ci": { code: TIMEOUT_EXIT, stderr: "npm notice: still resolving\n" } });
+
+  await assert.rejects(
+    () => provisionWorkspace(exec, root),
+    (error) =>
+      error instanceof VcsError &&
+      /npm notice: still resolving/.test(error.message) &&
+      /exited 124/.test(error.message),
+  );
+});
+
 test("an install that hits its timeout is reported as the existing 124 failure", async (t) => {
   // The bound produces TIMEOUT_EXIT (124), not a special case: the failure text already says
   // "exited 124", which is what every other bounded command in this package says.

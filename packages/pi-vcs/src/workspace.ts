@@ -159,8 +159,51 @@ export async function workspaceNew(exec: Exec, opts: WorkspaceNewOptions): Promi
   }
 
   const notices = [...state.notices];
-  const provisioned = await provision(exec, path, opts.provision, notices);
+  const provisioned = await provisionCreated(exec, path, opts.provision, notices);
   return { vcs: state.vcs, path, name, provisioned, notices };
+}
+
+/**
+ * Provision the copy that was just created — and, if that fails, take the copy back down.
+ *
+ * A failed install leaves something nobody can use: a created workspace whose dependencies are half
+ * installed, still registered with its VCS and still on disk. The caller is sent to fix the install
+ * (a registry that refused, a lockfile that cannot resolve), and the next `workspace.new` for the
+ * same directory would fail on "already exists" for a reason the caller never asked about. So the
+ * teardown is attempted before the error is rethrown.
+ *
+ * The removal is best effort and its own failure is swallowed into the message, never thrown in
+ * place of the install's: the install failure is the actionable one, and a caller that got the
+ * teardown error instead would have no idea its dependencies were the problem. Nothing is left
+ * behind silently either — a copy that survived the teardown is named, because a workspace the
+ * caller does not know about is worse than a failed command.
+ */
+async function provisionCreated(
+  exec: Exec,
+  path: string,
+  requested: boolean | undefined,
+  notices: string[],
+): Promise<string[]> {
+  try {
+    return await provision(exec, path, requested, notices);
+  } catch (error) {
+    const orphan = await removeQuietly(exec, path);
+    if (!(error instanceof VcsError)) throw error;
+    throw new VcsError(`${error.message}${orphan}`, error.verb);
+  }
+}
+
+/**
+ * Remove the failed copy, and answer the sentence to append to the error: nothing when it is gone,
+ * a named copy when it is not.
+ */
+async function removeQuietly(exec: Exec, path: string): Promise<string> {
+  try {
+    await workspaceRm(exec, path);
+    return "";
+  } catch {
+    return `; the workspace at ${path} could not be removed either and was left behind`;
+  }
 }
 
 /**

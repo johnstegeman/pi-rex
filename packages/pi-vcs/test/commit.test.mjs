@@ -161,9 +161,11 @@ test("commit on git creates the branch the bookmark names, at the commit it just
   assert.deepEqual(gitMutations(recorded), [GIT_ADD, GIT_COMMIT, GIT_BRANCH]);
   // After the commit, and before the id is read: `git branch` names the checkout's HEAD, which is
   // the commit the two commands above made — and the branch must exist even if reading the id
-  // fails afterwards, or the work would end up unnamed.
-  assert.equal(recorded.indexOf(GIT_BRANCH), recorded.indexOf(GIT_COMMIT) + 1, recorded.join(" | "));
-  assert.ok(recorded.indexOf(GIT_BRANCH) < recorded.indexOf(GIT_HEAD), recorded.join(" | "));
+  // fails afterwards, or the work would end up unnamed. (Not adjacent: naming is a verb of its own
+  // and detects where it stands, so a read-only probe pair sits between the two writes.)
+  const branchAt = recorded.indexOf(GIT_BRANCH);
+  assert.ok(branchAt > recorded.indexOf(GIT_COMMIT), recorded.join(" | "));
+  assert.ok(branchAt < recorded.indexOf(GIT_HEAD), recorded.join(" | "));
   assert.equal(calls.find((call) => call.line === GIT_BRANCH).cwd, "/r", "the branch is created at the root");
 });
 
