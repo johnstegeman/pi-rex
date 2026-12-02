@@ -87,8 +87,9 @@ const { "workspace.new": copy } = await tools.vcs({
   nothing installed and `copy.notices` says so — never assume a dependency tree exists until you
   have read that.
 - A refusal that names another directory is telling you where to run from: run `workspace.new`
-  there rather than assembling the copy by hand. A failed creation may leave a partial copy behind;
-  the error names the path and says to remove it before retrying.
+  there rather than assembling the copy by hand. A failed creation may leave a partial copy behind —
+  or only the empty parent directory `workspace.new` made — and the error names the path to remove
+  before retrying.
 
 ## Step 2: Work in the copy
 
