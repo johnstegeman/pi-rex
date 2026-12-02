@@ -13,6 +13,7 @@
 // The fixture answers are mode-dependent (read from FAKE_BD_MODE) so one suite
 // drives both single-repo and umbrella topology.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, existsSync, rmSync } from "node:fs";
 import { dirname, join, delimiter } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -495,6 +496,14 @@ process.env.PATH = `${binDir}${delimiter}${process.env.PATH}`;
 process.env.FAKE_BD_LOG = logFile;
 
 const { default: piBeadsLean, getBeadsRuntime, workspaceKey } = await import("../src/index.ts");
+/** jj's version string, or nothing when there is no binary: a test that needs it prints SKIP. */
+const jj = (() => {
+  try {
+    return { version: execFileSync("jj", ["--version"], { encoding: "utf8" }).trim() };
+  } catch {
+    return {};
+  }
+})();
 const { DEP_LINK_TYPES, GATE_TYPES } = await import("../src/index.ts");
 
 // ---------------------------------------------------------------------------
@@ -2895,6 +2904,32 @@ test("single-repo: beads_mol_pour still succeeds when the ws label write fails",
     15,
     "step labels still applied",
   );
+});
+
+// The `ws:` key names the CHECKOUT, not whatever directory the session happens to sit in: the pour
+// guard compares `ws:<key>` labels across runs, so the key must be the same in every subdirectory of
+// a checkout and stable from one run to the next (a path, never a branch).
+//
+// The checkout used here is a real non-colocated jj repo: a git-only probe answers nothing there, so
+// the old `git rev-parse --show-toplevel` fell back to the cwd and keyed the subdirectory.
+test("single-repo: the ws: key is the checkout root, in a jj checkout too", async () => {
+  if (jj.version === undefined) {
+    console.log("SKIP: jj not installed - the jj workspace key needs the real jj");
+    return;
+  }
+  // Under `workspace`, so the fixture's topology answers this cwd exactly as it answers a
+  // subdirectory of the workspace (bd resolves the DB from the cwd, which is the shape under test).
+  mkdirSync(join(workspace, "jjrepo", "sub"), { recursive: true });
+  const jjRoot = realpathSync(join(workspace, "jjrepo"));
+  const jjSub = join(jjRoot, "sub");
+  execFileSync("jj", ["git", "init", "--no-colocate", jjRoot], { stdio: "ignore" });
+
+  const s = await openSession("single-dashed", jjSub);
+  resetLog();
+  const r = await s.byName.get("beads_mol_pour").execute("c", { proto: "superpowers-workflow", vars: "topic=x" });
+  assert.ok(okResult(r), JSON.stringify(r));
+  findInvocation(["update", "proj-m1", "--add-label", `ws:${workspaceKey(jjRoot)}`]);
+  assertNoInvocation(["update", "proj-m1", "--add-label", `ws:${workspaceKey(jjSub)}`]);
 });
 
 // ---------------------------------------------------------------------------

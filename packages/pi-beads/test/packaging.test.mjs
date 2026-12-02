@@ -9,7 +9,7 @@
 // catches what the regex walk misses. Both halves derive their inputs from the manifest.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -119,6 +119,24 @@ await test("every module the entry points import transitively is packed", () => 
   assert.deepEqual(missing, [], "modules are imported but not packed");
 });
 
+/**
+ * Give the extracted tarball the runtime dependencies its own manifest declares.
+ *
+ * A `file:` range names a workspace sibling (pi-vcs), and `npm install <tarball>` is what resolves
+ * it for a consumer: this links the sibling in its place, so the entry points below are loaded with
+ * the dependencies the manifest promises rather than with whatever the dev checkout has lying
+ * around. A registry range is not linkable and is left alone - importing an entry that needs one
+ * still fails here, loudly, which is the point of the assertion.
+ */
+function linkPackedDependencies(packageDir) {
+  const modules = join(packageDir, "node_modules");
+  for (const [name, range] of Object.entries(pkg.dependencies ?? {})) {
+    if (typeof range !== "string" || !range.startsWith("file:")) continue;
+    mkdirSync(modules, { recursive: true });
+    symlinkSync(resolve(pkgRoot, range.slice("file:".length)), join(modules, name), "dir");
+  }
+}
+
 await test("every packed entry point imports without a module-not-found error", async () => {
   const tmp = mkdtempSync(join(tmpdir(), "pi-beads-pack-"));
   try {
@@ -130,6 +148,7 @@ await test("every packed entry point imports without a module-not-found error", 
     // a misleading ERR_MODULE_NOT_FOUND, and every declared one must load - cost-tracking.ts
     // is the second entry point and imports ./index.ts, not the reverse, so importing index
     // alone would never evaluate it.
+    linkPackedDependencies(join(tmp, "package"));
     const entries = entryPoints().map(posixRelative);
     assert.ok(entries.length > 0, "the manifest declares no entry point to load");
     for (const entry of entries) {

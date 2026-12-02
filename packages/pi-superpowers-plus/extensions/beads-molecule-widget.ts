@@ -4,7 +4,7 @@
 // pane bridge, and the pane is where the widget is drawn. So this file is only wiring:
 //
 //   `rex whoami --json` -> the tab this process is in      (the widget's dedupe key: one per tab)
-//   `git rev-parse --show-toplevel` -> the repo the molecule lives in (unchanged; the molecule's scope)
+//   pi-vcs `status`     -> the checkout root the molecule lives in (unchanged; the molecule's scope)
 //   the pane bridge     -> assert, publish, retire, close, calibrate
 //   the controller      -> the bd queries, the coalescer, the per-turn backstop
 //
@@ -21,10 +21,12 @@
 // throws into the session - the widget is a status surface, and the work it reports on must not
 // stop for it. It is not final either: every turn boundary re-probes while the tab is unnamed,
 // and the one warning it may print describes the current run of failures rather than the session.
+
 import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import type { ExecResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { piExec, status } from "pi-vcs";
 import { createPaneBridge, namesTopic } from "../pane/pane-bridge.mjs";
 import { PANE_FALLBACK_COLS } from "../pane/pane-layout.mjs";
 import { readGeometry, stateDir } from "../pane/pane-protocol.mjs";
@@ -222,19 +224,21 @@ export default function (pi: ExtensionAPI, options: { idleGraceMs?: number } = {
     );
   }
 
-  // The scope is the REPO root (`git rev-parse --show-toplevel` answers from
-  // any subdirectory). There is deliberately no `cwd` fallback: a failed probe
-  // returns null and a null key binds nothing, so the widget never scopes its
-  // molecule query to a root bd does not read.
+  // The scope is the CHECKOUT root, read through pi-vcs: `status` answers for a git checkout and for
+  // a jj one (colocating a non-colocated jj repo on the way), from any subdirectory. `root` is a
+  // path in either VCS, and it has to stay one: the key is the molecule's `ws:<key>` label, which
+  // must name the same molecule on every run — a branch or a bookmark moves under the same work.
+  // There is deliberately no `cwd` fallback: a failed probe returns null and a null key binds
+  // nothing, so the widget never scopes its molecule query to a root bd does not read.
   async function resolveWorkspaceKey(cwd: string): Promise<string | null> {
     if (cwd === cachedKeyCwd && cachedKey !== null) return cachedKey;
     let top: string;
     try {
-      const r = await pi.exec("git", ["rev-parse", "--show-toplevel"], { cwd });
-      if (r?.code !== 0 || !r.stdout?.trim()) return null; // not a git repo: no scope
-      top = r.stdout.trim();
+      const { root } = await status(piExec(pi), cwd);
+      if (!root) return null; // no checkout here: no scope
+      top = root;
     } catch {
-      return null; // git unavailable: no scope to resolve
+      return null; // no checkout here, or one that could not be read: no scope
     }
     try {
       top = realpathSync(top);

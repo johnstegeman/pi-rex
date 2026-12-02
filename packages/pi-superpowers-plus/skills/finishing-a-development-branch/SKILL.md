@@ -151,7 +151,7 @@ One call, with the answer you were just given and `confirm: true`:
 const { land, error } = await tools.vcs({
   verb: "land",
   outcome: "merge",              // the human's answer: merge, push, keep or discard
-  // ref: "<name>",              // the branch/bookmark from Step 2 (`status.branch` or `commit.bookmark`)
+  // ref: "<name>",              // the branch/bookmark from Step 2 (`status.branch` or `commit.ref`)
   confirm: true,                 // confirms the mutating outcomes; never pre-fill it
 })
 ```
@@ -180,6 +180,14 @@ mid-merge: a merge in progress, possibly with conflicted paths, which any later 
 refuses. Do not retry the same call and do not land anything else there. Read `vcs.status` in the
 base checkout, report the conflicted paths to your human partner, and finish or abandon that merge
 in the checkout before retrying.
+
+One `error` is not that state, and it is the one to recognise before you touch anything: the refusal
+that the tip **is already in the base checkout's history**. Nothing was merged and nothing is in
+progress — this work has landed there already (a restarted controller folds a second time, and a
+hand-landed branch looks the same), so the fold is DONE. Do not retry it, do not read the base
+checkout's conflicts, and do not land anything else there for it: report it as already landed and
+carry on with the outcome's next step (for `merge`, the test suite in the base checkout, then
+Step 7).
 
 ### Push
 
