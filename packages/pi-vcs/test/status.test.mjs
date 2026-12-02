@@ -80,10 +80,18 @@ test("probed from a subdirectory, every status read runs at the root", async () 
   });
   const result = await status(exec, "/r/sub");
   assert.equal(result.root, "/r");
-  // The two detection probes are asked about `where` (the root does not exist until git
-  // answers); every read after that belongs to the root, or two of them would be answering
-  // about different directories.
-  assert.deepEqual(calls.map((call) => call.cwd), ["/r/sub", "/r/sub", "/r", "/r", "/r"]);
+  // Two facts, not a call count: both probes run where the caller stands — detection compares the
+  // two probe roots, which only means something if both start from the same directory — and every
+  // read status makes after them belongs to the root, or two of them would be answering about
+  // different directories.
+  const probes = [JJ_ROOT, GIT_TOPLEVEL];
+  for (const line of probes) {
+    const probe = calls.find((call) => call.line === line);
+    assert.equal(probe?.cwd, "/r/sub", `${line} must probe where the caller stands`);
+  }
+  const reads = calls.filter((call) => !probes.includes(call.line));
+  assert.ok(reads.length > 0, "status made no read at all, so this assertion would be vacuous");
+  for (const call of reads) assert.equal(call.cwd, "/r", `${call.line} must read at the root`);
 });
 
 test("the two list parsers read their own text, blank lines or not", async () => {
@@ -240,6 +248,32 @@ test("a detached git HEAD omits the branch", async () => {
   assert.equal("branch" in result, false, "an unresolved branch is omitted, not set to undefined");
 });
 
+test("symbolic-ref: only a detached or unborn HEAD means \"no branch\"", async () => {
+  const table = (branch) => ({
+    [JJ_ROOT]: JJ_ABSENT,
+    [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
+    [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/r" }]) },
+    [GIT_STATUS]: { code: 0, stdout: "" },
+    [GIT_BRANCH]: branch,
+  });
+  // 1 (not a symbolic ref) and 128 (bare or unborn) are answers to "is there a branch?".
+  for (const code of [1, 128]) {
+    const { exec } = fakeExec(table({ code, stderr: "fatal: ref HEAD is not a symbolic ref" }));
+    assert.equal("branch" in (await status(exec, "/r")), false, `exit ${code} means no branch`);
+  }
+  // Anything else is a repository that could not be read: calling that "no branch" would print a
+  // merge recipe for a branch that exists.
+  const { exec } = fakeExec(table({ code: 2, stderr: "fatal: bad config line 1" }));
+  await assert.rejects(
+    () => status(exec, "/r"),
+    (error) =>
+      error instanceof VcsError &&
+      error.verb === "status" &&
+      /exited 2/.test(error.message) &&
+      /bad config line 1/.test(error.message),
+  );
+});
+
 test("dirty is true when git status --porcelain has anything in it", async () => {
   const { exec } = fakeExec({
     [JJ_ROOT]: JJ_ABSENT,
@@ -260,6 +294,66 @@ test("dirty is true when jj diff --name-only has anything in it", async () => {
     [JJ_BOOKMARKS]: { code: 0, stdout: "\n" },
   });
   assert.equal((await status(exec, "/r")).dirty, true);
+});
+
+test("a git read that failed is an error naming the command and its exit code", async () => {
+  // An ordinary failure, not a timeout: git refused to answer, and the message has to carry which
+  // command, which exit code and git's own words, or the reader cannot tell what went wrong.
+  for (const probe of [GIT_WORKTREES, GIT_STATUS]) {
+    const { exec } = fakeExec({
+      [JJ_ROOT]: JJ_ABSENT,
+      [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
+      [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/r" }]) },
+      [GIT_STATUS]: { code: 0, stdout: "" },
+      [GIT_BRANCH]: { code: 0, stdout: "main\n" },
+      [probe]: { code: 128, stderr: "fatal: not a git repository" },
+    });
+    await assert.rejects(
+      () => status(exec, "/r"),
+      (error) =>
+        error instanceof VcsError &&
+        error.verb === "status" &&
+        error.message.includes(probe) &&
+        /exited 128/.test(error.message) &&
+        /fatal: not a git repository/.test(error.message),
+      `${probe} exiting non-zero must throw, not be read as a clean answer`,
+    );
+  }
+});
+
+test("jj: a workspace named main is the base wherever it lives", async () => {
+  // The name is the rule, not the path: jj workspaces can live anywhere, and `<root>/main` is only
+  // the layout people usually choose.
+  const { exec } = fakeExec({
+    [JJ_ROOT]: { code: 0, stdout: "/r\n" },
+    [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
+    [JJ_WORKSPACES]: { code: 0, stdout: "default\t/r\nmain\t/elsewhere/main\n" },
+    [JJ_DIFF]: { code: 0, stdout: "" },
+    [JJ_BOOKMARKS]: { code: 0, stdout: "\n" },
+  });
+  assert.equal((await status(exec, "/r")).base, "/elsewhere/main");
+});
+
+test("jj probed from a subdirectory: reads at the root and names the workspace", async () => {
+  const { exec, calls } = fakeExec({
+    [JJ_ROOT]: { code: 0, stdout: "/r\n" },
+    [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
+    [JJ_WORKSPACES]: { code: 0, stdout: "default\t/r\n" },
+    [JJ_DIFF]: { code: 0, stdout: "" },
+    [JJ_BOOKMARKS]: { code: 0, stdout: "\n" },
+  });
+  const result = await status(exec, "/r/sub");
+  assert.equal(result.root, "/r");
+  assert.equal(result.base, "/r");
+  assert.equal(result.worktree, "default");
+  const probes = [JJ_ROOT, GIT_TOPLEVEL];
+  assert.deepEqual(
+    calls.filter((call) => probes.includes(call.line)).map((call) => call.cwd),
+    ["/r/sub", "/r/sub"],
+  );
+  for (const call of calls.filter((call) => !probes.includes(call.line))) {
+    assert.equal(call.cwd, "/r", `${call.line} must read at the root`);
+  }
 });
 
 test("a git probe that timed out is an error, never an empty answer", async () => {

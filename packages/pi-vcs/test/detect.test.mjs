@@ -66,23 +66,80 @@ test("colocated jj: runs no conversion and reports one silent state", async () =
   assertGitReadOnly(calls);
 });
 
-test("a where below the root probes jj there and git at the root", async () => {
+test("a where below the root probes both roots from where the caller stands", async () => {
   const { exec, calls } = fakeExec({
     [JJ_ROOT]: { code: 0, stdout: "/r\n" },
     [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
   });
   const state = await detect(exec, "/r/sub");
   assert.equal(state.root, "/r");
-  // The jj probe answers "where is the workspace from here"; the git probe is asked about the
-  // root, because every later git read in this module runs there.
+  assert.deepEqual(state.notices, [], "equal roots are the ordinary case: no notice");
+  // Both probes are asked about the directory the caller stands in. Asking git at the jj root
+  // would see a *parent* git repo for a checkout nested below it and call the two roots equal
+  // by accident — the comparison the nested-root rule makes only means something if both
+  // probes start from the same directory.
   assert.deepEqual(
     calls.map((call) => [call.line, call.cwd]),
     [
       [JJ_ROOT, "/r/sub"],
-      [GIT_TOPLEVEL, "/r"],
+      [GIT_TOPLEVEL, "/r/sub"],
     ],
   );
   assertGitReadOnly(calls);
+});
+
+test("a parent jj repo does not capture a nested git checkout", async () => {
+  // Both probes walk upward, so /p/.jj answers for /p/repo as well. The deeper root is the
+  // checkout: writing through /p's jj would mutate a repo the user is not standing in.
+  const { exec, calls } = fakeExec({
+    [JJ_ROOT]: { code: 0, stdout: "/p\n" },
+    [GIT_TOPLEVEL]: { code: 0, stdout: "/p/repo\n" },
+  });
+  assert.deepEqual(await detect(exec, "/p/repo/src"), {
+    vcs: "git",
+    root: "/p/repo",
+    colocated: false,
+    notices: ["a parent jj repo at /p covers this checkout; using git for /p/repo"],
+  });
+  assert.ok(!lines(calls).includes(COLOCATE), "a mismatch case never converts anything");
+  assertGitReadOnly(calls);
+});
+
+test("a jj repo nested inside a git tree is used as jj, without converting", async () => {
+  // The mirror image: the deeper root is still the checkout, and it is jj. colocated is false
+  // because the jj repo has no .git of its own — the git repo is above it — and nothing is
+  // converted while the roots disagree.
+  const { exec, calls } = fakeExec({
+    [JJ_ROOT]: { code: 0, stdout: "/p/repo\n" },
+    [GIT_TOPLEVEL]: { code: 0, stdout: "/p\n" },
+  });
+  assert.deepEqual(await detect(exec, "/p/repo"), {
+    vcs: "jj",
+    root: "/p/repo",
+    colocated: false,
+    notices: ["a parent git repo at /p covers this checkout; using jj for /p/repo"],
+  });
+  assert.ok(!lines(calls).includes(COLOCATE), "no conversion while the roots disagree");
+});
+
+test("two roots that neither equal nor contain each other stop detection", async () => {
+  // Containment is compared segment by segment, so /p is not an ancestor of /px. If the roots
+  // are not relatives at all, one of the probes is talking about a different repository, and
+  // there is nothing to choose between them.
+  const { exec, calls } = fakeExec({
+    [JJ_ROOT]: { code: 0, stdout: "/px\n" },
+    [GIT_TOPLEVEL]: { code: 0, stdout: "/p\n" },
+  });
+  await assert.rejects(
+    () => detect(exec, "/p"),
+    (error) =>
+      error instanceof VcsError &&
+      error.verb === "detect" &&
+      /\/px/.test(error.message) &&
+      /\/p\b/.test(error.message) &&
+      /disagree/.test(error.message),
+  );
+  assert.ok(!lines(calls).includes(COLOCATE));
 });
 
 test("non-colocated jj: colocated once, with one notice", async () => {

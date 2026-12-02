@@ -24,7 +24,7 @@
  */
 import { join } from "node:path";
 import { VcsError } from "./errors.ts";
-import { detect, isNotAnAnswer, notAnAnswer, type Vcs } from "./detect.ts";
+import { detect, isNotAnAnswer, notAnAnswer, reason, type Vcs } from "./detect.ts";
 import { gitRead, type Exec, type ExecResult } from "./exec.ts";
 
 export interface VcsStatus {
@@ -122,9 +122,12 @@ async function isDirty(exec: Exec, vcs: Vcs, root: string): Promise<boolean> {
 
 async function branchOf(exec: Exec, vcs: Vcs, root: string): Promise<string | undefined> {
   if (vcs === "git") {
-    const result = await read(exec, vcs, root, GIT_BRANCH_ARGV, { anyExitIsAnAnswer: true });
-    // A detached HEAD exits 1 ("ref HEAD is not a symbolic ref") and an unborn branch exits 128:
-    // both are answers to "is there a branch?" — no. Only the never-answered case above is fatal.
+    // A detached HEAD exits 1 ("ref HEAD is not a symbolic ref"); 128 is git's other answer to
+    // "no branch here" (a bare or unborn repository). Both are answers to the question — but only
+    // these two: any other failure is a repository that could not be read, and calling that "no
+    // branch" would print a merge recipe for a branch that exists. Only the never-answered case
+    // is fatal, as above.
+    const result = await read(exec, vcs, root, GIT_BRANCH_ARGV, { answerExits: [1, 128] });
     const name = result.stdout.trim();
     return name === "" ? undefined : name;
   }
@@ -139,15 +142,16 @@ async function branchOf(exec: Exec, vcs: Vcs, root: string): Promise<string | un
  * Run one probe, or throw. A timeout or a spawn failure is refused through `detect`'s own helper,
  * so the wording (and the rule behind it) is shared with the gate every verb passes through.
  *
- * `anyExitIsAnAnswer` is for the questions whose "no" is an ordinary answer — git's `symbolic-ref`
- * says "not a symbolic ref" with a non-zero exit.
+ * `answerExits` lists the non-zero exits that are the *answer* to this particular question —
+ * git's `symbolic-ref` says "not a symbolic ref" with exit 1. Every other non-zero exit is a
+ * failed read, and is reported as one.
  */
 async function read(
   exec: Exec,
   vcs: Vcs,
   cwd: string,
   argv: string[],
-  opts: { anyExitIsAnAnswer?: boolean } = {},
+  opts: { answerExits?: number[] } = {},
 ): Promise<ExecResult> {
   const commandArgv = vcs === "git" ? ["--no-optional-locks", ...argv] : argv;
   const result = vcs === "git" ? await gitRead(exec, cwd, argv) : await exec("jj", argv, { cwd });
@@ -158,7 +162,7 @@ async function read(
       consequence: `the status of ${cwd} could not be read`,
     });
   }
-  if (result.code !== 0 && opts.anyExitIsAnAnswer !== true) {
+  if (result.code !== 0 && !(opts.answerExits ?? []).includes(result.code)) {
     throw new VcsError(
       `${[vcs, ...commandArgv].join(" ")} exited ${result.code}${reason(result)} in ${cwd}; ` +
         "status stopped rather than report a checkout it could not read",
@@ -166,12 +170,6 @@ async function read(
     );
   }
   return result;
-}
-
-/** The failing command's first stderr line — where every CLI puts the reason, not the usage after it. */
-function reason(result: ExecResult): string {
-  const stderr = result.stderr.trim();
-  return stderr === "" ? "" : ` (${stderr.split("\n")[0]})`;
 }
 
 /**

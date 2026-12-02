@@ -64,39 +64,98 @@ export async function detect(exec: Exec, where: string): Promise<VcsState> {
     throw new VcsError(`not a git or jj checkout: ${where}`, "detect");
   }
 
-  const root = jj.stdout.trim();
-  const git = await gitRead(exec, root, GIT_TOPLEVEL_ARGV);
-
-  if (git.code === 0) {
-    return { vcs: "jj", root, colocated: true, notices: [] };
-  }
+  const jjRoot = jj.stdout.trim();
+  // Both probes walk upward, so a `.jj` in a parent directory (a stray one, or a repo converted
+  // higher up the tree) answers for a checkout that is really something else — this repo's own
+  // worktree sits under one. So git is asked about the directory the caller stands in, not about
+  // the jj root: asking it at the jj root would see the parent and never the nested checkout.
+  const git = await gitRead(exec, where, GIT_TOPLEVEL_ARGV);
 
   // Before anything mutates: a git that did not answer says nothing about colocation.
-  if (isNotAnAnswer(git.code)) throw notAnAnswer("git", GIT_READ_ARGV, root, git);
+  if (isNotAnAnswer(git.code)) throw notAnAnswer("git", GIT_READ_ARGV, where, git);
+
+  if (git.code === 0) {
+    const gitRoot = git.stdout.trim();
+    // Equal roots are the ordinary case — every legitimate shape has jjRoot === gitRoot, because
+    // a colocated checkout carries both `.jj` and `.git` at its root. Two different roots are the
+    // anomaly, and it is resolved before the three-state table: the deeper root is the checkout.
+    if (gitRoot !== jjRoot) return nestedCheckout(jjRoot, gitRoot, where);
+    return { vcs: "jj", root: jjRoot, colocated: true, notices: [] };
+  }
 
   // A non-colocated jj checkout: git sees no repository at all, so every git read below would
   // fail. `jj git colocation enable` is idempotent and is jj doing the mutating — the rule
   // that git stays read-only in a jj checkout holds.
-  const enable = await exec("jj", COLOCATE_ARGV, { cwd: root });
+  const enable = await exec("jj", COLOCATE_ARGV, { cwd: jjRoot });
   if (isNotAnAnswer(enable.code)) {
     throw new VcsError(
-      `jj git colocation enable ${didNotAnswer(enable)} in ${root}; colocation is unconfirmed, ` +
+      `jj git colocation enable ${didNotAnswer(enable)} in ${jjRoot}; colocation is unconfirmed, ` +
         "so detection stopped instead of guessing",
       "detect",
     );
   }
-  if (enable.code !== 0) throw new VcsError(colocationRefused(root, enable), "detect");
+  if (enable.code !== 0) throw new VcsError(colocationRefused(jjRoot, enable), "detect");
 
-  const reprobe = await gitRead(exec, root, GIT_TOPLEVEL_ARGV);
-  if (isNotAnAnswer(reprobe.code)) throw notAnAnswer("git", GIT_READ_ARGV, root, reprobe);
-  if (reprobe.code !== 0) throw new VcsError(colocationIncomplete(root, reprobe), "detect");
+  const reprobe = await gitRead(exec, jjRoot, GIT_TOPLEVEL_ARGV);
+  if (isNotAnAnswer(reprobe.code)) throw notAnAnswer("git", GIT_READ_ARGV, jjRoot, reprobe);
+  if (reprobe.code !== 0) throw new VcsError(colocationIncomplete(jjRoot, reprobe), "detect");
 
   return {
     vcs: "jj",
-    root,
+    root: jjRoot,
     colocated: true,
-    notices: [`colocated ${root} with git (jj git colocation enable)`],
+    notices: [`colocated ${jjRoot} with git (jj git colocation enable)`],
   };
+}
+
+/**
+ * The two probes named different roots, which means a repository is nested inside another.
+ *
+ * The **deeper** root is the checkout: it is the repository the caller is actually standing in,
+ * and the shallower one only answered because both probes walk upward. The mismatch is carried as
+ * a notice, because nothing else would tell a later verb that the parent exists.
+ *
+ * A git checkout nested inside a jj-covered tree is used as **git**, never as jj: committing
+ * through the parent's jj would mutate a repository the user is not standing in, so no
+ * conversion is attempted in either direction.
+ */
+function nestedCheckout(jjRoot: string, gitRoot: string, where: string): VcsState {
+  if (covers(jjRoot, gitRoot)) {
+    return {
+      vcs: "git",
+      root: gitRoot,
+      colocated: false,
+      notices: [`a parent jj repo at ${jjRoot} covers this checkout; using git for ${gitRoot}`],
+    };
+  }
+  if (covers(gitRoot, jjRoot)) {
+    // The mirror image: jj is the checkout, and it is not colocated — the git repo it can see is
+    // the parent, not a `.git` of its own. Converting would drag the parent in, so it is not done.
+    return {
+      vcs: "jj",
+      root: jjRoot,
+      colocated: false,
+      notices: [`a parent git repo at ${gitRoot} covers this checkout; using jj for ${jjRoot}`],
+    };
+  }
+  // Neither root is an ancestor of the other, yet both answered for the same directory: one probe
+  // is talking about a different repository (a symlinked path, a bind mount). There is nothing to
+  // choose between them, and guessing would point every later verb at the wrong repo.
+  throw new VcsError(
+    `the jj probe (${["jj", ...JJ_ROOT_ARGV].join(" ")}) answered ${jjRoot} while the git probe ` +
+      `(${["git", ...GIT_READ_ARGV].join(" ")}) answered ${gitRoot} for ${where}; the two roots ` +
+      "disagree, so detection stopped instead of guessing which repository this is",
+    "detect",
+  );
+}
+
+/**
+ * True when `parent` is the same directory as `child` or an ancestor of it, compared segment by
+ * segment so that `/p` does not cover `/px`.
+ */
+function covers(parent: string, child: string): boolean {
+  const prefix = parent.endsWith("/") ? parent : `${parent}/`;
+  return child === parent || child.startsWith(prefix);
 }
 
 /**
@@ -148,8 +207,11 @@ export function notAnAnswer(
  * reason ("error: unrecognized subcommand 'colocation'"), rather than the usage text that
  * follows. A spawn failure carries its errno here too: `execFile` puts it in the error, not in
  * stderr, and that string is the only surviving explanation.
+ *
+ * Exported so the verbs above detection word a failed command the same way, instead of growing a
+ * second copy that drifts.
  */
-function reason(result: ExecResult): string {
+export function reason(result: ExecResult): string {
   const stderr = result.stderr.trim();
   return stderr === "" ? "" : ` (${stderr.split("\n")[0]})`;
 }
