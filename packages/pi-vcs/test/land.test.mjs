@@ -770,6 +770,20 @@ test("push on jj publishes the bookmark the commit set, when ref is absent", asy
   assert.match(summary, /feat-x/);
 });
 
+test("push is not refused by work in progress in the base checkout", async () => {
+  // The fold's shape-(a) refusal is about folding: it would land on top of work nobody committed.
+  // A push lands nothing and moves no name in the base, so the same base state must not refuse it —
+  // which is why the name comparison reads the base's commit through `baseOnCommit`, not through
+  // `foldBase`. A push routed through the fold's read would start refusing for no reason.
+  const { exec, calls } = routedExec({
+    "/w": jjCopyRoutes({ "jj git push -b feat-x": {} }),
+    "/main": jjBase("feat-x", { at: BASE_AT, destination: BASE_HEAD, atEmpty: false, atBookmarks: "" }),
+  });
+  const summary = await land(exec, { where: "/w", outcome: "push", confirm: true });
+  assert.deepEqual(lines(calls).filter((line) => line.startsWith("jj git push")), ["jj git push -b feat-x"]);
+  assert.match(summary, /feat-x/);
+});
+
 test("push refuses when nothing names the work", async () => {
   const { exec, calls } = fakeExec(gitCopy({ [GIT_BRANCH]: { code: 1, stdout: "" } }));
   await assert.rejects(land(exec, { where: "/w", outcome: "push", confirm: true }), /ref/);
