@@ -73,8 +73,16 @@ checkout you are standing in. A `merge` here can only land the work on a *differ
 the branch this checkout already has checked out is refused, because that merge is a no-op that
 would otherwise report success.
 
-**`branch` absent:** nothing names the work. Present the reduced menu in Step 4 — `merge` and `push`
-both need a name, and neither will guess one. The remedy is to record and name the work first:
+**`branch` absent:** the checkout itself reports no name. That is **not** the same as the work
+having no name — a copy that committed through the tool carries its name on the commit (`commit.ref`),
+not on the checkout — so ask before deciding:
+
+- **A name is already known** (you committed in this copy, or a report told you its `ref`): use it.
+  Do not commit again — a second commit records a second commit. Present the three-outcome menu in
+  Step 4 and pass the name as `ref` (Step 5).
+- **No name anywhere**: the work is not recorded at all, so `merge` and `push` both have nothing to
+  name and neither will guess. Present the reduced menu in Step 4; its first outcome is to name and
+  push the work:
 
 ```js
 const { commit } = await tools.vcs({
@@ -85,12 +93,8 @@ const { commit } = await tools.vcs({
 })
 ```
 
-`commit.bookmark` is the name to pass as `ref` below; a name already in use comes back with a
-suffix, so take the name that exists.
-
-If the work was **already committed**, do not commit again — a second commit records a second
-commit. Use the name that commit reported (`commit.ref`, or the `ref` on the envelope row that
-reported it) and pass it as `ref`.
+`commit.ref` is the name to pass as `ref`; a name already in use comes back with a suffix, so take
+the name that exists.
 
 ## Step 3: Confirm the Base
 
@@ -104,7 +108,8 @@ wrong checkout is expensive to undo.
 
 ## Step 4: Present the Outcomes
 
-**Named work (`branch` present) — present exactly these three outcomes:**
+**Named work — `branch` present, or the work's commit reported a `ref` — present exactly these three
+outcomes:**
 
 ```
 Implementation complete. What would you like to do?
@@ -116,7 +121,8 @@ Implementation complete. What would you like to do?
 Which outcome?
 ```
 
-**No name (`branch` absent) — present exactly these two:**
+**No name anywhere — neither `branch` nor a name the work's last commit reported — present exactly
+these two:**
 
 ```
 Implementation complete. Nothing names this work yet.
@@ -126,6 +132,11 @@ Implementation complete. Nothing names this work yet.
 
 Which outcome?
 ```
+
+The three outcomes above are for work that **has** a name: `branch` reporting one is one way to know
+that, and a `ref` the work's commit reported is the other. Only when both are absent is the work
+genuinely unnamed — presenting the reduced list to work that is merely unnamed *on the checkout*
+offers your human partner no way to merge it.
 
 Present the list exactly as written. Wait for the answer: the outcome is your human partner's
 decision, and the value you pass on is the one they gave you — never one you picked for them.
@@ -145,8 +156,10 @@ const { land, error } = await tools.vcs({
 })
 ```
 
-- `ref` is the name of the work. Without it the tool uses the name the checkout is on, and refuses
-  rather than guess when nothing names it.
+- `ref` is the name of the work. Without it the tool uses the name the work carries — the branch
+  this checkout is on, or the bookmark on the copy's own last commit — and refuses rather than guess
+  when neither names anything. A copy that has committed nothing has no name of its own: the commit
+  it sits on is the base checkout's, and the base's bookmark is not this work's name.
 - `confirm: true` is the confirmation, and every `merge`, `push` and `discard` is refused without it,
   by name. `keep` changes nothing and needs none.
 - A refusal comes back as `error`, naming what it would not do. Report it verbatim; do not retry the
