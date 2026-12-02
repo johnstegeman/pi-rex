@@ -3,7 +3,8 @@
 `vcs-shapes.json` beside this file describes the checkout shapes pi-rex treats as supported, as
 **recipes** rather than trees: each shape is the sequence of commands that builds it in an empty
 directory. Nothing here is a fixture tree on disk, because a git or jj checkout cannot be committed
-as data — only the instructions that produce it can be shared.
+as data — only the instructions that produce it can be shared. `ShapeRecipe` in `src/shapes.ts` is
+the same contract as a type, so a consumer can parse the file against declared field names.
 
 The file is meant to be consumed by more than one repository. A consumer fetches it **at a pinned
 commit with a sha256 check**, then builds each shape in its own temporary directory and asserts what
@@ -15,6 +16,29 @@ Field names, the meaning of `expect` and the rules in this document are the API.
 purpose: no absolute paths, no machine-specific values, nothing that depends on where the file was
 read from.
 
+## The container
+
+Three rules, in this order. They are load-bearing, not advice: a consumer that gets them wrong
+builds something that is not the shape.
+
+1. **Each shape gets its own empty temporary parent** — `mkdtemp` or equivalent, one per shape.
+2. **Create the build directory inside that parent and run `build` there.** The directory is the
+   shape's `buildDir`, or `main` when the shape does not declare one. Every argument in `build`,
+   every path in `files` and `probe`, and the working directory of every command are relative to
+   the build directory.
+3. **Shapes never share a parent.** `linked-git-worktree` and `jj-workspace` both write `../feat` —
+   a path *outside* the build directory — so a shared parent makes the second shape's
+   `git worktree add` collide with the first one's directory, and building straight in
+   `mkdtempSync(...)` writes to one `<tmp>/feat` shared by the whole machine.
+
+Those two shapes declare `"buildDir": "main"`, which is why `expect.base: "../main"` resolves to the
+main checkout: from the probe directory (`../feat` inside the parent), `..` is the parent and
+`main` is the build directory beside it. A consumer may name the build directory as it likes for the
+other shapes — their base is `.` — but for these two the name is part of the expectation.
+
+The recipes pass `-c commit.gpgsign=false`, so a machine with commit signing configured globally
+builds the same tree, and a failure is about the shape and never about a signing key.
+
 ## The recipe format
 
 ```jsonc
@@ -23,32 +47,35 @@ read from.
   "shapes": [
     {
       "name": "jj-workspace",                  // unique, stable; used in failure messages
+      "buildDir": "main",                      // optional: the build dir inside the temporary
+                                               // parent, default "main"
       "build": [["git", "init", "-q", "-b", "main", "."], …],  // argv lists, run in order
       "files": { "untracked.txt": "…" },       // optional: files written after `build`
       "probe": "../feat",                      // the directory detection is asked about
       "expect": { "vcs": "jj", "root": ".", "base": "../main" },
-      "expectDirty": true,                     // optional: the checkout holds uncommitted work
-      "expectNotices": 1,                       // optional: exactly this many notices
-      "expectGitVisible": true                  // optional: git resolves the same root afterwards
+      "expectDirty": true,                     // optional: uncommitted work; absent means clean
+      "expectNotices": 1,                       // optional: notices on the first detection
+      "expectGitVisible": true                 // optional: git resolves expect.root afterwards
     }
   ]
 }
 ```
 
 - `build` is a list of argv arrays, not shell lines: each is executed directly (no shell) with the
-  shape's **build directory** as the working directory. A non-zero exit is a failure that names the
+  shape's build directory as the working directory. A non-zero exit is a failure that names the
   shape and the command.
-- The build directory is a fresh directory the consumer creates; the shapes that need a sibling
-  create it at `../feat`, inside the same temporary parent, never inside the consumer's own
-  checkout. The two shapes whose base is `../main` (`linked-git-worktree`, `jj-workspace`) therefore
-  call their build directory `main`: the main checkout is a sibling of the probed one, and that is
-  the directory `base` names.
 - `files` maps a path relative to the build directory to its contents, written after `build`.
 - `probe` is a path relative to the build directory: the directory the consumer must hand to its
   probe code.
 - `expect` paths (`root`, `base`) are **relative to the probe directory**: `.` is the probed
   directory itself, `..` its parent. A consumer resolves them against its own absolute probe path
   before comparing, so no absolute path ever enters this file.
+- `expectDirty` is `dirty` (below) after the build; a shape that omits it must report `dirty: false`.
+- `expectNotices` counts the notices of the **first** detection after `build` — the one that may
+  convert a non-colocated checkout. Detect the same directory a second time and it converts
+  nothing, so the second call's notices are empty; this field says nothing about that call.
+- `expectGitVisible` runs `git --no-optional-locks rev-parse --show-toplevel` at the probe after
+  detection and requires its output to equal the resolved `expect.root`.
 
 ## The three states
 
@@ -63,31 +90,44 @@ environment variable or setting changes the answer.
 
 A non-colocated jj checkout is converted in place, once: `jj git colocation enable`, and the notice
 records that it happened (`jj-non-colocated` in this file is the shape that pins it). The
-conversion is jj's own command, so even here git never mutates VCS state. Afterwards git resolves
-the same root — that is the `expectGitVisible` assertion — because every later git read in a jj
-checkout depends on it.
+conversion is jj's own command, so even here git never mutates VCS state. Afterwards
+`git --no-optional-locks rev-parse --show-toplevel` resolves the same root — that is the
+`expectGitVisible` assertion — because every later git read in a jj checkout depends on it.
 
 In a jj checkout only jj mutates VCS state (commits, refs/bookmarks, the index, workspace
 registrations); git is read-only there and every git command is spelled
 `git --no-optional-locks <verb> …`.
 
-## `vcs`, `root` and `base`
+## The result fields
 
 - `vcs` is `"git"` or `"jj"` — whichever owns the directory.
 - `root` is the **absolute** checkout root: jj's workspace root, or git's toplevel.
 - `base` is a **directory**, never a revision: where `main` lives, so a caller can compare work
   against it. Resolution order:
-  1. the **main worktree of the common git dir** (`git worktree list --porcelain`, the entry flagged
-     main/bare). In a jj checkout the primary workspace is that main worktree, so a secondary
-     workspace — `jj-workspace` — is based on the primary, never on itself, exactly as a linked git
-     worktree is (`linked-git-worktree`);
+  1. the **main worktree of the common git dir** — the **first** entry of `git worktree list
+     --porcelain`, which carries a `bare` line when that main worktree is a bare repository (git
+     emits no other marker; position is the signal). In a jj checkout the primary workspace is that
+     main worktree, so a secondary workspace — `jj-workspace` — is based on the primary, never on
+     itself, exactly as a linked git worktree is (`linked-git-worktree`);
   2. a directory at `<root>/main`, or a jj workspace named `main` — the wrapper layout, where the
      repository is the parent and the checkout is `<root>/main`;
   3. otherwise `root` itself, which is the plain-git, `jj-colocated` and `jj-non-colocated` answer.
+- `dirty` is `true` exactly when the VCS itself reports uncommitted work: git
+  `--no-optional-locks status --porcelain` with any output, jj `diff --from @- --to @
+  --name-only` with any output. It is never inferred from a timestamp or a directory listing, and a
+  probe that failed is an error rather than `dirty: false` — a teardown guard acts on this field.
+- `notices` are one line per state change the call had to make, and they belong to the call that
+  made them: converting a non-colocated jj checkout (one line), or a parent `.jj` that covers this
+  checkout while the checkout itself is git (one line). A detection that changed nothing returns
+  none, which is the ordinary answer.
 
 A revision for a range never comes from `base`; it comes from the VCS's own merge-base question
 (git `merge-base`, jj's equivalent revset). `base` names a directory so that both repositories can
 agree on it without agreeing on how ranges are computed.
+
+The result also carries `worktree` (the jj workspace name, or the git root path) and, when one
+resolves, `branch`. Those are local to this repository's consumers and are not part of the shared
+contract.
 
 ## Names
 
@@ -104,5 +144,5 @@ conversion that fails, is a loud error naming the remedy — never a degraded mo
 newer: the recipes use `git init -b`, and every git read is spelled `git --no-optional-locks`.
 
 This repository's own suite (`test/shapes.test.mjs`) builds every shape here with real git and jj
-and asserts the same conclusions, and its CI installs jj 0.47.1 — so a shape cannot rot into a
-silent skip on either side.
+and asserts the same conclusions, and its CI installs jj 0.47.1 with the tarball's sha256 checked —
+so a shape cannot rot into a silent skip on either side.

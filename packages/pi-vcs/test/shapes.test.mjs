@@ -15,18 +15,41 @@
 // A machine without jj skips the jj shapes and says so out loud; the git shapes never skip. A jj
 // that is present but older than the 0.47 floor is a failure with the remedy, not a skip: the
 // recipes rely on `jj git colocation enable` and `workspace add --colocate`.
+//
+// The container rules `CONTRACT.md` calls normative are this file's build step: one temporary
+// parent per shape, the shape's `buildDir` created inside it, and never a parent shared between
+// shapes — the two sibling recipes write `../feat`, which in a shared parent is the same directory
+// twice.
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { nodeExec, status } from "../src/index.ts";
+import { DEFAULT_BUILD_DIR, nodeExec, status } from "../src/index.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const artifactPath = join(here, "..", "fixtures", "vcs-shapes.json");
 const artifactText = readFileSync(artifactPath, "utf8");
+/** @type {{ version: number, shapes: import("../src/shapes.ts").ShapeRecipe[] }} */
 const artifact = JSON.parse(artifactText);
+
+/**
+ * The fields a shape may carry. The artifact is a contract with another repository, so a field the
+ * interface does not declare is a field a second implementation would silently ignore — the runner
+ * asserts the two cannot drift, because the interface itself is erased at runtime.
+ */
+const SHAPE_FIELDS = [
+  "name",
+  "buildDir",
+  "build",
+  "files",
+  "probe",
+  "expect",
+  "expectDirty",
+  "expectNotices",
+  "expectGitVisible",
+];
 
 /** The shapes the contract promises. A consumer pins these names, so they are asserted, not assumed. */
 const REQUIRED_SHAPES = [
@@ -47,14 +70,6 @@ const JJ_FLOOR = { major: 0, minor: 47 };
  * would make every `root` comparison fail on a path that differs only in a prefix.
  */
 const TMP = realpathSync(tmpdir());
-
-/**
- * The directory each shape is built in. It is named `main` because the shapes that have a sibling
- * create it at `../feat` — a fresh directory per shape, beside the main checkout — and
- * `expect.base` names that main checkout from the probe's side (`../main`). Nothing else depends on
- * the name: every other expectation is `.`.
- */
-const BUILD_DIR = "main";
 
 const jj = await probeJj();
 
@@ -108,6 +123,23 @@ test("the artifact declares the six shapes with relative, machine-neutral expect
       assert.equal(isAbsolute(value), false, `${shape.name}: expect.${key} is relative to the probe`);
     }
     assert.equal(isAbsolute(shape.probe), false, `${shape.name}: probe is relative to the build dir`);
+    for (const key of Object.keys(shape)) {
+      assert.ok(SHAPE_FIELDS.includes(key), `${shape.name}: ${key} is not a ShapeRecipe field`);
+    }
+    if (shape.buildDir !== undefined) {
+      assert.equal(typeof shape.buildDir, "string", `${shape.name}: buildDir is a directory name`);
+      assert.equal(isAbsolute(shape.buildDir), false, `${shape.name}: buildDir is relative`);
+      assert.doesNotMatch(shape.buildDir, /\//, `${shape.name}: buildDir is one directory name`);
+    }
+    if (shape.expect.base !== ".") {
+      // A base outside the build directory is a sibling of it, so the shape must name the directory
+      // it is built in: the resolution is otherwise a convention a consumer has to guess.
+      assert.equal(
+        typeof shape.buildDir,
+        "string",
+        `${shape.name}: expect.base is outside the build directory, so the shape must declare buildDir`,
+      );
+    }
   }
   // The purpose of that rule, asserted on the file itself: a consumer in another repository has to
   // be able to read this text and get the same shapes, so no path from this machine may leak in.
@@ -139,7 +171,7 @@ for (const shape of artifact.shapes) {
 
     const tmp = mkdtempSync(join(TMP, `pi-vcs-${shape.name}-`));
     t.after(() => rmSync(tmp, { recursive: true, force: true }));
-    const buildRoot = join(tmp, BUILD_DIR);
+    const buildRoot = join(tmp, shape.buildDir ?? DEFAULT_BUILD_DIR);
     mkdirSync(buildRoot);
     await build(shape, buildRoot);
 
@@ -149,9 +181,9 @@ for (const shape of artifact.shapes) {
     assert.equal(actual.vcs, shape.expect.vcs, `${shape.name}: vcs`);
     assert.equal(actual.root, resolve(probe, shape.expect.root), `${shape.name}: root`);
     assert.equal(actual.base, resolve(probe, shape.expect.base), `${shape.name}: base`);
-    if (shape.expectDirty !== undefined) {
-      assert.equal(actual.dirty, shape.expectDirty, `${shape.name}: dirty`);
-    }
+    // Pinned on every shape, not only on the dirty one: a clean recipe that reports dirty would
+    // break the teardown refusal this field exists for, and nothing else here would notice.
+    assert.equal(actual.dirty, shape.expectDirty ?? false, `${shape.name}: dirty`);
     if (shape.expectNotices !== undefined) {
       assert.equal(
         actual.notices.length,
