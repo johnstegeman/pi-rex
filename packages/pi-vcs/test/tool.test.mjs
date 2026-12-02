@@ -381,6 +381,15 @@ test("land routes where, outcome, ref and confirm to the verb", async () => {
       [GIT_WORKTREES]: { code: 0, stdout: "worktree /main\nHEAD 1111\nbranch refs/heads/main\n" },
       [GIT_STATUS]: { code: 0, stdout: "" },
       [GIT_BRANCH]: { code: 0, stdout: "feat-x\n" },
+      // The no-op guard's three reads: both sides resolved to ids, and "not in HEAD's history yet" —
+      // the state in which a fold is real work. The guard itself is `land.test.mjs`'s subject; here
+      // the point is only that the tool routes the call and hands back the sentence.
+      "git --no-optional-locks rev-parse --verify --quiet pi-agent-abc^{commit}": {
+        code: 0,
+        stdout: `${"d".repeat(40)}\n`,
+      },
+      "git --no-optional-locks rev-parse HEAD": { code: 0, stdout: `${"e".repeat(40)}\n` },
+      [`git --no-optional-locks merge-base --is-ancestor ${"d".repeat(40)} HEAD`]: { code: 1, stdout: "" },
       "git --no-optional-locks merge --no-edit pi-agent-abc": { code: 0 },
     }),
     { verb: "land", where: "/r", outcome: "merge", ref: "pi-agent-abc", confirm: true },

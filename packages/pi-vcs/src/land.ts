@@ -102,14 +102,34 @@ const JJ_FOLLOW_ARGV = (ref: string): string[] => ["rebase", "-d", ref];
 const JJ_PUSH_ARGV = (ref: string): string[] => ["git", "push", "-b", ref];
 
 /**
- * `bookmarks` at `@-`: the name the commit the work is *in* carries.
+ * One jj revision, as its commit id and the bookmarks on it: `<commit_id> <names…>`.
  *
- * `commit` runs `jj bookmark set <name> -r @-`, and after it `@` is a new, empty working-copy commit
- * with no bookmark — so the bookmark at `@` (`status.branch`) answers "nothing names this work" for
- * a copy whose work was named. That answer sends a caller to commit again, which records the work a
- * second time, so the name is read from `@-` before either outcome refuses.
+ * The commit id is not decoration. `@-` of a copy that has committed nothing is the **base's own
+ * head**, carrying the base's bookmark (`main`, or a previous item's) — so a name read from `@-`
+ * alone would fold or publish the base's work under the base's name. Comparing the id to the base
+ * head is what makes "the name the work carries" literally true.
  */
-const JJ_TIP_BOOKMARKS_ARGV = ["log", "--no-graph", "-r", "@-", "-T", 'bookmarks ++ "\\n"'];
+const JJ_NAMED_REV_ARGV = (rev: string): string[] => [
+  "log",
+  "--no-graph",
+  "-r",
+  rev,
+  "-T",
+  'commit_id ++ " " ++ bookmarks ++ "\\n"',
+];
+
+/**
+ * The three questions a git fold asks before it declares a merge a no-op.
+ *
+ * `git merge --no-edit <own branch>` prints "Already up to date" and exits **0**, so no exit code
+ * distinguishes a no-op from a merge. The names do not either: `feat-x`, `refs/heads/feat-x`,
+ * `origin/feat-x` and a raw commit id are four spellings of the same tip, and only the ids say so.
+ * `merge-base --is-ancestor` is the identity test — exit 0 means the tip is already in HEAD's
+ * history (nothing to land), exit 1 means it is new (a fast-forward or a real merge).
+ */
+const GIT_COMMIT_OF_ARGV = (ref: string): string[] => ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`];
+const GIT_HEAD_ARGV = ["rev-parse", "HEAD"];
+const GIT_IS_ANCESTOR_ARGV = (id: string): string[] => ["merge-base", "--is-ancestor", id, "HEAD"];
 
 /**
  * What a failed git merge could not do, and the state it may have left.
@@ -151,10 +171,11 @@ export async function land(exec: Exec, opts: LandOptions): Promise<string> {
 
   switch (outcome) {
     case "merge": {
-      const folded = named(ref ?? (await tipName(exec, state)), "merge", opts.where, state.vcs);
       if (state.vcs === "git") {
+        const folded = named(ref ?? state.branch, "merge", opts.where, state.vcs);
         const target = await mergeCheckout(exec, state);
         assertNotOwnBranch(target, folded);
+        await assertLands(exec, target, folded);
         await mutate(exec, {
           vcs: "git",
           root: target.path,
@@ -164,6 +185,10 @@ export async function land(exec: Exec, opts: LandOptions): Promise<string> {
         });
         return `merged ${folded} into the base checkout at ${target.path}`;
       }
+      // Read once, before the name: the fold needs the base's head as its destination, and the name
+      // read needs it to tell the work's own commit from the base's (`tipName`).
+      const baseHead = await head(exec, state.base);
+      const folded = named(ref ?? (await tipName(exec, state, baseHead.id)), "merge", opts.where, state.vcs);
       // A jj fold names the commit twice, and the first rebase rewrites it: a raw commit id would
       // leave the base checkout sitting on the pre-rebase copy while the name moved on.
       if (COMMIT_ID.test(folded)) {
@@ -173,7 +198,6 @@ export async function land(exec: Exec, opts: LandOptions): Promise<string> {
           "land",
         );
       }
-      const baseHead = await head(exec, state.base);
       await mutate(exec, {
         vcs: "jj",
         root: state.root,
@@ -221,10 +245,14 @@ export async function land(exec: Exec, opts: LandOptions): Promise<string> {
         );
       }
       await workspaceRm(exec, state.root);
-      const named = ref ?? state.branch;
-      return `discarded the isolated workspace copy at ${state.root}${
-        named === undefined ? "" : `; ${named} and the commits it holds are untouched`
-      }`;
+      // No name is reported here, and nothing is read to find one: the whole outcome is true
+      // without it (the copy goes, the commits do not), and a copy whose reads fail — a stale jj
+      // working copy, a store mid-operation — is exactly the copy a discard still has to remove.
+      // A name read that could throw would turn the one reversible teardown into a refusal.
+      return (
+        `discarded the isolated workspace copy at ${state.root}; its commits, and any name that ` +
+        "pointed at them, are untouched"
+      );
     }
   }
 
@@ -274,6 +302,58 @@ async function mergeCheckout(exec: Exec, state: VcsStatus): Promise<MergeCheckou
 }
 
 /**
+ * Refuse a fold whose tip is already in the target's history — the spelling-proof gate.
+ *
+ * `assertNotOwnBranch` compares names, which catches the friendly case; this compares **ids**, and
+ * is what actually gates the merge. A no-op fold is a successful command ("Already up to date",
+ * exit 0) whose shape depends only on whether the tip is already reachable from `HEAD`:
+ *
+ *   - `refs/heads/feat-x`, `origin/feat-x` and `<40-hex id>` are three more spellings of the branch
+ *     `assertNotOwnBranch` already refused, and none of them looks like its name;
+ *   - re-folding a wave item that has landed once is the same no-op with no name collision at all.
+ *
+ * `merge-base --is-ancestor` answers exactly that question, and a legitimate fast-forward or real
+ * merge always has the tip *outside* HEAD's history — so those still run.
+ *
+ * The ids are read as questions: a name that does not resolve (`--verify --quiet` exits 1) or a
+ * checkout with no commit yet is left to the merge, whose refusal names the ref with git's own
+ * words. Guessing that either is "already landed" would refuse real work.
+ */
+async function assertLands(exec: Exec, target: MergeCheckout, folded: string): Promise<void> {
+  const tip = await readOrFail(exec, "git", target.path, GIT_COMMIT_OF_ARGV(folded), {
+    verb: "land",
+    consequence: `whether ${folded} resolves to a commit in ${target.path} could not be read`,
+    stopped: "land stopped rather than merge a ref it could not resolve",
+    answerExits: [1],
+  });
+  if (tip.code !== 0) return;
+
+  const head = await readOrFail(exec, "git", target.path, GIT_HEAD_ARGV, {
+    verb: "land",
+    consequence: `the commit ${target.path} is on could not be read`,
+    stopped: "land stopped rather than merge into a checkout it could not read",
+    answerExits: [128],
+  });
+  if (head.code !== 0) return;
+
+  const tipId = tip.stdout.trim();
+  const ancestor = await readOrFail(exec, "git", target.path, GIT_IS_ANCESTOR_ARGV(tipId), {
+    verb: "land",
+    consequence: `whether ${tipId} is already in ${target.path}'s history could not be read`,
+    stopped: "land stopped rather than merge something it could not compare",
+    answerExits: [1],
+  });
+  if (ancestor.code !== 0) return;
+
+  throw new VcsError(
+    `land merge: ${folded} (${tipId}) is already in ${target.path}'s history — "Already up to ` +
+      `date", so there is nothing to land. Nothing was merged: either this work has landed there ` +
+      `already, or ${target.path} is the checkout that has it checked out`,
+    "land",
+  );
+}
+
+/**
  * Refuse a fold of the branch the target checkout already has checked out.
  *
  * Measured, and the worst failure this verb could have: in a plain clone sitting on `feat-x`,
@@ -300,18 +380,49 @@ function branchNameOf(entry: Listed): string | undefined {
 }
 
 /**
- * The name the work carries: git's branch, or the bookmark at jj's `@-` — see
- * `JJ_TIP_BOOKMARKS_ARGV` for why `status.branch` is not the same question on jj.
+ * The name **the work** carries: git's branch, or the bookmark the copy's own commit holds.
+ *
+ * `status.branch` is the bookmark at jj's `@`, and after `commit` that is an empty commit with
+ * none — so on its own it answers "nothing names this work" for a copy whose work was named, and
+ * the caller's remedy for that (commit again) records the work twice. So `@` is asked first, then
+ * `@-` — and `@-` only counts when its commit is **not** the base's head: a copy that has committed
+ * nothing sits on the base's head, whose bookmarks are the base's (`main`, or a previous item's),
+ * and folding or pushing under those names is not this copy's work.
+ *
+ * A commit carrying several bookmarks is refused rather than resolved: the first alphabetically is
+ * not a choice this module can make for a caller who meant the other one.
  */
-async function tipName(exec: Exec, state: VcsStatus): Promise<string | undefined> {
+async function tipName(exec: Exec, state: VcsStatus, baseHead?: string): Promise<string | undefined> {
   if (state.vcs === "git") return state.branch;
-  const result = await readOrFail(exec, "jj", state.root, JJ_TIP_BOOKMARKS_ARGV, {
+  const working = await namedRev(exec, state.root, "@");
+  if (working.name !== undefined) return working.name;
+  const tip = await namedRev(exec, state.root, "@-");
+  if (tip.name === undefined || tip.commitId === undefined) return undefined;
+  const base = baseHead ?? (await head(exec, state.base)).id;
+  return tip.commitId === base ? undefined : tip.name;
+}
+
+/** One revision's `{ commitId, name }`, or the refusal for a commit that carries several names. */
+async function namedRev(
+  exec: Exec,
+  root: string,
+  rev: string,
+): Promise<{ commitId?: string; name?: string }> {
+  const result = await readOrFail(exec, "jj", root, JJ_NAMED_REV_ARGV(rev), {
     verb: "land",
-    consequence: `the name of the commit at @- in ${state.root} could not be read`,
+    consequence: `the name of the commit at ${rev} in ${root} could not be read`,
     stopped: "land stopped rather than land work it could not name",
   });
-  const [first] = result.stdout.trim().split(/\s+/);
-  return first === undefined || first === "" ? undefined : first;
+  const [commitId, ...names] = result.stdout.trim().split(/\s+/).filter((field) => field !== "");
+  if (names.length > 1) {
+    throw new VcsError(
+      `land: the commit at ${rev} in ${root} carries ${names.length} bookmarks ` +
+        `(${names.join(", ")}), so which one is the work's name is a choice this verb cannot make ` +
+        "— pass the one you mean as ref; nothing was landed",
+      "land",
+    );
+  }
+  return { commitId, name: names[0] };
 }
 
 /** The outcome, or a refusal by name — an unrecognised value is never a default. */

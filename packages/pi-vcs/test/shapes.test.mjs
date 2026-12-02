@@ -283,6 +283,67 @@ test("land folds two sibling copies into a bare-wrapper base checkout, and both 
   }
 });
 
+test("land refuses the no-op fold in a plain clone, for every spelling, and leaves main untouched", async (t) => {
+  // The premise of the id-based guard, on real git: `git merge --no-edit feat-x` while `feat-x` is
+  // checked out prints "Already up to date" and exits **0**, so no exit code distinguishes a no-op
+  // from a merge — and `feat-x`, `refs/heads/feat-x`, `origin/feat-x` and the commit id are four
+  // spellings of the same tip. A double cannot lie here: it either refuses or it does not.
+  const tmp = mkdtempSync(join(TMP, "pi-vcs-land-plain-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+
+  const remote = join(tmp, "remote.git");
+  await must(tmp, ["git", "init", "-q", "--bare", remote], "bare remote");
+  const seed = join(tmp, "seed");
+  await must(tmp, ["git", "clone", "-q", remote, seed], "seed clone");
+  writeFileSync(join(seed, "a.txt"), "one\n");
+  await must(seed, ["git", "add", "-A"], "add in seed");
+  await must(seed, ["git", ...GIT_IDENTITY, "commit", "-qm", "one"], "first commit");
+  await must(seed, ["git", "branch", "-M", "main"], "name the base branch");
+  await must(seed, ["git", "push", "-q", "origin", "main"], "push main");
+  await must(seed, ["git", "checkout", "-q", "-b", "feat-x"], "branch in seed");
+  writeFileSync(join(seed, "b.txt"), "two\n");
+  await must(seed, ["git", "add", "-A"], "add the work");
+  await must(seed, ["git", ...GIT_IDENTITY, "commit", "-qm", "two"], "work commit");
+  await must(seed, ["git", "push", "-q", "origin", "feat-x"], "push the work");
+
+  // A real clone checked out on `feat-x`: `origin/feat-x` exists and is this checkout's HEAD.
+  const plain = join(tmp, "plain");
+  await must(tmp, ["git", "clone", "-q", remote, plain], "clone");
+  await must(plain, ["git", "checkout", "-q", "feat-x"], "checkout the work");
+  const mainId = (await must(plain, ["git", "rev-parse", "main"], "main's id")).trim();
+  const headId = (await must(plain, ["git", "rev-parse", "HEAD"], "HEAD's id")).trim();
+
+  for (const spelling of ["feat-x", "refs/heads/feat-x", "origin/feat-x", headId]) {
+    await assert.rejects(
+      land(nodeExec, { where: plain, outcome: "merge", ref: spelling, confirm: true }),
+      /Already up to date|nothing to land/i,
+      `${spelling} names this checkout's own tip, so the fold must be refused`,
+    );
+    assert.equal(
+      (await must(plain, ["git", "rev-parse", "main"], "main's id")).trim(),
+      mainId,
+      `${spelling}: main must not move`,
+    );
+    assert.equal(
+      (await must(plain, ["git", "rev-parse", "--abbrev-ref", "HEAD"], "HEAD's branch")).trim(),
+      "feat-x",
+      `${spelling}: the checkout must still be on the work's branch`,
+    );
+    assert.equal((await must(plain, ["git", "status", "--porcelain"], "status")).trim(), "", `${spelling}: no partial state`);
+  }
+
+  // And the merge that *is* a merge still runs: the same clone on `main`, folding `feat-x`.
+  await must(plain, ["git", "checkout", "-q", "main"], "checkout the base branch");
+  const merged = await land(nodeExec, { where: plain, outcome: "merge", ref: "feat-x", confirm: true });
+  assert.match(merged, /merged feat-x into the base checkout/);
+  assert.notEqual(
+    (await must(plain, ["git", "rev-parse", "main"], "main's id")).trim(),
+    mainId,
+    "the legitimate merge must advance the base branch",
+  );
+  assert.equal((await must(plain, ["git", "status", "--porcelain"], "status")).trim(), "");
+});
+
 test("land folds two sibling copies into a jj workspace's primary, and both copies stay readable", async (t) => {
   if (!jj.available) {
     console.log("SKIP: jj not installed - install jj >= 0.47 to run the jj fold");
