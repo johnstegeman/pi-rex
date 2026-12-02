@@ -15,14 +15,15 @@ import { detectRepoLocalShadow, FORMULA_FILENAME, seedFormula } from "./formula-
  * copy the session stands in — in whichever VCS the developer has (a git-only probe cannot see a
  * jj checkout at all). Advisory only: never throws, never writes (beyond the one-time colocation
  * `detect` performs on a non-colocated jj checkout, which `status` reports in its notices), and a
- * missing exec or a directory that is no checkout is a silent no-op.
+ * missing `pi` or a directory that is no checkout is a silent no-op.
  */
-export async function warnOnRepoLocalShadow({ exec, cwd, sourcePath, warn = console.warn }) {
+export async function warnOnRepoLocalShadow({ pi, cwd, sourcePath, warn = console.warn }) {
   try {
-    if (typeof exec !== "function") return; // loaded without a pi api: nothing to resolve with
-    // pi.exec is a method of the host's api object, and this function is handed the bare function:
-    // it is called through a forwarder so `this` reaches pi rather than the wrapper passed to piExec.
-    const { base } = await status(piExec({ exec: (...args) => exec(...args) }), cwd);
+    if (typeof pi?.exec !== "function") return; // loaded without a pi api: nothing to resolve with
+    // The whole api object, not its `exec` method: `pi.exec` is a method, and a detached reference
+    // loses its receiver — `piExec({ exec: (...args) => exec(...args) })` calls an unbound function
+    // and a host that reads `this` inside `exec` fails in a way that only shows up at runtime.
+    const { base } = await status(piExec(pi), cwd);
     if (!base) return; // no checkout here: no checkout root to check
     const shadow = await detectRepoLocalShadow(base, sourcePath);
     if (!shadow) return;
@@ -51,5 +52,5 @@ export default function formulaSeed(pi?: ExtensionAPI) {
     }
   });
 
-  void warnOnRepoLocalShadow({ exec: pi?.exec, cwd: process.cwd(), sourcePath: source });
+  void warnOnRepoLocalShadow({ pi, cwd: process.cwd(), sourcePath: source });
 }

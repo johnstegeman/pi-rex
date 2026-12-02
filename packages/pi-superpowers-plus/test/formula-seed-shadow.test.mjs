@@ -89,7 +89,7 @@ const captureWarn = () => {
     writeFileSync(s.repoPath, "stale copy with no wrap-up step\n");
     const { warnings, warn } = captureWarn();
     const { exec, calls } = fakeExec({ gitToplevel: s.dir, worktrees: mainWorktree(s.dir) });
-    await warnOnRepoLocalShadow({ exec, cwd: s.dir, sourcePath: s.source, warn });
+    await warnOnRepoLocalShadow({ pi: { exec }, cwd: s.dir, sourcePath: s.source, warn });
     assert.equal(warnings.length, 1, `warns exactly once; got ${JSON.stringify(warnings)}`);
     assert.match(warnings[0], /repo-local formula shadows the packaged one/);
     assert.ok(warnings[0].includes(s.repoPath), "names the repo-local path");
@@ -118,7 +118,7 @@ const captureWarn = () => {
   try {
     const { warnings, warn } = captureWarn();
     const { exec } = fakeExec({ gitToplevel: s.dir, worktrees: mainWorktree(s.dir) });
-    await warnOnRepoLocalShadow({ exec, cwd: s.dir, sourcePath: s.source, warn });
+    await warnOnRepoLocalShadow({ pi: { exec }, cwd: s.dir, sourcePath: s.source, warn });
     assert.equal(warnings.length, 0, "silent when no repo-local file exists");
   } finally {
     rmSync(s.dir, { recursive: true, force: true });
@@ -133,7 +133,7 @@ const captureWarn = () => {
     writeFileSync(s.repoPath, readFileSync(s.source));
     const { warnings, warn } = captureWarn();
     const { exec } = fakeExec({ gitToplevel: s.dir, worktrees: mainWorktree(s.dir) });
-    await warnOnRepoLocalShadow({ exec, cwd: s.dir, sourcePath: s.source, warn });
+    await warnOnRepoLocalShadow({ pi: { exec }, cwd: s.dir, sourcePath: s.source, warn });
     assert.equal(warnings.length, 0, "silent when the repo-local copy matches the package");
   } finally {
     rmSync(s.dir, { recursive: true, force: true });
@@ -148,7 +148,7 @@ const captureWarn = () => {
     writeFileSync(s.repoPath, "stale\n");
     const { warnings, warn } = captureWarn();
     const { exec } = fakeExec({}); // neither probe answers
-    await warnOnRepoLocalShadow({ exec, cwd: s.dir, sourcePath: s.source, warn });
+    await warnOnRepoLocalShadow({ pi: { exec }, cwd: s.dir, sourcePath: s.source, warn });
     assert.equal(warnings.length, 0, "silent when no checkout root can be resolved");
   } finally {
     rmSync(s.dir, { recursive: true, force: true });
@@ -174,7 +174,7 @@ const captureWarn = () => {
       workspaces: `default\t${s.dir}\n`,
       worktrees: mainWorktree(s.dir),
     });
-    await warnOnRepoLocalShadow({ exec, cwd: s.dir, sourcePath: s.source, warn });
+    await warnOnRepoLocalShadow({ pi: { exec }, cwd: s.dir, sourcePath: s.source, warn });
     assert.equal(warnings.length, 1, `one warning for a jj checkout too; got ${JSON.stringify(warnings)}`);
     assert.ok(warnings[0].includes(s.repoPath), "names the repo-local path");
     assert.match(warnings[0], /bd reads the repo-local copy/);
@@ -206,7 +206,7 @@ const captureWarn = () => {
       workspaces: `default\t${primary}\nfeat\t${secondary}\n`,
       worktrees: `${mainWorktree(primary)}worktree ${secondary}\nHEAD 0123456789abcdef\nbranch refs/heads/feat\n\n`,
     });
-    await warnOnRepoLocalShadow({ exec, cwd: secondary, sourcePath: s.source, warn });
+    await warnOnRepoLocalShadow({ pi: { exec }, cwd: secondary, sourcePath: s.source, warn });
     assert.equal(warnings.length, 1, `one warning for the primary's copy; got ${JSON.stringify(warnings)}`);
     assert.ok(
       warnings[0].includes(join(primary, ".beads", "formulas", FORMULA)),
@@ -229,7 +229,7 @@ const captureWarn = () => {
     const exec = async () => {
       throw new Error("no git on PATH");
     };
-    await warnOnRepoLocalShadow({ exec, cwd: s.dir, sourcePath: s.source, warn });
+    await warnOnRepoLocalShadow({ pi: { exec }, cwd: s.dir, sourcePath: s.source, warn });
     assert.equal(warnings.length, 0, "a git failure never throws or warns");
   } finally {
     rmSync(s.dir, { recursive: true, force: true });
@@ -241,7 +241,7 @@ const captureWarn = () => {
   const s = scratch();
   try {
     const { warnings, warn } = captureWarn();
-    await warnOnRepoLocalShadow({ exec: undefined, cwd: s.dir, sourcePath: s.source, warn });
+    await warnOnRepoLocalShadow({ pi: undefined, cwd: s.dir, sourcePath: s.source, warn });
     assert.equal(warnings.length, 0, "missing exec is a silent no-op");
   } finally {
     rmSync(s.dir, { recursive: true, force: true });
