@@ -33,7 +33,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { TIMEOUT_EXIT, VcsError, prune, workspaceNew, workspaceRm } from "../src/index.ts";
+import { TIMEOUT_EXIT, VcsError, nodeExec, prune, workspaceNew, workspaceRm } from "../src/index.ts";
 import { fakeExec, lines } from "./helpers/fake-exec.mjs";
 
 const JJ_ROOT = "jj workspace root";
@@ -730,4 +730,79 @@ test("a copy that cannot be removed is named in the error rather than left silen
         error.message,
       ),
   );
+});
+
+// ---------------------------------------------------------------------------------------------
+// workspace.new — the parent directory
+// ---------------------------------------------------------------------------------------------
+
+/** Whether a usable jj is on PATH; a missing one skips the real-binary test out loud. */
+async function probeJj() {
+  const result = await nodeExec("jj", ["--version"], { cwd: realpathSync(tmpdir()) });
+  return result.code === 0;
+}
+
+/**
+ * The caller names `<checkout>/.workspaces/<name>`, and that parent is never there on a first run.
+ *
+ * git's `worktree add` creates missing parents itself; jj's `workspace add` does not — it exits 1
+ * with `Cannot access <dir>: No such file or directory` (measured, jj 0.47.1) — so the module makes
+ * the parent before it asks either VCS to create anything. Without that, the isolation skill's own
+ * default directory fails on jj, and so does every per-item workspace a wave creates.
+ *
+ * Nothing here can be faked: the failure is jj's own answer to a missing directory, and a
+ * `fakeExec` table has no directory to miss. The tree is real, in `os.tmpdir()`, and built through
+ * the real `nodeExec` — never in this repo.
+ */
+test("a jj workspace is created inside a parent directory that does not exist yet", async (t) => {
+  if (!(await probeJj())) {
+    console.log("SKIP: jj not installed - the parent-directory create needs the real jj");
+    t.skip("jj not installed");
+    return;
+  }
+
+  const root = mkdtempSync(join(realpathSync(tmpdir()), "pi-vcs-parent-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const init = await nodeExec("jj", ["git", "init", "--colocate"], { cwd: root });
+  assert.equal(init.code, 0, `jj git init failed: ${init.stderr.trim()}`);
+  // One commit, so `-r @-` has something to branch from — and so the source checkout is clean.
+  writeFileSync(join(root, "f.txt"), "hi\n");
+  const committed = await nodeExec("jj", ["commit", "-m", "first"], { cwd: root });
+  assert.equal(committed.code, 0, `jj commit failed: ${committed.stderr.trim()}`);
+
+  // Deliberately not created: this is what the skill's `dir` looks like on a first run.
+  const dir = join(root, ".workspaces", "w1");
+  assert.equal(existsSync(join(root, ".workspaces")), false, "the parent must not exist before the call");
+
+  const info = await workspaceNew(nodeExec, { cwd: root, dir, provision: false });
+
+  assert.equal(info.path, dir, "the copy is reported at the directory that was asked for");
+  assert.equal(info.name, "w1", "the name defaults to the directory's last segment");
+  assert.equal(existsSync(join(dir, "f.txt")), true, "the copy holds the committed tree");
+  const listed = await nodeExec("jj", ["workspace", "list", "-T", 'name ++ "\\t" ++ root ++ "\\n"'], {
+    cwd: root,
+  });
+  assert.equal(listed.code, 0, `jj workspace list failed: ${listed.stderr.trim()}`);
+  assert.match(listed.stdout, /(^|\n)w1\t/, `the new workspace must be registered: ${listed.stdout}`);
+});
+
+test("a parent directory that cannot be created is a refusal, not a crashed tool", async (t) => {
+  // The mkdir is this module's own work, so its failure has to arrive the way every other refusal
+  // does: a `VcsError` the tool turns into a result. Raised raw, it would reach the model as a
+  // crashed tool with the message discarded. A file where the parent belongs makes mkdir fail on
+  // every platform, without depending on permissions.
+  const root = tree(t, { blocker: "not a directory\n" });
+  const { exec, calls } = fakeExec(gitCheckout("/r"));
+
+  await assert.rejects(
+    () => workspaceNew(exec, { cwd: "/r", dir: join(root, "blocker", "w1"), provision: false }),
+    (error) =>
+      error instanceof VcsError &&
+      error.verb === "workspace.new" &&
+      /could not be created/.test(error.message) &&
+      // No copy was made, so the message must not send the caller to remove one.
+      /nothing was left behind/.test(error.message),
+    "a parent that cannot be created must be a named refusal",
+  );
+  assertNoMutation(calls);
 });

@@ -59,8 +59,8 @@
  * commands: its no-answer message promises "nothing was changed", which a read can promise and a
  * mutation cannot — a `worktree add` killed at its timeout can leave a partial copy behind.
  */
-import { realpathSync, rmSync } from "node:fs";
-import { basename, resolve } from "node:path";
+import { mkdirSync, realpathSync, rmSync } from "node:fs";
+import { basename, dirname, resolve } from "node:path";
 import { changed } from "./changed.ts";
 import { detect, type Vcs, type VcsState } from "./detect.ts";
 import { VcsError } from "./errors.ts";
@@ -130,6 +130,13 @@ const NOT_CREATED = (path: string): string =>
  * Refuses, in this order, when the source checkout holds uncommitted work and no `from` was given,
  * and when a jj workspace would be created from a linked git worktree. Nothing is created, and
  * nothing else is changed, when either guard fires.
+ *
+ * The parent directory is created before either VCS is asked to create anything: callers name a
+ * directory inside a workspace parent (`<checkout>/.workspaces/<name>`) that is not there on a
+ * first run, git's `worktree add` creates the missing parents itself but jj's `workspace add` does
+ * not — it exits 1 with `Cannot access <dir>: No such file or directory` (measured, jj 0.47.1) —
+ * so relying on the VCS would make the same call work on one and fail on the other. It runs after
+ * the guards, so a refusal still leaves nothing behind.
  */
 export async function workspaceNew(exec: Exec, opts: WorkspaceNewOptions): Promise<WorkspaceInfo> {
   const path = resolve(opts.dir);
@@ -138,6 +145,7 @@ export async function workspaceNew(exec: Exec, opts: WorkspaceNewOptions): Promi
 
   await assertCleanSource(exec, opts.cwd, from);
   await assertJjOwnsCheckout(exec, state);
+  makeParentDirectory(path);
 
   const name = unset(opts.name) ?? basename(path);
   if (state.vcs === "git") {
@@ -161,6 +169,31 @@ export async function workspaceNew(exec: Exec, opts: WorkspaceNewOptions): Promi
   const notices = [...state.notices];
   const provisioned = await provisionCreated(exec, path, opts.provision, notices);
   return { vcs: state.vcs, path, name, provisioned, notices };
+}
+
+/**
+ * Create the directory the workspace will live in, one level up.
+ *
+ * Only the parent: the workspace path itself must not exist, and that rule is the VCS's (and the
+ * caller's) to keep. `recursive: true` makes an existing parent a no-op, so a second create under
+ * the same parent costs nothing.
+ *
+ * A failure here is a `VcsError` like every other refusal in this module, not a raw `EACCES`: the
+ * tool turns a `VcsError` into a result the model reads, and anything else into a crashed tool with
+ * the message discarded. It also cannot be dressed in `NOT_CREATED` — no copy was made, so there is
+ * no partial one to go and remove.
+ */
+function makeParentDirectory(path: string): void {
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+  } catch (error) {
+    throw new VcsError(
+      `the directory for the workspace at ${path} could not be created ` +
+        `(${(error as Error).message}), so no workspace was created and nothing was left behind; ` +
+        "create that directory, or pass a dir whose parent exists",
+      "workspace.new",
+    );
+  }
 }
 
 /**
