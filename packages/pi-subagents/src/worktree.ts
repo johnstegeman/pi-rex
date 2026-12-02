@@ -23,6 +23,11 @@
  *     changes", which loses the agent's work while telling the caller there was none.
  *   - **Teardown is idempotent.** Cleanup runs from more than one place (the settle path and
  *     dispose), so a copy that is already gone answers "no changes" instead of failing.
+ *   - **The next step is written in the developer's own VCS.** The result line telling a human how
+ *     to use the work outlives the copy, so it cannot be a fixed string: a jj developer told to
+ *     `git merge` is told to run a command their checkout does not have. `describeClosure` renders
+ *     it from the module's `status` — the branch and merge on git, the bookmark and the rebase on
+ *     jj (`closureNote` is the caller-side half that reads the status).
  *
  * `pi.exec` is adapted to pi-vcs's `Exec` once, per call, rather than blocking the event loop: a
  * copy can take seconds, and a session that spawns several isolated agents at once would otherwise
@@ -33,7 +38,19 @@ import { existsSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { changed, commit, detect, head, nameTip, piExec, prune, workspaceNew, workspaceRm } from "pi-vcs";
+import {
+  changed,
+  commit,
+  detect,
+  head,
+  nameTip,
+  piExec,
+  prune,
+  status,
+  type VcsStatus,
+  workspaceNew,
+  workspaceRm,
+} from "pi-vcs";
 
 export interface WorktreeInfo {
   /** Absolute path to the copy's directory (the copied checkout's root). */
@@ -194,6 +211,58 @@ export async function cleanupWorktree(
 
   await workspaceRm(exec, worktree.path);
   return { hasChanges: true, workspace, path: worktree.path };
+}
+
+/**
+ * The sentence a result carries once the copy is gone and only its name survives.
+ *
+ * This is the one place a human is told what to do next with the agent's work, and it used to be a
+ * fixed string: "Changes saved to branch `X`. Merge with: `git merge X`". On a jj checkout that
+ * tells a jj developer to run git — a command their checkout does not have — and it names an
+ * artifact ("branch") the copy never made, since jj keeps work under a bookmark. So the sentence
+ * is derived from pi-vcs's `status` of the checkout the work came from:
+ *
+ *   - git: the branch, and the merge that brings it into what is checked out here;
+ *   - jj: the bookmark, and the two steps that do the same job in jj — rebase the bookmark's work
+ *     onto this workspace's working copy (`@`), then move the bookmark checked out here onto the
+ *     rebased commit. `status.branch` is where that second name comes from; when nothing is
+ *     checked out, the step says to point a bookmark at it rather than inventing a name.
+ *
+ * Nothing is guessed: a value the module did not report is described as absent.
+ */
+export function describeClosure(at: VcsStatus, name: string, repoNote = ""): string {
+  if (at.vcs === "git") {
+    return `Changes saved to branch \`${name}\`${repoNote}. Merge with: \`git merge ${name}\``;
+  }
+  const move = at.branch === undefined
+    ? "then point a bookmark at the rebased commit"
+    : `then \`jj bookmark set ${at.branch} -r ${name}\``;
+  return `Changes saved to bookmark \`${name}\`${repoNote}. Bring it in with: \`jj rebase -b ${name} -d @\`, ${move}.`;
+}
+
+/**
+ * `describeClosure` for a checkout this caller cannot describe itself: the status is read here,
+ * because this file is the only place pi-subagents talks to a VCS.
+ *
+ * A checkout whose status cannot be read is a checkout whose landing step this cannot state — and
+ * guessing one is exactly how a jj developer gets handed a git command. So the fallback says only
+ * what the teardown already established: the work has a name, and that name survives.
+ *
+ * Every failure is caught, deliberately, and not only pi-vcs's `VcsError`: this runs inside the
+ * run's settle path, where a throw would turn a completed agent into a failed one. A sentence that
+ * says less is a smaller loss than losing the result it was appended to.
+ */
+export async function closureNote(
+  pi: ExtensionAPI,
+  cwd: string,
+  name: string,
+  repoNote = "",
+): Promise<string> {
+  try {
+    return describeClosure(await status(piExec(pi), cwd), name, repoNote);
+  } catch {
+    return `Changes saved to \`${name}\`${repoNote}.`;
+  }
 }
 
 /**

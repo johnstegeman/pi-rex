@@ -101,7 +101,8 @@ vi.mock("../src/agent-types.js", () => ({
 }));
 
 vi.mock("../src/env.js", () => ({
-  detectEnv: vi.fn(async () => ({ isGitRepo: false, branch: "", platform: "linux" })),
+  // A directory that is no checkout: `detectEnv`'s shape when neither probe answers.
+  detectEnv: vi.fn(async () => ({ platform: "linux" })),
 }));
 
 vi.mock("../src/prompts.js", () => ({

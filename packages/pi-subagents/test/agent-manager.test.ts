@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { VcsStatus } from "pi-vcs";
 import { VcsError } from "pi-vcs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentManager, type ManagerRunner } from "../src/agent-manager.js";
@@ -12,12 +13,20 @@ vi.mock("../src/agent-runner.js", () => ({
   resumeAgent: vi.fn(),
 }));
 
-vi.mock("../src/worktree.js", () => ({
-  createWorktree: vi.fn(),
-  cleanupWorktree: vi.fn(() => ({ hasChanges: false })),
-  pruneWorktrees: vi.fn(),
-  isWorktreeIsolationEnabled: vi.fn(() => true),
-}));
+vi.mock("../src/worktree.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/worktree.js")>();
+  return {
+    ...actual,
+    createWorktree: vi.fn(),
+    cleanupWorktree: vi.fn(() => ({ hasChanges: false })),
+    pruneWorktrees: vi.fn(),
+    isWorktreeIsolationEnabled: vi.fn(() => true),
+    // The closure sentence is derived from a real pi-vcs status, which these tests have no
+    // checkout for. Every test that asserts on it hands in the status it is about, through the
+    // real `describeClosure` (kept unmocked by the spread above).
+    closureNote: vi.fn(async (_pi, _cwd, name: string) => `Changes saved to \`${name}\`.`),
+  };
+});
 
 import { resumeAgent, runAgent } from "../src/agent-runner.js";
 import { addUsage } from "../src/usage.js";
@@ -986,8 +995,71 @@ describe("AgentManager — isolation: worktree fails loud, no silent fallback", 
 
     const record = manager.getRecord(id)!;
     expect(JSON.parse(record.structuredJson!)).toEqual({ answer: "42" });
-    // The note still reaches the prose, which is where a human reads it.
-    expect(record.result).toContain("Changes saved to branch");
+    // The note still reaches the prose, which is where a human reads it. (The sentence itself —
+    // git's branch and merge command, jj's bookmark and landing step — is the block below.)
+    expect(record.result).toContain("Changes saved to");
+  });
+
+  /**
+   * The sentence appended to a finished isolated agent's result. It is the only place a human is
+   * told what to do with the work now that the copy is gone, and the copy's VCS decides what that
+   * sentence can say: on git a branch and `git merge`, on jj a bookmark and a rebase. A jj
+   * developer handed `git merge` is the defect Task 9's review carried into this one.
+   */
+  describe("the closure note appended to an isolated agent's result", () => {
+    /** Run one isolated agent whose teardown reports `workspace`, and return the result prose. */
+    async function runWithClosure(status: VcsStatus, workspace = "pi-agent-a"): Promise<string> {
+      const { createWorktree, cleanupWorktree, closureNote, describeClosure } =
+        await import("../src/worktree.js");
+      const wt = { path: "/wt/a", workspace, baseSha: "abc", workPath: "/wt/a" };
+      vi.mocked(createWorktree).mockResolvedValueOnce(wt as never);
+      vi.mocked(cleanupWorktree).mockReturnValueOnce({ hasChanges: true, workspace } as never);
+      // The real sentence, from the status a real checkout would have produced.
+      vi.mocked(closureNote).mockImplementationOnce(async (_pi, _cwd, name, repoNote) =>
+        describeClosure(status, name, repoNote),
+      );
+      vi.mocked(runAgent).mockResolvedValue({
+        responseText: "I edited two files",
+        session: mockSession(),
+        aborted: false,
+        steered: false,
+      } as never);
+
+      manager = new AgentManager();
+      const id = manager.spawn(mockPi, mockCtx, "X", "go", {
+        description: "go", isBackground: true, isolation: "worktree",
+      });
+      await manager.awaitStartup(id);
+      await vi.waitFor(() => expect(manager.getRecord(id)!.status).toBe("completed"));
+      return manager.getRecord(id)!.result!;
+    }
+
+    function at(vcs: "git" | "jj", branch?: string): VcsStatus {
+      return {
+        vcs,
+        root: "/tmp",
+        base: "/tmp",
+        dirty: false,
+        worktree: vcs === "git" ? "/tmp" : "default",
+        notices: [],
+        ...(branch === undefined ? {} : { branch }),
+      };
+    }
+
+    it("names the git branch and its merge command", async () => {
+      const result = await runWithClosure(at("git", "feat-0qhx"));
+
+      expect(result).toContain("Changes saved to branch `pi-agent-a`");
+      expect(result).toContain("Merge with: `git merge pi-agent-a`");
+    });
+
+    it("names the jj bookmark and its landing step, and hands a jj developer no git command", async () => {
+      const result = await runWithClosure(at("jj", "feat-0qhx"));
+
+      expect(result).toContain("Changes saved to bookmark `pi-agent-a`");
+      expect(result).toContain("`jj rebase -b pi-agent-a -d @`");
+      expect(result).not.toMatch(/git merge/);
+    });
   });
 
   it("a stop that lands during the copy discards the worktree instead of running", async () => {

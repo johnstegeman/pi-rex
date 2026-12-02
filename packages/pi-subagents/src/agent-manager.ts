@@ -34,7 +34,13 @@ import { describeModel, resolveRunInvocation } from "./model-resolver.js";
 import type { AgentInvocation, AgentRecord, AgentTombstone, IsolationMode, MentionResolution, RunHandle, SubagentType, ThinkingLevel } from "./types.js";
 import { addUsage, type LifetimeUsage } from "./usage.js";
 import type { CompiledSchema } from "./workflow/json-schema.js";
-import { cleanupWorktree, createWorktree, isWorktreeIsolationEnabled, pruneWorktrees, } from "./worktree.js";
+import {
+  cleanupWorktree,
+  closureNote,
+  createWorktree,
+  isWorktreeIsolationEnabled,
+  pruneWorktrees,
+} from "./worktree.js";
 
 export type OnAgentComplete = (record: AgentRecord) => void;
 export type OnAgentStart = (record: AgentRecord) => void;
@@ -1188,13 +1194,18 @@ export class AgentManager {
             record.worktreeResult = wtResult;
             if (wtResult.hasChanges && wtResult.workspace) {
               // With a caller-supplied cwd the workspace lives in THAT repo, not the
-              // parent session's — say so, or the orchestrator merges in the wrong repo.
+              // parent session's — say so, or the orchestrator lands the work in the wrong repo.
               const repoNote = customCwd !== undefined ? ` in \`${baseCwd}\`` : "";
+              // The sentence is the module's, not a fixed string: on a jj checkout "merge the
+              // branch with git" is advice its developer cannot follow (see
+              // `describeClosure`). `closureNote` reads the checkout through pi-vcs, the only
+              // place in this package that talks to a VCS.
+              //
               // Appended to the prose only. A structured child's caller parses
               // `structuredJson`, which stays untouched — but `result` is also
               // what a human reads, so the note still belongs on it.
-              record.result = (record.result ?? "") +
-                `\n\n---\nChanges saved to branch \`${wtResult.workspace}\`${repoNote}. Merge with: \`git merge ${wtResult.workspace}\`${customCwd !== undefined ? ` (run in \`${baseCwd}\`)` : ""}`;
+              const closure = await closureNote(pi, baseCwd, wtResult.workspace, repoNote);
+              record.result = (record.result ?? "") + `\n\n---\n${closure}`;
             }
           }
 

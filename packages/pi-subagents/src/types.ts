@@ -409,9 +409,21 @@ export interface NotificationDetails {
   others?: NotificationDetails[];
 }
 
+/**
+ * What the agent's working directory is, as the prompt reports it.
+ *
+ * Every field comes from pi-vcs's `status`, so a jj checkout is described in jj's terms: the
+ * workspace it is, and the bookmark at `@` when one resolves. There is deliberately no `branch`
+ * on jj and no `workspace` on git — a field that cannot be answered is absent rather than empty,
+ * because an empty one is printed to the model as though it were a fact.
+ */
 export interface EnvInfo {
-  isGitRepo: boolean;
-  branch: string;
+  /** The VCS that owns this checkout. Absent when neither probe could answer for it. */
+  vcs?: "git" | "jj";
+  /** jj only: the name of the workspace this agent is working in (`jj workspace list`). */
+  workspace?: string;
+  /** git: the checked-out branch. jj: the bookmark at `@`. Absent when nothing resolves. */
+  branch?: string;
   platform: string;
 }
 

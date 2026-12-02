@@ -21,7 +21,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanupWorktree, createWorktree } from "../src/worktree.js";
+import { cleanupWorktree, closureNote, createWorktree } from "../src/worktree.js";
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -164,6 +164,28 @@ describe.skipIf(JJ === undefined)("worktree isolation in a real jj checkout", ()
     // And the copy is gone, registration included.
     expect(workspaceNames(repoDir)).not.toContain("pi-agent-jj-selfcommit");
     expect(existsSync(wt!.path)).toBe(false);
+  });
+
+  it("describes the landing step in jj's terms, never as a git merge", async () => {
+    // The result line is prose a human acts on, so it is written from the checkout pi-vcs names —
+    // not from a fixed string. In a real jj repo the module's own status says jj, and the sentence
+    // that comes back is one jj can actually run.
+    const wt = await createWorktree(pi, repoDir, "jj-closure");
+    writeFileSync(join(wt!.workPath, "closure.txt"), "the agent's work");
+    const result = await cleanupWorktree(pi, repoDir, wt!, "jj closure work");
+    expect(result.hasChanges).toBe(true);
+
+    const note = await closureNote(pi, repoDir, result.workspace!, "");
+    expect(note).toContain(`Changes saved to bookmark \`${result.workspace}\``);
+    expect(note).toContain("jj rebase");
+    expect(note).not.toMatch(/git merge/);
+
+    // The step is real jj: the note's own rebase runs in this repo, against the bookmark the
+    // teardown left behind.
+    jj(repoDir, "rebase", "-b", result.workspace!, "-d", "@");
+    expect(jj(repoDir, "log", "--no-graph", "-r", "pi-agent-jj-closure", "-T", "description")).toContain(
+      "jj closure work",
+    );
   });
 
   it("refuses a dirty source checkout the same way it does on git", async () => {

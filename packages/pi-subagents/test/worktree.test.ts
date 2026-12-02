@@ -25,11 +25,14 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { VcsStatus } from "pi-vcs";
 import { VcsError } from "pi-vcs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   cleanupWorktree,
+  closureNote,
   createWorktree,
+  describeClosure,
   isWorktreeIsolationEnabled,
   pruneWorktrees,
   setWorktreeIsolationEnabled,
@@ -539,5 +542,101 @@ describe("worktree isolation switch", () => {
       await pruneWorktrees(pi, repoDir);
       rmSync(repoDir, { recursive: true, force: true });
     }
+  });
+});
+
+/**
+ * The sentence a result carries once a copy is gone and only its name survives.
+ *
+ * This is the one place a human is told what to do next with the agent's work, so it has to be
+ * true of the VCS the checkout actually has: `git merge <branch>` on a jj checkout hands a
+ * developer a command that cannot work, and it names an artifact ("branch") the copy never made.
+ * The sentence is derived from pi-vcs's `status`, which is also where the current bookmark comes
+ * from — never from a fixed string.
+ */
+describe("closure note", () => {
+  /** The fields of a status that shape the sentence; the rest is not what this renders. */
+  function at(vcs: "git" | "jj", branch?: string): VcsStatus {
+    return {
+      vcs,
+      root: "/r",
+      base: "/r",
+      dirty: false,
+      worktree: vcs === "git" ? "/r" : "default",
+      notices: [],
+      ...(branch === undefined ? {} : { branch }),
+    };
+  }
+
+  it("names the git branch and the merge command that brings it in", () => {
+    expect(describeClosure(at("git", "feat-0qhx"), "pi-agent-a")).toBe(
+      "Changes saved to branch `pi-agent-a`. Merge with: `git merge pi-agent-a`",
+    );
+  });
+
+  it("says which repo the merge runs in when the caller named one", () => {
+    const note = describeClosure(at("git", "feat-0qhx"), "pi-agent-a", " in `/other`");
+    expect(note).toContain("Changes saved to branch `pi-agent-a` in `/other`");
+    expect(note).toContain("Merge with: `git merge pi-agent-a`");
+  });
+
+  it("names the jj bookmark and a landing step jj can run, never a git command", () => {
+    const note = describeClosure(at("jj", "feat"), "pi-agent-a");
+
+    expect(note).toContain("Changes saved to bookmark `pi-agent-a`");
+    // The landing step: rebase the bookmark's work onto this workspace's working copy, then move
+    // the bookmark that is checked out here onto the rebased commit.
+    expect(note).toContain("`jj rebase -b pi-agent-a -d @`");
+    expect(note).toContain("`jj bookmark set feat -r pi-agent-a`");
+    // The obligation carried out of Task 9's review: a jj developer is never handed a git command.
+    expect(note).not.toMatch(/git merge/);
+    expect(note).not.toContain("branch");
+  });
+
+  it("still names a landing step when the jj workspace has no bookmark to move", () => {
+    const note = describeClosure(at("jj"), "pi-agent-a");
+
+    expect(note).toContain("Changes saved to bookmark `pi-agent-a`");
+    expect(note).toContain("`jj rebase -b pi-agent-a -d @`");
+    expect(note).toContain("point a bookmark at the rebased commit");
+    expect(note).not.toMatch(/git merge/);
+  });
+
+  it("renders the checkout it was given, from pi-vcs's status", async () => {
+    // The double answers pi-vcs's commands and throws on anything else, so a note that arrives
+    // without `git merge` proves both halves: the status came from the module, and the sentence
+    // came from the status.
+    const jjStatus: Record<string, { code?: number; stdout?: string; stderr?: string }> = {
+      "jj workspace root": { code: 0, stdout: "/w\n" },
+      "git --no-optional-locks rev-parse --show-toplevel": { code: 0, stdout: "/w\n" },
+      'jj workspace list -T name ++ "\\t" ++ root ++ "\\n"': { code: 0, stdout: "default\t/w\n" },
+      "git --no-optional-locks worktree list --porcelain": { code: 0, stdout: "worktree /w\n" },
+      "jj diff --from @- --to @ --name-only": { code: 0, stdout: "" },
+      'jj log --no-graph -r @ -T bookmarks ++ "\\n"': { code: 0, stdout: "feat\n" },
+    };
+    const pi = {
+      exec: async (command: string, args: string[]) => {
+        const hit = jjStatus[[command, ...args].join(" ")];
+        if (hit === undefined) throw new Error(`unexpected command: ${command} ${args.join(" ")}`);
+        return { code: 0, stdout: "", stderr: "", ...hit, killed: false };
+      },
+    } as unknown as ExtensionAPI;
+
+    const note = await closureNote(pi, "/w", "pi-agent-a");
+
+    expect(note).toContain("Changes saved to bookmark `pi-agent-a`");
+    expect(note).not.toMatch(/git merge/);
+  });
+
+  it("says only what it knows when the checkout cannot be read", async () => {
+    // Both probes fail: there is no VCS to name, and guessing one is how a jj developer ends up
+    // being told to run `git merge`. The name of the work is still true, so that is what it says.
+    const pi = {
+      exec: async () => ({ code: 1, stdout: "", stderr: "nope", killed: false }),
+    } as unknown as ExtensionAPI;
+
+    const note = await closureNote(pi, "/plain", "pi-agent-a");
+
+    expect(note).toBe("Changes saved to `pi-agent-a`.");
   });
 });

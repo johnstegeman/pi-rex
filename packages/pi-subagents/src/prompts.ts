@@ -63,7 +63,7 @@ export function buildAgentPrompt(
 
   const envBlock = `# Environment
 Working directory: ${cwd}
-${env.isGitRepo ? `Git repository: yes\nBranch: ${env.branch}` : "Not a git repository"}
+${describeCheckout(env)}
 Platform: ${env.platform}`;
 
   // A worktree agent is told its cwd twice: by the env block above (the copy)
@@ -133,6 +133,31 @@ You have been invoked to handle a specific task autonomously.
 ${envBlock}`;
 
   return activeAgentTag + replaceHeader + worktreeBlock + workflowBlock + "\n\n" + config.systemPrompt + extrasSuffix;
+}
+
+/**
+ * The checkout line of the env block, in the terms the VCS itself uses.
+ *
+ * Three cases, and the reason each is spelled out rather than templated: "VCS: git, branch main"
+ * names a branch a git developer has; a jj developer has no branch, so the line names what jj
+ * does have — the workspace they are in and the bookmark at `@`; and a directory that is no
+ * checkout says exactly that, instead of asserting a git repository that is not there.
+ *
+ * A value the VCS could not name is stated as absent ("no bookmark", "detached HEAD") rather than
+ * printed empty. `bookmark ` with nothing after it is the same defect as the empty `Branch:` this
+ * line replaced: a model reads it as a fact and repeats it back to a human.
+ *
+ * Rendering only — every fact in `env` was read by `detectEnv` through pi-vcs, which is why
+ * nothing here can issue a VCS command.
+ */
+export function describeCheckout(env: EnvInfo): string {
+  if (env.vcs === "git") return `VCS: git, ${env.branch === undefined ? "detached HEAD" : `branch ${env.branch}`}`;
+  if (env.vcs === "jj") {
+    const bookmark = env.branch === undefined ? "no bookmark" : `bookmark ${env.branch}`;
+    const workspace = env.workspace === undefined ? "" : `workspace ${env.workspace}, `;
+    return `VCS: jj, ${workspace}${bookmark}`;
+  }
+  return "Not a version-controlled checkout";
 }
 
 /** Fallback base prompt when parent system prompt is unavailable in append mode. */
