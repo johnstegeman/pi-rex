@@ -329,7 +329,9 @@ These are calls, not agreements — check them while reading:
    of the bead's bare `root`.
 3. **Provisioning is derived from lockfiles, at creation** — not from `mise run`, not from a hook
    file. The rejected alternative made a mise task the price of deleting a hook file, and this
-   repo's own `mise.toml` declares no tasks at all.
+   repo's own `mise.toml` declares no tasks at all. `rex-config-826` states the opposite policy for
+   its own flow ("gates go through `mise run`"); rex-config runs no gates, so nothing breaks, but
+   that epic's text carries the same stale premise and will want the correction.
 4. **Fixtures are recipes, not trees**, because the shapes only exist after git and jj build them.
 5. **The guard's fail set is split by intent**, resolving the bead's "fails on any `git`
    subcommand" (which would fail the SDD ranges the bead keeps as git): mutating git and any `jj`
