@@ -110,12 +110,14 @@ export function piExec(pi: {
 }
 
 /**
- * A git command that reads.
+ * A git command, spelled with `--no-optional-locks`.
  *
- * Every git invocation in this package is a read — in a jj checkout git must never mutate, and
- * `--no-optional-locks` also keeps a read from taking the index lock (which in a colocated
- * checkout would contend with jj's own writes). Funnelling every git argv through here is what
- * makes that rule auditable in one place.
+ * Every git invocation in this package goes through here — reads, and the one set of mutations that
+ * is git's alone (`worktree add`/`remove`/`prune`, gated on the detected VCS). In a jj checkout git
+ * must never mutate, and `--no-optional-locks` also keeps a read from taking the index lock (which
+ * in a colocated checkout would contend with jj's own writes). Funnelling every git argv through
+ * here is what makes that rule auditable in one place: the mutation gate is the subcommand and the
+ * detected VCS, not the flag — the flag only ever suppresses locks git did not need.
  */
 export async function gitRead(
   exec: Exec,

@@ -46,8 +46,12 @@ export interface VcsStatus {
   notices: string[];
 }
 
-/** One entry of a workspace/worktree list: git has no name for one, jj has no `bare` flag. */
-interface Listed {
+/**
+ * One entry of a workspace/worktree list: git has no name for one, jj has no `bare` flag.
+ * Exported because `workspace` names a workspace by the same rule — the name `jj workspace forget`
+ * takes — and a second parser would be a second thing to keep right.
+ */
+export interface Listed {
   name?: string;
   path: string;
   bare?: boolean;
@@ -57,7 +61,8 @@ const GIT_WORKTREE_LIST_ARGV = ["worktree", "list", "--porcelain"];
 const GIT_STATUS_ARGV = ["status", "--porcelain"];
 const GIT_BRANCH_ARGV = ["symbolic-ref", "--short", "HEAD"];
 
-const JJ_WORKSPACE_LIST_ARGV = ["workspace", "list", "-T", 'name ++ "\\t" ++ root ++ "\\n"'];
+// Exported for `workspace`, which resolves a workspace's name by root from the same listing.
+export const JJ_WORKSPACE_LIST_ARGV = ["workspace", "list", "-T", 'name ++ "\\t" ++ root ++ "\\n"'];
 const JJ_DIFF_ARGV = ["diff", "--from", "@-", "--to", "@", "--name-only"];
 const JJ_BOOKMARK_ARGV = ["log", "--no-graph", "-r", "@", "-T", 'bookmarks ++ "\\n"'];
 
@@ -87,8 +92,9 @@ function resolveBase(root: string, listed: Listed[], mainWorktree?: string): str
   return nested?.path ?? root;
 }
 
-/** git's main worktree: the entry it flags `bare`, else the first, which git itself orders as main. */
-function mainWorktreeOf(listed: Listed[]): string | undefined {
+// Exported for `workspace`: whether a jj checkout is the primary one is git's answer, and git's
+// main worktree is resolved here once.
+export function mainWorktreeOf(listed: Listed[]): string | undefined {
   return (listed.find((entry) => entry.bare === true) ?? listed[0])?.path;
 }
 
