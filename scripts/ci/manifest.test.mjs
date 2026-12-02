@@ -62,6 +62,7 @@ test('root manifest: the whole registered surface is pinned', () => {
       './packages/pi-beads/src/index.ts',
       './packages/pi-beads/src/cost-tracking.ts',
       './packages/pi-subagents/src/index.ts',
+      './packages/pi-vcs/src/index.ts',
       './packages/pi-superpowers-plus/extensions/set-phase.ts',
       './packages/pi-superpowers-plus/extensions/phase-commands.ts',
       './packages/pi-superpowers-plus/extensions/beads-molecule-widget.ts',
@@ -69,7 +70,7 @@ test('root manifest: the whole registered surface is pinned', () => {
       './packages/pi-superpowers-plus/extensions/subagent-models.ts',
     ],
     'pi.extensions must register codemode-bootstrap, both pi-beads extensions, then pi-subagents, ' +
-      'then the five pi-superpowers-plus extensions. ' +
+      'then pi-vcs, then the five pi-superpowers-plus extensions. ' +
       'Only [0] is load-bearing by position (the codemode activator has to come first); every ' +
       'entry is load-bearing by membership — a dropped one stops an extension from loading, ' +
       'with no failing path check to show it',

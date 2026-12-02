@@ -29,6 +29,7 @@
       "./packages/pi-beads/src/index.ts",
       "./packages/pi-beads/src/cost-tracking.ts",
       "./packages/pi-subagents/src/index.ts",
+      "./packages/pi-vcs/src/index.ts",
       "./packages/pi-superpowers-plus/extensions/set-phase.ts",
       "./packages/pi-superpowers-plus/extensions/phase-commands.ts",
       "./packages/pi-superpowers-plus/extensions/beads-molecule-widget.ts",

@@ -7,4 +7,4 @@
 // four, and a forgotten one failed as "the pin is red" rather than "the list changed".
 // This constant is the list: each assertion derives from it, so one edit moves them all
 // and a package added to packages/ without being registered still goes red.
-export const EXPECTED_PACKAGES = ['codemode-bootstrap', 'pi-beads', 'pi-subagents', 'pi-superpowers-plus'];
+export const EXPECTED_PACKAGES = ['codemode-bootstrap', 'pi-beads', 'pi-subagents', 'pi-superpowers-plus', 'pi-vcs'];

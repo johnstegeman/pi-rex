@@ -1,0 +1,65 @@
+/**
+ * pi-vcs
+ * ------
+ * VCS-agnostic checkout operations for pi-rex.
+ *
+ * One code path whether the developer's checkout is git or jj (Jujutsu). Today this module
+ * ships detection only; the verbs that build on it (status, changed, head, mergeBase,
+ * workspace lifecycle, commit, land) land in the tasks that follow, on the same injected
+ * `Exec` so their unit tests need no real checkout.
+ *
+ * Two surfaces, one implementation:
+ *   - a typed module API (`detect`, `gitRead`, the `Exec` adapters) for pi-subagents, the
+ *     SDD scripts and the guard tests to import;
+ *   - one codemode tool, `vcs`, which dispatches the same verbs for the model.
+ *
+ * Types are kept structural (`pi: any` at the factory boundary) so the package loads without
+ * the host's type definitions, following pi-beads' shape.
+ */
+import { detect, type VcsState } from "./detect.ts";
+import { piExec } from "./exec.ts";
+
+export { VcsError } from "./errors.ts";
+export { gitRead, nodeExec, piExec } from "./exec.ts";
+export type { Exec, ExecResult } from "./exec.ts";
+export { detect } from "./detect.ts";
+export type { Vcs, VcsState } from "./detect.ts";
+
+/** One line a model can read, plus the notices a call produced. */
+function describe(state: VcsState): string {
+  const head = `${state.vcs} checkout at ${state.root}${state.colocated ? " (colocated with git)" : ""}`;
+  return [head, ...state.notices].join("\n");
+}
+
+export default function piVcs(pi: any): void {
+  pi.registerTool({
+    name: "vcs",
+    exposure: "codemode",
+    label: "VCS",
+    description:
+      "Report the checkout this directory belongs to: which version control system owns it (git or jj), its root, and whether a jj checkout is colocated with git. No configuration is needed — a jj checkout that is not yet colocated is converted once, and the result says so.",
+    parameters: {
+      type: "object",
+      properties: {
+        verb: {
+          type: "string",
+          enum: ["detect"],
+          description: "The operation to run.",
+        },
+        where: {
+          type: "string",
+          description: "Directory to inspect (default: the current directory).",
+        },
+      },
+      required: ["verb"],
+    },
+    execute: async (_toolCallId: string, params: any) => {
+      if (params?.verb === "detect") {
+        const state = await detect(piExec(pi), params.where ?? process.cwd());
+        return { content: [{ type: "text", text: describe(state) }], details: state };
+      }
+      // Unreachable through the schema; a codemode script can still call it.
+      throw new Error(`vcs: unknown verb: ${String(params?.verb)}`);
+    },
+  });
+}
