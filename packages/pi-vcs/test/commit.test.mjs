@@ -201,6 +201,11 @@ test("commit runs its commands at the root even when asked from a subdirectory",
   // `git add -A` in a subdirectory stages that subdirectory and nothing else, which would commit
   // half the work while reporting success. Both probes run where the caller stands — detection
   // compares the two answers — and both mutations run at the root.
+  assert.deepEqual(
+    calls.filter((call) => [JJ_ROOT, GIT_TOPLEVEL].includes(call.line)).map((call) => call.cwd),
+    ["/r/sub", "/r/sub", "/r/sub", "/r/sub"],
+    "both detection probes run where the caller stands, on the first and the post-commit detect",
+  );
   for (const line of [GIT_ADD, GIT_COMMIT]) {
     assert.equal(calls.find((call) => call.line === line).cwd, "/r", `${line} runs at the checkout root`);
   }
@@ -255,9 +260,10 @@ test("commit refuses a commit that never answered, instead of reading it as a cl
   );
 });
 
-test("commit says the commit was made when only the bookmark failed", async () => {
+test("commit says which commit was made when only the bookmark failed", async () => {
   // Partial success is the case that must not read as total failure: retrying the verb would make a
-  // second commit, and the caller would not know the first one exists.
+  // second commit, and the caller would not know the first one exists. Naming the id makes the
+  // message actionable — the bookmark can be set on it directly.
   const { exec } = fakeExec(
     jjCheckout({
       [JJ_COMMIT]: {},
@@ -271,7 +277,8 @@ test("commit says the commit was made when only the bookmark failed", async () =
       error instanceof VcsError &&
       error.verb === "commit" &&
       error.message.includes(JJ_BOOKMARK) &&
-      /commit was made/.test(error.message) &&
+      /was made/.test(error.message) &&
+      error.message.includes(NEW_ID) &&
       error.message.includes("pi-agent-abc"),
   );
 });
@@ -294,4 +301,38 @@ test("commit refuses a blank message before running anything", async () => {
     );
     assert.deepEqual(lines(calls), [], "nothing runs for a message that cannot be recorded");
   }
+});
+
+test("commit says the commit was made when only the id read failed", async () => {
+  // The dangerous half-success: `git commit`/`jj commit` ran, then reading the id timed out. `head`'s
+  // own no-answer message says "nothing was changed — retry, and allow the command more time", which
+  // here is false and would make the caller commit a second time. So the read failure is re-thrown as
+  // this verb's, saying the commit exists and pointing at vcs.head — never at a retry of commit.
+  const { exec } = fakeExec(jjCheckout({ [JJ_COMMIT]: {}, [JJ_HEAD]: { code: TIMEOUT_EXIT, stderr: "" } }));
+  await assert.rejects(
+    () => commit(exec, { where: "/r", message: "ship it" }),
+    (error) =>
+      error instanceof VcsError &&
+      error.verb === "commit" &&
+      /was made/.test(error.message) &&
+      /vcs\.head/.test(error.message) &&
+      /do not retry commit/.test(error.message) &&
+      !/nothing was changed/.test(error.message),
+  );
+});
+
+test("commit names the read failure that could not give it an id, without the read's promise", async () => {
+  // An answered-but-unusable head is the other way the read fails; it must be attributed to commit
+  // too, and must still carry the reason (the command and what it answered).
+  const { exec } = fakeExec(jjCheckout({ [JJ_COMMIT]: {}, [JJ_HEAD]: { code: 0, stdout: "\n" } }));
+  await assert.rejects(
+    () => commit(exec, { where: "/r", message: "ship it" }),
+    (error) =>
+      error instanceof VcsError &&
+      error.verb === "commit" &&
+      /was made/.test(error.message) &&
+      error.message.includes(JJ_HEAD) &&
+      /not a commit id/.test(error.message) &&
+      !/nothing was changed/.test(error.message),
+  );
 });

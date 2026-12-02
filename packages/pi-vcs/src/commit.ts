@@ -19,8 +19,10 @@
  * from the developer's — and a hook that fails leaves the work staged with no commit, which reads to
  * the caller as an ordinary commit failure. The plan pins the flag; it is not an omission.
  *
- * The returned id is `head()` read **after** the commit, so it is the commit this call made — jj's
- * `@-` once `jj commit` has moved the work there, git's `HEAD` once `git commit` has advanced it.
+ * The returned id is the commit this call made: `head()` read **after** the commit — jj's `@-` once
+ * `jj commit` has moved the work there, git's `HEAD` once `git commit` has advanced it. That read goes
+ * through `madeCommit`, which exists because a *read* failure here must never be reported as a failed
+ * commit (see its own comment).
  *
  * The bookmark is jj's name for a commit, and it is set **after** the commit because `@-` only
  * becomes the new commit at that point. On git it is ignored rather than turned into a branch:
@@ -30,13 +32,15 @@
  * Failures carry the command line, its exit code, its own first line of stderr and what was
  * therefore not done. `read.ts`'s no-answer rule is deliberately not reused: its message promises
  * "nothing was changed", which a read can promise and a `jj commit` killed at its timeout cannot. The
- * bookmark failure is worded as partial success, because retrying the whole verb after it would make
- * a second commit.
+ * bookmark failure is worded as partial success and names the commit it did make, because retrying
+ * the whole verb after it would make a second commit; a failure to read the new commit's id is worded
+ * the same way, for the same reason.
  */
-import { detect, reason, type Vcs } from "./detect.ts";
+import { detect } from "./detect.ts";
 import { VcsError } from "./errors.ts";
-import { gitRead, type Exec } from "./exec.ts";
+import type { Exec } from "./exec.ts";
 import { head, type VcsHead } from "./head.ts";
+import { mutate, unset } from "./mutate.ts";
 
 export interface CommitOptions {
   /** The checkout to commit in; the commands themselves run at its root. */
@@ -76,28 +80,65 @@ export async function commit(exec: Exec, opts: CommitOptions): Promise<VcsHead> 
 
   if (vcs === "git") {
     for (const argv of GIT_COMMIT_SEQUENCE(message)) {
-      await mutate(exec, "git", root, argv, "commit", NOT_COMMITTED);
+      await mutate(exec, { vcs: "git", root, argv, verb: "commit", failure: NOT_COMMITTED });
     }
-    return head(exec, root);
+    return madeCommit(exec, { where: opts.where, root });
   }
 
-  await mutate(exec, "jj", root, JJ_COMMIT_ARGV(message), "commit", NOT_COMMITTED);
+  await mutate(exec, {
+    vcs: "jj",
+    root,
+    argv: JJ_COMMIT_ARGV(message),
+    verb: "commit",
+    failure: NOT_COMMITTED,
+  });
+
+  // Read once, before the bookmark: the id is the call's result either way, and the bookmark failure
+  // below can then name the commit it did make. The read must not be moved after the bookmark step —
+  // nor the bookmark before the read — but the `jj commit` → `jj bookmark set` order is untouched.
+  const made = await madeCommit(exec, { where: opts.where, root });
 
   const bookmark = unset(opts.bookmark);
   if (bookmark !== undefined) {
-    await mutate(
-      exec,
-      "jj",
+    await mutate(exec, {
+      vcs: "jj",
       root,
-      JJ_BOOKMARK_SET_ARGV(bookmark),
-      "commit",
+      argv: JJ_BOOKMARK_SET_ARGV(bookmark),
+      verb: "commit",
       // Partial success, said plainly: the commit exists, and retrying the verb would make another.
-      `the commit was made, but the bookmark ${bookmark} was not set; set it with ` +
+      failure:
+        `the commit ${made.id} was made, but the bookmark ${bookmark} was not set; set it with ` +
         `jj bookmark set ${bookmark} -r @-`,
-    );
+    });
   }
 
-  return head(exec, root);
+  return made;
+}
+
+/**
+ * The commit `commit` just made, read back through `head` — or a refusal that says it exists.
+ *
+ * `head` is a read, and its failures are worded for one: `readOrFail`'s no-answer branch ends
+ * "… so nothing was changed — retry, and allow the command more time". That sentence is false here,
+ * because the commit ran — and a caller that follows it retries `commit` and makes a **second**
+ * commit. It is also mis-attributed (`verb: "head"` on a `commit` call), so a caller cannot tell
+ * "commit failed" from "commit succeeded, id unreadable". So every failure of the read is re-thrown
+ * as this verb's failure: the commit was made, its id is unknown, and the caller is sent to
+ * `vcs.head` rather than back to `commit`. The underlying reason contributes only its first clause —
+ * the command and what it did — because the rest of a read's message carries that false promise.
+ */
+async function madeCommit(exec: Exec, at: { where: string; root: string }): Promise<VcsHead> {
+  try {
+    // Probed where the caller stands, as every other verb does; `head` reads at the root it detects.
+    return await head(exec, at.where);
+  } catch (error) {
+    const detail = error instanceof VcsError ? error.message.split("; ")[0] : String(error);
+    throw new VcsError(
+      `the commit in ${at.root} was made, but its id could not be read (${detail}); read vcs.head ` +
+        "before doing anything else — do not retry commit",
+      "commit",
+    );
+  }
 }
 
 /**
@@ -117,34 +158,4 @@ function committedMessage(opts: CommitOptions): string {
       "records one with no description, so commit stopped before changing anything",
     "commit",
   );
-}
-
-/**
- * Run one mutating VCS command, or throw a `VcsError` naming it.
- *
- * git goes through `gitRead` so every git invocation in the package is spelled in one place (the
- * `--no-optional-locks` flag included); jj is run as-is.
- */
-async function mutate(
-  exec: Exec,
-  vcs: Vcs,
-  cwd: string,
-  argv: string[],
-  verb: string,
-  failure: string,
-): Promise<void> {
-  const result = vcs === "git" ? await gitRead(exec, cwd, argv) : await exec("jj", argv, { cwd });
-  if (result.code === 0) return;
-  const commandArgv = vcs === "git" ? ["--no-optional-locks", ...argv] : argv;
-  throw new VcsError(
-    `${[vcs, ...commandArgv].join(" ")} exited ${result.code}${reason(result)} in ${cwd}; ${failure}`,
-    verb,
-  );
-}
-
-/** An optional string the caller left out; "" and blank are how a model says "not set". */
-function unset(value: string | undefined): string | undefined {
-  if (value === undefined) return undefined;
-  const trimmed = value.trim();
-  return trimmed === "" ? undefined : trimmed;
 }

@@ -40,9 +40,10 @@
  * stops existing the moment `remove` succeeds, and a command started in a directory that is gone is
  * a spawn failure (127), not a git answer — measured, not assumed.
  *
- * Every git invocation here carries `--no-optional-locks` (see `gitRead`). The mutation invariant
- * holds: every mutating git command is gated on `vcs === "git"`, so in a jj checkout git is read
- * only, and jj does all the mutating.
+ * Every git invocation here carries `--no-optional-locks` (through `mutate`, which uses `gitRead`).
+ * The mutation invariant holds: every mutating git command is gated on `vcs === "git"`, so in a jj
+ * checkout git is read only, and jj does all the mutating — the gate itself lives in `mutate.ts`, in
+ * one place, so `commit.ts` cannot spell it differently.
  *
  * Provisioning is the last step and is not VCS work: the copy's dependencies are installed from the
  * lockfiles it already holds (see `provision.ts`). It runs unless the caller passes
@@ -61,9 +62,10 @@
 import { realpathSync, rmSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { changed } from "./changed.ts";
-import { detect, reason, type Vcs, type VcsState } from "./detect.ts";
+import { detect, type Vcs, type VcsState } from "./detect.ts";
 import { VcsError } from "./errors.ts";
-import { gitRead, type Exec } from "./exec.ts";
+import type { Exec } from "./exec.ts";
+import { mutate, unset } from "./mutate.ts";
 import { provisionWorkspace } from "./provision.ts";
 import { readOrFail } from "./read.ts";
 import {
@@ -139,18 +141,21 @@ export async function workspaceNew(exec: Exec, opts: WorkspaceNewOptions): Promi
 
   const name = unset(opts.name) ?? basename(path);
   if (state.vcs === "git") {
-    await mutate(exec, "git", state.root, [...GIT_WORKTREE_ADD_ARGV, path, from ?? GIT_HEAD], {
+    await mutate(exec, {
+      vcs: "git",
+      root: state.root,
+      argv: [...GIT_WORKTREE_ADD_ARGV, path, from ?? GIT_HEAD],
       verb: "workspace.new",
       failure: NOT_CREATED(path),
     });
   } else {
-    await mutate(
-      exec,
-      "jj",
-      state.root,
-      [...JJ_WORKSPACE_ADD_ARGV, name, "-r", from ?? JJ_LAST_COMMIT, path],
-      { verb: "workspace.new", failure: NOT_CREATED(path) },
-    );
+    await mutate(exec, {
+      vcs: "jj",
+      root: state.root,
+      argv: [...JJ_WORKSPACE_ADD_ARGV, name, "-r", from ?? JJ_LAST_COMMIT, path],
+      verb: "workspace.new",
+      failure: NOT_CREATED(path),
+    });
   }
 
   const notices = [...state.notices];
@@ -181,11 +186,17 @@ export async function workspaceRm(exec: Exec, dir: string): Promise<void> {
       question: `the checkout to remove the worktree from`,
       stopped: "no workspace was removed",
     });
-    await mutate(exec, "git", primary, [...GIT_WORKTREE_REMOVE_ARGV, root], {
+    await mutate(exec, {
+      vcs: "git",
+      root: primary,
+      argv: [...GIT_WORKTREE_REMOVE_ARGV, root],
       verb: "workspace.rm",
       failure: `the worktree at ${root} could not be removed, so it was left in place`,
     });
-    await mutate(exec, "git", primary, GIT_WORKTREE_PRUNE_ARGV, {
+    await mutate(exec, {
+      vcs: "git",
+      root: primary,
+      argv: GIT_WORKTREE_PRUNE_ARGV,
       verb: "workspace.rm",
       // The worktree is already gone at this point; saying so keeps the caller from believing the
       // removal failed and retrying into "not a working tree".
@@ -197,7 +208,10 @@ export async function workspaceRm(exec: Exec, dir: string): Promise<void> {
   }
 
   const name = await jjWorkspaceName(exec, root);
-  await mutate(exec, "jj", root, [...JJ_WORKSPACE_FORGET_ARGV, name], {
+  await mutate(exec, {
+    vcs: "jj",
+    root,
+    argv: [...JJ_WORKSPACE_FORGET_ARGV, name],
     verb: "workspace.rm",
     failure: `the workspace ${name} was not forgotten, and ${root} was left in place`,
   });
@@ -428,38 +442,6 @@ async function provision(
         : `provisioned from the copy's lockfiles: ${provisioned.join(", ")}`,
   );
   return provisioned;
-}
-
-/**
- * Run one mutating VCS command, or throw a `VcsError` naming it.
- *
- * git goes through `gitRead` so every git invocation in the package is spelled in one place (the
- * `--no-optional-locks` flag included); jj is run as-is. The failure message carries the exit code,
- * the command's own first line of stderr, and the caller's sentence about what was therefore not
- * done — including, for a creation, that a partial copy may need removing.
- */
-async function mutate(
-  exec: Exec,
-  vcs: Vcs,
-  cwd: string,
-  argv: string[],
-  outcome: { verb: string; failure: string },
-): Promise<void> {
-  const result = vcs === "git" ? await gitRead(exec, cwd, argv) : await exec("jj", argv, { cwd });
-  if (result.code === 0) return;
-  const commandArgv = vcs === "git" ? ["--no-optional-locks", ...argv] : argv;
-  throw new VcsError(
-    `${[vcs, ...commandArgv].join(" ")} exited ${result.code}${reason(result)} in ${cwd}; ` +
-      outcome.failure,
-    outcome.verb,
-  );
-}
-
-/** An optional string the caller left out; "" and blank are how a model says "not set". */
-function unset(value: string | undefined): string | undefined {
-  if (value === undefined) return undefined;
-  const trimmed = value.trim();
-  return trimmed === "" ? undefined : trimmed;
 }
 
 /**
