@@ -1,18 +1,21 @@
 // Detection: the one gate every later verb passes through.
 //
-// Four shapes have to come out right, because the rest of pi-rex trusts them:
+// The shapes that have to come out right, because the rest of pi-rex trusts them:
 //   - a plain git checkout,
 //   - an already-colocated jj checkout (the common case: conversion must NOT run),
 //   - a non-colocated jj checkout (converted exactly once, with exactly one notice),
-//   - a directory that is neither (one loud error, no half-created state).
+//   - a directory that is neither (one loud error, no half-created state),
+//   - a machine where one of the two CLIs is missing (a loud error, and no conversion: the
+//     checkout's state was already right, so mutating it would be an unanswered question).
 //
-// The fake exec keys on the full command line, so every assertion below pins the argv, and
-// `assertGitReadOnly` pins the invariant: in a jj checkout git is read-only, and every git
-// read carries `--no-optional-locks`.
+// The fake exec keys on the full command line and records the directory each call ran in, so
+// every assertion below pins the argv and the probe's cwd, and `assertGitReadOnly` pins the
+// invariant: in a jj checkout git is read-only, and every git read carries
+// `--no-optional-locks`.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { VcsError, detect } from "../src/index.ts";
-import { fakeExec } from "./helpers/fake-exec.mjs";
+import { SPAWN_FAILED_EXIT, VcsError, detect } from "../src/index.ts";
+import { fakeExec, lines } from "./helpers/fake-exec.mjs";
 
 const JJ_ROOT = "jj workspace root";
 const GIT_TOPLEVEL = "git --no-optional-locks rev-parse --show-toplevel";
@@ -20,11 +23,16 @@ const COLOCATE = "jj git colocation enable";
 
 /** Every git invocation is a read that touches no index. */
 function assertGitReadOnly(calls) {
-  const git = calls.filter((call) => call.startsWith("git "));
+  const git = lines(calls).filter((line) => line.startsWith("git "));
   assert.ok(git.length > 0, "no git call was recorded, so the read-only invariant is unverified");
-  for (const call of git) {
-    assert.ok(call.startsWith("git --no-optional-locks "), `git invocation must be --no-optional-locks: ${call}`);
+  for (const line of git) {
+    assert.ok(line.startsWith("git --no-optional-locks "), `git invocation must be --no-optional-locks: ${line}`);
   }
+}
+
+/** The directory each recorded call ran in. */
+function dirsOf(calls) {
+  return calls.map((call) => call.cwd);
 }
 
 test("plain git: resolves to the toplevel with no notices, after the jj probe fails", async () => {
@@ -39,7 +47,8 @@ test("plain git: resolves to the toplevel with no notices, after the jj probe fa
     notices: [],
   });
   // jj first, then git: the order is the probe, not an implementation detail.
-  assert.deepEqual(calls, [JJ_ROOT, GIT_TOPLEVEL]);
+  assert.deepEqual(lines(calls), [JJ_ROOT, GIT_TOPLEVEL]);
+  assert.deepEqual(dirsOf(calls), ["/r", "/r"]);
   assertGitReadOnly(calls);
 });
 
@@ -53,9 +62,25 @@ test("colocated jj: runs no conversion and reports one silent state", async () =
   assert.equal(state.root, "/r");
   assert.equal(state.colocated, true);
   assert.deepEqual(state.notices, []);
-  assert.ok(
-    !calls.includes(COLOCATE),
-    "an already-colocated checkout must not be converted again",
+  assert.ok(!lines(calls).includes(COLOCATE), "an already-colocated checkout must not be converted again");
+  assertGitReadOnly(calls);
+});
+
+test("a where below the root probes jj there and git at the root", async () => {
+  const { exec, calls } = fakeExec({
+    [JJ_ROOT]: { code: 0, stdout: "/r\n" },
+    [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
+  });
+  const state = await detect(exec, "/r/sub");
+  assert.equal(state.root, "/r");
+  // The jj probe answers "where is the workspace from here"; the git probe is asked about the
+  // root, because every later git read in this module runs there.
+  assert.deepEqual(
+    calls.map((call) => [call.cmd, call.cwd]),
+    [
+      [JJ_ROOT, "/r/sub"],
+      [GIT_TOPLEVEL, "/r"],
+    ],
   );
   assertGitReadOnly(calls);
 });
@@ -81,7 +106,7 @@ test("non-colocated jj: colocated once, with one notice", async () => {
   assert.equal(state.notices.length, 1, `expected exactly one notice, got ${JSON.stringify(state.notices)}`);
   assert.match(state.notices[0], /colocated/);
   assert.equal(
-    calls.filter((call) => call === COLOCATE).length,
+    lines(calls).filter((line) => line === COLOCATE).length,
     1,
     `expected exactly one colocation call, got ${JSON.stringify(calls)}`,
   );
@@ -98,8 +123,79 @@ test("a failed conversion throws a VcsError naming the remedy", async () => {
     () => detect(exec, "/r"),
     (error) =>
       error instanceof VcsError &&
+      error.verb === "detect" &&
       /jj git colocation enable/.test(error.message) &&
       /\/r/.test(error.message),
+  );
+});
+
+test("a failed conversion folds jj's own refusal into the message", async () => {
+  // An old jj has no `git colocation` subcommand. Naming only the remedy would send the user to
+  // run the command that just failed; jj's own words ("unrecognized subcommand") and its exit
+  // code have to survive into the error.
+  const { exec } = fakeExec({
+    [JJ_ROOT]: { code: 0, stdout: "/r\n" },
+    [GIT_TOPLEVEL]: { code: 128, stderr: "fatal: not a git repository" },
+    [COLOCATE]: { code: 2, stderr: "error: unrecognized subcommand 'colocation'\n\nUsage: jj git <COMMAND>" },
+  });
+  await assert.rejects(
+    () => detect(exec, "/r"),
+    (error) =>
+      error instanceof VcsError &&
+      error.verb === "detect" &&
+      /unrecognized subcommand 'colocation'/.test(error.message) &&
+      /\bexit(ed)? 2\b/.test(error.message),
+  );
+});
+
+test("a conversion that leaves git blind says so without repeating itself", async () => {
+  const { exec } = fakeExec({
+    [JJ_ROOT]: { code: 0, stdout: "/r\n" },
+    [GIT_TOPLEVEL]: { code: 128, stderr: "fatal: not a git repository" },
+    [COLOCATE]: { code: 0, stdout: "Colocated" },
+  });
+  await assert.rejects(
+    () => detect(exec, "/r"),
+    (error) =>
+      error instanceof VcsError &&
+      error.verb === "detect" &&
+      /jj git colocation enable succeeded/.test(error.message) &&
+      /git still cannot see \/r/.test(error.message),
+  );
+});
+
+test("a git that cannot be spawned is named, and nothing is converted", async () => {
+  // The checkout is already colocated as far as jj is concerned; only git is missing. Reading
+  // the spawn failure as "git cannot see the repo" would run a mutating command on a repo whose
+  // state was right, then fail again and blame the wrong thing.
+  const { exec, calls } = fakeExec({
+    [JJ_ROOT]: { code: 0, stdout: "/r\n" },
+    [GIT_TOPLEVEL]: { code: SPAWN_FAILED_EXIT, stderr: "spawn git ENOENT" },
+  });
+  assert.notEqual(SPAWN_FAILED_EXIT, 0);
+  await assert.rejects(
+    () => detect(exec, "/r"),
+    (error) =>
+      error instanceof VcsError &&
+      error.verb === "detect" &&
+      /\bgit\b/.test(error.message) &&
+      /ENOENT/.test(error.message),
+  );
+  assert.deepEqual(
+    lines(calls),
+    [JJ_ROOT, GIT_TOPLEVEL],
+    "no conversion may run: the missing command is git, not the colocation",
+  );
+});
+
+test("a missing git with no jj is named, not read as 'not a checkout'", async () => {
+  const { exec } = fakeExec({
+    [JJ_ROOT]: { code: 1, stderr: "Error: no jj repo found" },
+    [GIT_TOPLEVEL]: { code: SPAWN_FAILED_EXIT, stderr: "spawn git ENOENT" },
+  });
+  await assert.rejects(
+    () => detect(exec, "/r"),
+    (error) => error instanceof VcsError && error.verb === "detect" && /ENOENT/.test(error.message),
   );
 });
 
@@ -111,11 +207,13 @@ test("neither VCS throws a VcsError naming the directory", async () => {
   await assert.rejects(
     () => detect(exec, "/nowhere"),
     (error) =>
-      error instanceof VcsError && /not a git or jj checkout: \/nowhere/.test(error.message),
+      error instanceof VcsError &&
+      error.verb === "detect" &&
+      /not a git or jj checkout: \/nowhere/.test(error.message),
   );
   // No colocation attempt: with no jj repo there is nothing to convert, and a stray
   // `jj git colocation enable` would be a half-created state in a directory we do not own.
-  assert.ok(!calls.includes(COLOCATE));
+  assert.ok(!lines(calls).includes(COLOCATE));
   assertGitReadOnly(calls);
 });
 
@@ -150,4 +248,28 @@ test("the vcs tool runs detect through the host's exec", async () => {
   const result = await tools[0].execute("call-1", { verb: "detect", where: "/r" });
   assert.deepEqual(calls, [JJ_ROOT, GIT_TOPLEVEL]);
   assert.match(result.content[0].text, /git checkout at \/r/);
+});
+
+test("the vcs tool ignores a where that is not a string", async () => {
+  const { default: piVcs } = await import("../src/index.ts");
+  const tools = [];
+  const cwds = [];
+  const pi = {
+    registerTool: (tool) => tools.push(tool),
+    exec: async (cmd, argv, opts) => {
+      const key = [cmd, ...argv].join(" ");
+      cwds.push([key, opts?.cwd]);
+      if (key === JJ_ROOT) return { code: 1 };
+      if (key === GIT_TOPLEVEL) return { code: 0, stdout: "/r\n" };
+      throw new Error("unexpected command: " + key);
+    },
+  };
+  piVcs(pi);
+  // A model can send anything; a non-string `where` must fall back rather than reach exec as a
+  // path-like object.
+  await tools[0].execute("call-1", { verb: "detect", where: 42 });
+  assert.deepEqual(
+    cwds.map(([, cwd]) => cwd),
+    [process.cwd(), process.cwd()],
+  );
 });

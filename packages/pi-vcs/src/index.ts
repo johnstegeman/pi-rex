@@ -20,7 +20,7 @@ import { detect, type VcsState } from "./detect.ts";
 import { piExec } from "./exec.ts";
 
 export { VcsError } from "./errors.ts";
-export { gitRead, nodeExec, piExec } from "./exec.ts";
+export { SPAWN_FAILED_EXIT, TIMEOUT_EXIT, gitRead, nodeExec, piExec } from "./exec.ts";
 export type { Exec, ExecResult } from "./exec.ts";
 export { detect } from "./detect.ts";
 export type { Vcs, VcsState } from "./detect.ts";
@@ -55,7 +55,10 @@ export default function piVcs(pi: any): void {
     },
     execute: async (_toolCallId: string, params: any) => {
       if (params?.verb === "detect") {
-        const state = await detect(piExec(pi), params.where ?? process.cwd());
+        // A model can send any JSON for an optional string; a non-string must not reach exec
+        // as a path-like object.
+        const where = typeof params.where === "string" ? params.where : process.cwd();
+        const state = await detect(piExec(pi), where);
         return { content: [{ type: "text", text: describe(state) }], details: state };
       }
       // Unreachable through the schema; a codemode script can still call it.
