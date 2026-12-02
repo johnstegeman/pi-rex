@@ -13,13 +13,16 @@ import { detectRepoLocalShadow, FORMULA_FILENAME, seedFormula } from "./formula-
  * checkout root is resolved the way bd does it, through pi-vcs: `status().base` is the checkout the
  * work is based on — the primary workspace of a git worktree or a jj workspace, never the feature
  * copy the session stands in — in whichever VCS the developer has (a git-only probe cannot see a
- * jj checkout at all). Advisory only: never throws, never writes, and a missing exec or a directory
- * that is no checkout is a silent no-op.
+ * jj checkout at all). Advisory only: never throws, never writes (beyond the one-time colocation
+ * `detect` performs on a non-colocated jj checkout, which `status` reports in its notices), and a
+ * missing exec or a directory that is no checkout is a silent no-op.
  */
 export async function warnOnRepoLocalShadow({ exec, cwd, sourcePath, warn = console.warn }) {
   try {
     if (typeof exec !== "function") return; // loaded without a pi api: nothing to resolve with
-    const { base } = await status(piExec({ exec }), cwd);
+    // pi.exec is a method of the host's api object, and this function is handed the bare function:
+    // it is called through a forwarder so `this` reaches pi rather than the wrapper passed to piExec.
+    const { base } = await status(piExec({ exec: (...args) => exec(...args) }), cwd);
     if (!base) return; // no checkout here: no checkout root to check
     const shadow = await detectRepoLocalShadow(base, sourcePath);
     if (!shadow) return;
