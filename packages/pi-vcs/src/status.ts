@@ -5,12 +5,14 @@
  *   - `vcs` and `root` come from `detect`, so every verb agrees on which VCS owns the directory
  *     (and a non-colocated jj checkout was converted once, before any read here);
  *   - `base` is a **directory**, not a revision: where `main` lives, resolved in the order the
- *     spec pins — the main worktree of the common git dir, then a workspace at `<root>/main` (which
- *     is also rex-config's wrapper layout, and a jj workspace named `main`), then the root itself.
- *     It cannot be `<root>/main` alone: this repo's own checkouts are linked worktrees, where
- *     `main` is a sibling directory and `<root>/main` never exists, so that rule on its own would
- *     name the feature checkout as its own base. A range's *revision* is `mergeBase`'s job, never
- *     this field's;
+ *     spec pins — the main worktree of the common git dir (in a jj checkout, the primary
+ *     workspace: a secondary one is a linked git worktree of it), then a workspace at
+ *     `<root>/main` (which is also rex-config's wrapper layout, and a jj workspace named `main`),
+ *     then the root itself. It cannot be `<root>/main` alone: this repo's own checkouts are
+ *     linked worktrees, where `main` is a sibling directory and `<root>/main` never exists, so
+ *     that rule on its own would name the feature checkout as its own base — and the same is true
+ *     of a jj workspace, which shares one repo with its primary and is not itself where `main`
+ *     lives. A range's *revision* is `mergeBase`'s job, never this field's;
  *   - `dirty` is what the teardown refusal and the "you are starting on uncommitted work" check
  *     act on, so it must be derived from the VCS itself, never inferred;
  *   - `worktree` is the workspace name on jj (what `jj workspace forget` takes) and the root path
@@ -72,24 +74,26 @@ export async function status(exec: Exec, where: string = process.cwd()): Promise
   const { vcs, root, notices } = await detect(exec, where);
 
   const listed = vcs === "git" ? await gitWorktrees(exec, root) : await jjWorkspaces(exec, root);
+  const primary = await primaryCheckout(exec, vcs, root, listed);
   const dirty = await isDirty(exec, vcs, root);
   const branch = await branchOf(exec, vcs, root);
 
-  const base = resolveBase(root, listed, vcs === "git" ? mainWorktreeOf(listed) : undefined);
+  const base = resolveBase(root, listed, primary);
   const worktree = vcs === "git" ? root : workspaceName(root, listed);
 
   return { vcs, root, base, dirty, worktree, notices, ...(branch === undefined ? {} : { branch }) };
 }
 
 /**
- * The base directory: the main worktree, then a workspace at `<root>/main` (or one named `main`),
- * then the root. `mainWorktree` is git's answer only — a jj checkout's primary workspace is named
- * `default`, and it is not a base: `base` names where `main` lives.
+ * The base directory: the primary checkout, then a workspace at `<root>/main` (or one named
+ * `main`), then the root. `primary` is git's main worktree — in a jj checkout, the primary
+ * workspace (see `primaryCheckout`) — and it is absent when this checkout is not based on another
+ * one, where the answer is `<root>/main` if it exists and the root otherwise.
  */
-function resolveBase(root: string, listed: Listed[], mainWorktree?: string): string {
-  // A checkout that is not the main worktree is based on it — whatever the path looks like, and
+function resolveBase(root: string, listed: Listed[], primary?: string): string {
+  // A checkout that is not the primary one is based on it — whatever the path looks like, and
   // whichever position the list put it in.
-  if (mainWorktree !== undefined && mainWorktree !== root) return mainWorktree;
+  if (primary !== undefined && primary !== root) return primary;
   const nested = listed.find((entry) => entry.name === "main" || entry.path === join(root, "main"));
   return nested?.path ?? root;
 }
@@ -124,6 +128,30 @@ async function gitWorktrees(exec: Exec, root: string): Promise<Listed[]> {
 
 async function jjWorkspaces(exec: Exec, root: string): Promise<Listed[]> {
   return parseJjWorkspaceList((await read(exec, "jj", root, JJ_WORKSPACE_LIST_ARGV)).stdout);
+}
+
+/**
+ * The directory `main` lives in, or `undefined` when this checkout is not based on another one.
+ *
+ * git answers for its own checkouts. In a jj checkout the same answer is the **primary
+ * workspace**: `detect` leaves every jj checkout colocated, a secondary workspace is created with
+ * `--colocate` and is therefore a linked git worktree of the primary, so `git worktree list`
+ * names it. That is what keeps a jj workspace from naming itself as its own base, exactly as it
+ * keeps a linked git worktree from doing so — the base is where `main` lives, and a feature
+ * workspace is not it.
+ *
+ * A jj checkout git cannot see is unreachable through `detect` (a non-colocated one is converted,
+ * and a failed conversion is an error), so a failed read here is a failed read like any other
+ * rather than a fall back to "this is its own base".
+ */
+async function primaryCheckout(
+  exec: Exec,
+  vcs: Vcs,
+  root: string,
+  listed: Listed[],
+): Promise<string | undefined> {
+  if (vcs === "git") return mainWorktreeOf(listed);
+  return mainWorktreeOf(await gitWorktrees(exec, root));
 }
 
 async function isDirty(exec: Exec, vcs: Vcs, root: string): Promise<boolean> {

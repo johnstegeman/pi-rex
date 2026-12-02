@@ -111,5 +111,11 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: packages/${{ matrix.package }}/package-lock.json
+      - name: Install pinned jj
+        run: |
+          set -euo pipefail
+          JJV=0.47.1
+          curl -fsSL -o jj.tar.gz "https://github.com/jj-vcs/jj/releases/download/v${JJV}/jj-v${JJV}-x86_64-unknown-linux-musl.tar.gz"
+          tar -xzf jj.tar.gz && sudo install -m755 ./jj /usr/local/bin/jj && jj --version
       - name: Gate ${{ matrix.package }}
         run: node scripts/ci/package-gate.mjs "${{ matrix.package }}"

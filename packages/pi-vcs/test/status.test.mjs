@@ -6,7 +6,10 @@
 //   - git's wrapper layout (`<root>/main` exists) and the linked-worktree shape this repo's own
 //     checkouts are in, where `main` is a *sibling* and the base must be the main worktree — never
 //     the feature checkout naming itself as its own base (Review Focus 3);
-//   - a jj checkout whose workspace named `main` is the base;
+//   - a jj checkout whose workspace named `main` is the base, and a jj *secondary* workspace,
+//     which is a linked git worktree of the primary, so its base is the primary — the jj side of
+//     the same rule, and the one the real shapes test found (`fixtures/vcs-shapes.json`,
+//     `jj-workspace`);
 //   - the branch that does not resolve (detached git HEAD, no jj bookmark) is omitted, not faked.
 //
 // Two invariants are asserted on every case: each git read carries `--no-optional-locks` (in a jj
@@ -203,6 +206,7 @@ test("jj: the workspace named main is the base, and worktree is this workspace's
   const { exec, calls } = fakeExec({
     [JJ_ROOT]: { code: 0, stdout: "/r\n" },
     [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
+    [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/r" }]) },
     [JJ_WORKSPACES]: { code: 0, stdout: "default\t/r\nmain\t/r/main\n" },
     [JJ_DIFF]: { code: 0, stdout: "" },
     [JJ_BOOKMARKS]: { code: 0, stdout: "\n" },
@@ -224,6 +228,7 @@ test("jj with only a default workspace: base is the root", async () => {
   const { exec } = fakeExec({
     [JJ_ROOT]: { code: 0, stdout: "/r\n" },
     [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
+    [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/r" }]) },
     [JJ_WORKSPACES]: { code: 0, stdout: "default\t/r\n" },
     [JJ_DIFF]: { code: 0, stdout: "" },
     [JJ_BOOKMARKS]: { code: 0, stdout: "work\n" },
@@ -239,12 +244,37 @@ test("jj with only a default workspace: base is the root", async () => {
   });
 });
 
+test("a jj secondary workspace is based on its primary, never on itself", async () => {
+  // The jj half of Review Focus 3. `jj workspace add --colocate` creates a linked git worktree of
+  // the primary, so git's main worktree *is* the primary workspace — and the workspace's own root
+  // is not where `main` lives. Found by the real shapes test (`fixtures/vcs-shapes.json`): without
+  // this clause a jj workspace named itself as its own base.
+  const { exec, calls } = fakeExec({
+    [JJ_ROOT]: { code: 0, stdout: "/w/feat\n" },
+    [GIT_TOPLEVEL]: { code: 0, stdout: "/w/feat\n" },
+    [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/w" }, { path: "/w/feat", branch: "feat" }]) },
+    [JJ_WORKSPACES]: { code: 0, stdout: "default\t/w\nfeat\t/w/feat\n" },
+    [JJ_DIFF]: { code: 0, stdout: "" },
+    [JJ_BOOKMARKS]: { code: 0, stdout: "\n" },
+  });
+  assert.deepEqual(await status(exec, "/w/feat"), {
+    vcs: "jj",
+    root: "/w/feat",
+    base: "/w",
+    dirty: false,
+    worktree: "feat",
+    notices: [],
+  });
+  assertGitReadOnly(calls);
+});
+
 test("jj: a workspace list that does not contain this root is an error, not a guessed name", async () => {
   // `worktree` is what teardown hands to `jj workspace forget`, so a name resolved to the wrong
   // workspace would forget somebody else's work. Say what was seen and stop.
   const { exec } = fakeExec({
     [JJ_ROOT]: { code: 0, stdout: "/r\n" },
     [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
+    [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/r" }]) },
     [JJ_WORKSPACES]: { code: 0, stdout: "default\t/somewhere-else\n" },
     [JJ_DIFF]: { code: 0, stdout: "" },
     [JJ_BOOKMARKS]: { code: 0, stdout: "\n" },
@@ -320,6 +350,7 @@ test("dirty is true when jj diff --name-only has anything in it", async () => {
   const { exec } = fakeExec({
     [JJ_ROOT]: { code: 0, stdout: "/r\n" },
     [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
+    [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/r" }]) },
     [JJ_WORKSPACES]: { code: 0, stdout: "default\t/r\n" },
     [JJ_DIFF]: { code: 0, stdout: "src/a.ts\n" },
     [JJ_BOOKMARKS]: { code: 0, stdout: "\n" },
@@ -358,6 +389,7 @@ test("jj: a workspace named main is the base wherever it lives", async () => {
   const { exec } = fakeExec({
     [JJ_ROOT]: { code: 0, stdout: "/r\n" },
     [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
+    [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/r" }]) },
     [JJ_WORKSPACES]: { code: 0, stdout: "default\t/r\nmain\t/elsewhere/main\n" },
     [JJ_DIFF]: { code: 0, stdout: "" },
     [JJ_BOOKMARKS]: { code: 0, stdout: "\n" },
@@ -369,6 +401,7 @@ test("jj probed from a subdirectory: reads at the root and names the workspace",
   const { exec, calls } = fakeExec({
     [JJ_ROOT]: { code: 0, stdout: "/r\n" },
     [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
+    [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/r" }]) },
     [JJ_WORKSPACES]: { code: 0, stdout: "default\t/r\n" },
     [JJ_DIFF]: { code: 0, stdout: "" },
     [JJ_BOOKMARKS]: { code: 0, stdout: "\n" },
@@ -407,10 +440,12 @@ test("a git probe that timed out is an error, never an empty answer", async () =
 });
 
 test("a jj probe that timed out is an error, never an empty answer", async () => {
-  for (const probe of [JJ_WORKSPACES, JJ_DIFF, JJ_BOOKMARKS]) {
+  // GIT_WORKTREES is a jj read too: it is how a secondary workspace's base is resolved.
+  for (const probe of [GIT_WORKTREES, JJ_WORKSPACES, JJ_DIFF, JJ_BOOKMARKS]) {
     const { exec } = fakeExec({
       [JJ_ROOT]: { code: 0, stdout: "/r\n" },
       [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
+      [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/r" }]) },
       [JJ_WORKSPACES]: { code: 0, stdout: "default\t/r\n" },
       [JJ_DIFF]: { code: 0, stdout: "" },
       [JJ_BOOKMARKS]: { code: 0, stdout: "\n" },
@@ -427,6 +462,7 @@ test("a jj diff that fails is an error naming the command and its exit code", as
   const { exec } = fakeExec({
     [JJ_ROOT]: { code: 0, stdout: "/r\n" },
     [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
+    [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/r" }]) },
     [JJ_WORKSPACES]: { code: 0, stdout: "default\t/r\n" },
     [JJ_DIFF]: { code: 2, stderr: "error: unexpected argument '--name-only'" },
     [JJ_BOOKMARKS]: { code: 0, stdout: "\n" },

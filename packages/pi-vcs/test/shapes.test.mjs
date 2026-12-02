@@ -1,0 +1,170 @@
+// The directory shapes, end to end: every recipe in `fixtures/vcs-shapes.json` is built with real
+// git and jj in a temporary directory, and `status` is asked about the probed directory.
+//
+// This is the one place the fakes stop and a real binary answers. Every unit test in this package
+// feeds a table of command output to `status`; only this file proves the commands those tables
+// imitate are the commands git and jj actually run, in the shapes developers actually have.
+//
+// The artifact is a *contract with another repository* (rex-config fetches it at a pinned commit
+// with a sha256 check), so two things are deliberately asserted here besides the shapes:
+//   - the file declares exactly the six shapes, and names them with the expectations each one
+//     carries — a shape silently dropped from the artifact would become a shape no consumer checks;
+//   - nothing machine-specific is in it: `expect` paths are relative to the probe directory, and
+//     no absolute path appears anywhere in the file.
+//
+// A machine without jj skips the jj shapes and says so out loud; the git shapes never skip. A jj
+// that is present but older than the 0.47 floor is a failure with the remedy, not a skip: the
+// recipes rely on `jj git colocation enable` and `workspace add --colocate`.
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { nodeExec, status } from "../src/index.ts";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const artifactPath = join(here, "..", "fixtures", "vcs-shapes.json");
+const artifactText = readFileSync(artifactPath, "utf8");
+const artifact = JSON.parse(artifactText);
+
+/** The shapes the contract promises. A consumer pins these names, so they are asserted, not assumed. */
+const REQUIRED_SHAPES = [
+  "plain-git",
+  "linked-git-worktree",
+  "git-with-untracked",
+  "jj-colocated",
+  "jj-workspace",
+  "jj-non-colocated",
+];
+
+/** The jj floor the recipes rely on (`jj git colocation enable`, `workspace add --colocate`). */
+const JJ_FLOOR = { major: 0, minor: 47 };
+
+/**
+ * `mkdtempSync` on the *resolved* temp directory: on macOS `/var/folders/...` is a symlink through
+ * `/private`, and git and jj both report the physical path. Building under the unresolved spelling
+ * would make every `root` comparison fail on a path that differs only in a prefix.
+ */
+const TMP = realpathSync(tmpdir());
+
+/**
+ * The directory each shape is built in. It is named `main` because the shapes that have a sibling
+ * create it at `../feat` — a fresh directory per shape, beside the main checkout — and
+ * `expect.base` names that main checkout from the probe's side (`../main`). Nothing else depends on
+ * the name: every other expectation is `.`.
+ */
+const BUILD_DIR = "main";
+
+const jj = await probeJj();
+
+async function probeJj() {
+  const result = await nodeExec("jj", ["--version"], { cwd: TMP });
+  if (result.code !== 0) return { available: false };
+  const match = /^jj (\d+)\.(\d+)/.exec(result.stdout.trim());
+  // An unparsable version is not evidence of an old jj: the recipes are then the thing that speaks,
+  // and they fail loudly if the binary is too old to run them.
+  return match === null
+    ? { available: true, version: undefined }
+    : { available: true, version: `${match[1]}.${match[2]}`, major: Number(match[1]), minor: Number(match[2]) };
+}
+
+/** Run one recipe's commands, in order, in `dir`. A failure names the shape and the command. */
+async function build(shape, dir) {
+  for (const argv of shape.build) {
+    const result = await nodeExec(argv[0], argv.slice(1), { cwd: dir });
+    if (result.code !== 0) {
+      const stderr = result.stderr.trim();
+      throw new Error(
+        `shape ${shape.name}: \`${argv.join(" ")}\` exited ${result.code} in ${dir}` +
+          (stderr === "" ? "" : `\n${stderr}`),
+      );
+    }
+  }
+  for (const [name, contents] of Object.entries(shape.files ?? {})) {
+    writeFileSync(join(dir, name), contents);
+  }
+}
+
+test("the artifact declares the six shapes with relative, machine-neutral expectations", () => {
+  assert.equal(artifact.version, 1, "vcs-shapes.json is version 1");
+  assert.deepEqual(
+    artifact.shapes.map((shape) => shape.name).sort(),
+    [...REQUIRED_SHAPES].sort(),
+    "the contract's six shapes, and only those",
+  );
+  for (const shape of artifact.shapes) {
+    assert.ok(Array.isArray(shape.build) && shape.build.length > 0, `${shape.name}: build must be argv lists`);
+    for (const argv of shape.build) {
+      assert.ok(
+        Array.isArray(argv) && argv.length > 0 && argv.every((arg) => typeof arg === "string"),
+        `${shape.name}: every build entry is an argv array of strings`,
+      );
+    }
+    assert.ok(["git", "jj"].includes(shape.expect?.vcs), `${shape.name}: expect.vcs is git or jj`);
+    for (const key of ["root", "base"]) {
+      const value = shape.expect?.[key];
+      assert.equal(typeof value, "string", `${shape.name}: expect.${key} is a path`);
+      assert.equal(isAbsolute(value), false, `${shape.name}: expect.${key} is relative to the probe`);
+    }
+    assert.equal(isAbsolute(shape.probe), false, `${shape.name}: probe is relative to the build dir`);
+  }
+  // The purpose of that rule, asserted on the file itself: a consumer in another repository has to
+  // be able to read this text and get the same shapes, so no path from this machine may leak in.
+  assert.doesNotMatch(
+    artifactText,
+    /["\s]\/(?:Users|home|private|tmp|var|opt)\//,
+    "vcs-shapes.json must hold no absolute path — expect paths are relative to the probe directory",
+  );
+});
+
+for (const shape of artifact.shapes) {
+  test(`shape: ${shape.name}`, async (t) => {
+    if (shape.expect.vcs === "jj") {
+      if (!jj.available) {
+        // Visible, not quiet: a silently skipped shape is a contract nobody checks.
+        console.log("SKIP: jj not installed - install jj >= 0.47 to run the jj shapes");
+        t.skip("jj not installed");
+        return;
+      }
+      assert.ok(
+        jj.version === undefined ||
+          jj.major > JJ_FLOOR.major ||
+          (jj.major === JJ_FLOOR.major && jj.minor >= JJ_FLOOR.minor),
+        `jj ${jj.version} is older than the ${JJ_FLOOR.major}.${JJ_FLOOR.minor} floor this package ` +
+          "requires — upgrade jj; the jj shapes are not skipped, because an older jj is a state " +
+          "this module refuses rather than degrades into",
+      );
+    }
+
+    const tmp = mkdtempSync(join(TMP, `pi-vcs-${shape.name}-`));
+    t.after(() => rmSync(tmp, { recursive: true, force: true }));
+    const buildRoot = join(tmp, BUILD_DIR);
+    mkdirSync(buildRoot);
+    await build(shape, buildRoot);
+
+    const probe = resolve(buildRoot, shape.probe);
+    const actual = await status(nodeExec, probe);
+
+    assert.equal(actual.vcs, shape.expect.vcs, `${shape.name}: vcs`);
+    assert.equal(actual.root, resolve(probe, shape.expect.root), `${shape.name}: root`);
+    assert.equal(actual.base, resolve(probe, shape.expect.base), `${shape.name}: base`);
+    if (shape.expectDirty !== undefined) {
+      assert.equal(actual.dirty, shape.expectDirty, `${shape.name}: dirty`);
+    }
+    if (shape.expectNotices !== undefined) {
+      assert.equal(
+        actual.notices.length,
+        shape.expectNotices,
+        `${shape.name}: expected ${shape.expectNotices} notice(s), got ${JSON.stringify(actual.notices)}`,
+      );
+    }
+    if (shape.expectGitVisible === true) {
+      // After detection has done whatever conversion the shape needs, git must resolve the same
+      // root — every later git read in a jj checkout is stood on this.
+      const seen = await nodeExec("git", ["--no-optional-locks", "rev-parse", "--show-toplevel"], { cwd: probe });
+      assert.equal(seen.code, 0, `${shape.name}: git must see the repo afterwards — ${seen.stderr.trim()}`);
+      assert.equal(seen.stdout.trim(), resolve(probe, shape.expect.root), `${shape.name}: git's root afterwards`);
+    }
+  });
+}
