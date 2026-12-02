@@ -73,10 +73,10 @@ covering tests, the command run, and the output" check is superseded —
 the script's gate result is the test evidence; on the prose path it
 applies as written.
 
-**The re-review is scoped.** Run `scripts/review-package <implement-step-id> <FIX_BASE_SHA> <HEAD_SHA>`
-where FIX_BASE_SHA is the head the previous review saw and HEAD_SHA is what
-`await tools.vcs({ verb: "head" })` reports once the fix round has committed, and dispatch
-[re-review-prompt.md](../re-review-prompt.md) with the findings list, the
+**The re-review is scoped.** Run `scripts/review-package <implement-step-id> <FIX_BASE_SHA> <HEAD_SHA>`,
+where FIX_BASE_SHA is the head the previous review saw and HEAD_SHA is the fix round's new head —
+`(await tools.vcs({ verb: "head" })).head.id` once the round has committed.
+Then dispatch [re-review-prompt.md](../re-review-prompt.md) with the findings list, the
 task bead id, the report file, and the printed diff path. The re-reviewer verdicts
 each finding ADDRESSED or NOT ADDRESSED and flags new breakage in the fix
 diff only. New Critical/Important breakage in the fix diff joins the open

@@ -123,7 +123,7 @@ Dispatch a subagent with this prompt:
   previous review, copied verbatim, one per bullet
 - `[REPORT_FILE]` — the implementer's report file (fix reports appended)
 - `[FIX_BASE_SHA]` — the head the previous review saw
-- `[HEAD_SHA]` — current commit, from `vcs({ verb: "head" })`
+- `[HEAD_SHA]` — current commit, from `(await tools.vcs({ verb: "head" })).head.id`
 - `[DIFF_FILE]` — the path `scripts/review-package <implement-step-id> <FIX_BASE_SHA> <HEAD_SHA>` printed
 
 **Re-reviewer returns:** per-finding verdicts (ADDRESSED / NOT ADDRESSED),

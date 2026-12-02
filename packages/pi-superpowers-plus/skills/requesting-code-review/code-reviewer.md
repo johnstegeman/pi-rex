@@ -41,7 +41,7 @@ Dispatch a subagent with this prompt:
 
     ## Read-Only Review
 
-    Your review is read-only on this checkout. Do not mutate the working tree, the index, HEAD, or branch state in any way, and never create a workspace or check out another revision — the review package you were given, or the diff you fetched per the section above, is your view of the change. Use `git show`, `git diff`, and `git log` to inspect history. For a second revision, ask the controller for the range's two ends — it gets them from `await tools.vcs({ verb: "mergeBase" })` and `await tools.vcs({ verb: "head" })` — rather than computing them yourself; the range diff itself stays a git read, which works in either checkout. Never move HEAD on this checkout.
+    Your review is read-only on this checkout. Do not mutate the working tree, the index, HEAD, or branch state in any way, and never create a workspace or check out another revision — the review package you were given, or the diff you fetched per the section above, is your view of the change. Use `git show`, `git diff`, and `git log` to inspect history. For a second revision, ask the controller for the range's two ends — it gets them from `(await tools.vcs({ verb: "mergeBase" })).mergeBase` and `(await tools.vcs({ verb: "head" })).head.id` — rather than computing them yourself; the range diff itself stays a git read, which works in either checkout. Never move HEAD on this checkout.
 
   `, description: "Review completed work" })
 ````
@@ -49,8 +49,8 @@ Dispatch a subagent with this prompt:
 **Placeholders:**
 - `[DESCRIPTION]` — brief summary of what was built
 - `[PLAN_OR_REQUIREMENTS]` — what it should do (task text, task bead id, or requirements)
-- `[BASE_SHA]` — starting commit, from `vcs({ verb: "mergeBase" })` for a whole-branch range; inside subagent-driven-development it is the per-task base recorded before the implementer was dispatched
-- `[HEAD_SHA]` — ending commit, from `vcs({ verb: "head" })`
+- `[BASE_SHA]` — starting commit, from `(await tools.vcs({ verb: "mergeBase" })).mergeBase` for a whole-branch range; inside subagent-driven-development it is the per-task base recorded before the implementer was dispatched
+- `[HEAD_SHA]` — ending commit, from `(await tools.vcs({ verb: "head" })).head.id`
 - `[DIFF_FILE]` — optional: path to a pre-generated review package (commit list + stat summary + full diff). When provided, the reviewer reads it instead of running git diff. Used by subagent-driven-development's final whole-branch review.
 
 **Reviewer returns:** Strengths, Issues (Critical / Important / Minor), Recommendations, Assessment

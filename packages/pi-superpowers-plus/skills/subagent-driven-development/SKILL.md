@@ -204,7 +204,7 @@ and is re-read on every later turn. Hand artifacts over as files.
 
 ### 1. Dispatch the implementer
 
-Record BASE (`await tools.vcs({ verb: "head" })`) before dispatching — the review package
+Record BASE (`(await tools.vcs({ verb: "head" })).head.id`) before dispatching — the review package
 and fix-round diffs need it.
 
 - **Task bead:** before dispatching an implementer, note the task's bead id
@@ -243,7 +243,7 @@ Template: [implementer-prompt.md](implementer-prompt.md)
 
 Implementer subagents report one of four statuses. Handle each appropriately:
 
-**DONE:** Generate the review package (`scripts/review-package <implement-step-id> <BASE_SHA> <HEAD_SHA>`, from this skill's directory — it prints the unique file path it wrote; BASE_SHA is the commit you recorded before dispatching the implementer and HEAD_SHA is the head `await tools.vcs({ verb: "head" })` reports once the implementer has finished — never `HEAD~1`, which silently drops all but the last commit of a multi-commit task), then dispatch the task reviewer with the printed path.
+**DONE:** Generate the review package (`scripts/review-package <implement-step-id> <BASE_SHA> <HEAD_SHA>`, from this skill's directory — it prints the unique file path it wrote; BASE_SHA is the commit you recorded before dispatching the implementer and HEAD_SHA is `(await tools.vcs({ verb: "head" })).head.id` once the implementer has finished — never `HEAD~1`, which silently drops all but the last commit of a multi-commit task), then dispatch the task reviewer with the printed path.
 
 **DONE_WITH_CONCERNS:** The implementer completed the work but flagged doubts. Read the concerns before proceeding. If the concerns are about correctness or scope, address them before review. If they're observations (e.g., "this file is getting large"), record them on the ledger's `wrap-up` list ([reference/disposition.md](reference/disposition.md) § "Where the list lives") and proceed to review.
 
@@ -281,9 +281,9 @@ disposition policy, recorded on the ledger's `wrap-up` list the same way
   from that file — the commit list, the stat summary, then the diff in
   ~400-line slices (the prompts bound it; a 700 KB package must never
   arrive as one Read result). Use the BASE_SHA you recorded before
-  dispatching the implementer, and the HEAD_SHA reported by
-  `await tools.vcs({ verb: "head" })` once the implementer has finished —
-  never `HEAD~1`, which silently truncates multi-commit tasks. Never
+  dispatching the implementer, and the HEAD_SHA that
+  `(await tools.vcs({ verb: "head" })).head.id` gives once the implementer has
+  finished — never `HEAD~1`, which silently truncates multi-commit tasks. Never
   dispatch a task reviewer without a diff file.
 > **Read now:** [reference/task-review.md](reference/task-review.md) — reviewer inputs, the Global Constraints lens, anti-pre-judging directives, and the cannot-verify rule. Read before dispatching a task reviewer.
 > **Read now:** [reference/disposition.md](reference/disposition.md) — what happens to a finding the cycle would otherwise park: fix now, drop, or defer. Read before acting on any review finding.
@@ -326,8 +326,8 @@ Do NOT automatically dispatch final review or start the finishing skill. The use
 After the user confirms, call `set_phase({ phase: "development" })`.
 The final whole-branch review gets a package too:
 run `scripts/review-package <implement-step-id> <BASE_SHA> <HEAD_SHA>` (BASE_SHA is the
-branch point, from `await tools.vcs({ verb: "mergeBase" })`, and HEAD_SHA the commit the work
-sits on, from `await tools.vcs({ verb: "head" })` — pass both as ids, never the literal `HEAD`)
+branch point, `(await tools.vcs({ verb: "mergeBase" })).mergeBase`, and HEAD_SHA the commit the work
+sits on, `(await tools.vcs({ verb: "head" })).head.id` — pass both as ids, never the literal `HEAD`)
 and dispatch the `code-reviewer` agent with the
 [code-reviewer.md](../requesting-code-review/code-reviewer.md) template from
 the requesting-code-review skill, passing the printed package path.

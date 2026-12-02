@@ -201,7 +201,7 @@ Dispatch a subagent with this prompt:
 - `[REPORT_FILE]` — REQUIRED: the file the implementer wrote its detailed
   report to
 - `[BASE_SHA]` — commit before this task
-- `[HEAD_SHA]` — current commit, from `await tools.vcs({ verb: "head" })`
+- `[HEAD_SHA]` — current commit, from `(await tools.vcs({ verb: "head" })).head.id`
 - `[DIFF_FILE]` — REQUIRED: the path the controller wrote the review
   package to (`scripts/review-package <implement-step-id> <BASE_SHA> <HEAD_SHA>` prints the unique
   path it wrote; the package never enters the controller's context)
