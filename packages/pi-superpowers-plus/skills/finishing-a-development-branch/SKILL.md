@@ -226,7 +226,7 @@ place. If your platform provides a workspace-exit tool, use it.
 
 - **`/skill:subagent-driven-development`** - After all tasks complete, this skill finishes the work
 - **`/skill:executing-plans`** - After all batches complete, this skill finishes the work
-- **`/skill:using-git-worktrees`** - Cleans up the worktree created by that skill
+- **`/skill:using-isolated-workspaces`** - Cleans up the workspace copy created by that skill
 
 ## Reference material
 

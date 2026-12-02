@@ -137,7 +137,7 @@ The per-skill `SKILL.md` sizes below (approximate KB, at time of writing) compar
 | `subagent-driven-development` | 10.2 | 23.4 | +129% |
 | `systematic-debugging` | 9.8 | 5.1 | -48% |
 | `test-driven-development` | 9.8 | 9.0 | -8% |
-| `using-git-worktrees` | 5.5 | 5.3 | -3% |
+| `using-isolated-workspaces` | 5.5 | 5.3 | -3% |
 | `using-superpowers` | — | 5.0 | — |
 | `verification-before-completion` | 4.1 | 5.0 | +23% |
 | `writing-plans` | 3.3 | 8.5 | +156% |
@@ -177,7 +177,7 @@ These skills are used within the main workflow as needed:
 |-------|---------------|
 | `/skill:test-driven-development` | During execution |
 | `/skill:systematic-debugging` | When tests fail repeatedly |
-| `/skill:using-git-worktrees` | Before execution - creates isolated branch workspace |
+| `/skill:using-isolated-workspaces` | Before execution - creates an isolated workspace copy |
 | `/skill:dispatching-parallel-agents` | When multiple independent problems need solving concurrently |
 | `/skill:receiving-code-review` | When acting on review feedback - prevents blind agreement |
 
@@ -387,7 +387,7 @@ pi-superpowers-plus/
 │   ├── requesting-code-review/
 │   ├── receiving-code-review/
 │   ├── dispatching-parallel-agents/
-│   ├── using-git-worktrees/
+│   ├── using-isolated-workspaces/
 │   └── finishing-a-development-branch/
 ├── extensions/                        # Runtime pi extensions (.mjs) with .ts type sources
 │   ├── phase-commands.mjs / .ts       # /skill: phase command expansion

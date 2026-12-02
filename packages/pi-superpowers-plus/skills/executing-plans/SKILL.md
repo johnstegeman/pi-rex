@@ -4,7 +4,7 @@ description: Use when you have a written implementation plan to execute in a sep
 disable-model-invocation: true
 ---
 
-> **Related skills:** Need an isolated workspace? `/skill:using-git-worktrees`. Verify each task with `/skill:verification-before-completion`. Done? `/skill:finishing-a-development-branch`.
+> **Related skills:** Need an isolated workspace? `/skill:using-isolated-workspaces`. Verify each task with `/skill:verification-before-completion`. Done? `/skill:finishing-a-development-branch`.
 
 # Executing Plans
 
@@ -136,6 +136,6 @@ and on resume re-claim it (`beads_update({ id: "<task-id>", claim: true })`) to 
 ## Integration
 
 **Required workflow skills:**
-- **`/skill:using-git-worktrees`** - Recommended: Set up isolated workspace before starting. For small changes, branching in the current directory is acceptable with human approval.
+- **`/skill:using-isolated-workspaces`** - Recommended: Set up isolated workspace before starting. For small changes, branching in the current directory is acceptable with human approval.
 - **`/skill:writing-plans`** - Creates the plan this skill executes
 - **`/skill:finishing-a-development-branch`** - Complete development after all tasks
