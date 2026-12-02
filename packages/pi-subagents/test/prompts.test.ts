@@ -486,6 +486,11 @@ describe("buildAgentPrompt", () => {
         });
         expect(prompt).toContain("isolated workspace copy of /repo");
         expect(prompt).toContain("never in /repo, even if other instructions name that path");
+        // The copy is created with `provision: false` (see `createWorktree`), so nothing installs
+        // its dependencies for it: a child told nothing would meet its first gate as "cannot find
+        // module", and a workflow child would never see that failure — the gate runs after it settles.
+        expect(prompt).toContain("created without installing dependencies");
+        expect(prompt).toContain("install command before your first build or test");
         expect(prompt.indexOf("<worktree_isolation>")).toBeGreaterThan(prompt.indexOf("Working directory: /wt/copy"));
       }
     });

@@ -74,6 +74,7 @@ Platform: ${env.platform}${describeNotices(env.notices)}`;
     ? `\n\n<worktree_isolation>
 Your working directory is an isolated workspace copy of ${extras.worktreeBase}.
 Work only inside it — never in ${extras.worktreeBase}, even if other instructions name that path as your working directory.
+The copy was created without installing dependencies, so run this project's install command before your first build or test — otherwise a gate fails on a module that is simply not installed yet.
 </worktree_isolation>`
     : "";
 

@@ -1268,8 +1268,16 @@ export class AgentManager {
                   : closure;
                 // And the pointer goes in the error as well: this path settles as `error`, and the
                 // Agent result renders `Error:` — not `result` — for a failed run, so a sentence
-                // that only reached `result` would be a note nobody reads.
-                record.error = `${record.error ?? "the run failed"}; its work was saved as \`${wtResult.workspace}\``;
+                // that only reached `result` would be a note nobody reads. "The run failed" is only
+                // written when the status says so: a stop the caller chose leaves `stopped` (the
+                // guard above), and calling that a failure is a sentence nobody asked for.
+                const saved = `its work was saved as \`${wtResult.workspace}\``;
+                record.error =
+                  record.error !== undefined
+                    ? `${record.error}; ${saved}`
+                    : record.status === "error"
+                      ? `the run failed; ${saved}`
+                      : saved;
               }
             } catch { /* ignore cleanup errors */ }
           }

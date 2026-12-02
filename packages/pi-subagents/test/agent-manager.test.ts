@@ -1100,6 +1100,42 @@ describe("AgentManager — isolation: worktree fails loud, no silent fallback", 
     expect(record.worktreeResult).toEqual({ hasChanges: true, workspace: "pi-agent-a" });
   });
 
+  it("names the saved work without calling a stop a failure", async () => {
+    // The same teardown on the path a caller chose: the stop leaves `status: "stopped"` and no
+    // error, and the pointer still has to reach the field the caller reads — but "the run failed"
+    // is a sentence about a run that errored, and a stop the user asked for did not.
+    const { createWorktree, cleanupWorktree, closureNote } = await import("../src/worktree.js");
+    const wt = { path: "/wt/a", workspace: "pi-agent-a", baseSha: "abc", workPath: "/wt/a" };
+    vi.mocked(createWorktree).mockResolvedValueOnce(wt as never);
+    vi.mocked(cleanupWorktree).mockReturnValueOnce({ hasChanges: true, workspace: "pi-agent-a" } as never);
+    vi.mocked(closureNote).mockImplementationOnce(async () => "Changes saved to branch `pi-agent-a`.");
+
+    manager = new AgentManager();
+    let failRun!: (error: Error) => void;
+    vi.mocked(runAgent).mockImplementation(async (_ctx, _type, _prompt, options: any) => {
+      options.onSessionCreated?.(mockSession());
+      await new Promise((_resolve, reject) => {
+        failRun = reject as (error: Error) => void;
+      });
+    });
+
+    const id = manager.spawn(mockPi, mockCtx, "X", "go", {
+      description: "go", isBackground: true, isolation: "worktree",
+    });
+    await manager.awaitStartup(id);
+    const record = manager.getRecord(id)!;
+    expect(record.status).toBe("running");
+    expect(manager.abort(id)).toBe(true);
+
+    failRun(new Error("`rex whoami` did not answer"));
+    await record.promise;
+
+    expect(record.status).toBe("stopped");
+    expect(record.error).toBe("its work was saved as `pi-agent-a`");
+    expect(record.error).not.toContain("the run failed");
+    expect(record.result).toContain("Changes saved to branch `pi-agent-a`.");
+  });
+
   it("a stop that lands during the copy discards the worktree instead of running", async () => {
     // Window that did not exist when creation was synchronous: abort() can mark
     // the record stopped while the repo is still being copied.
