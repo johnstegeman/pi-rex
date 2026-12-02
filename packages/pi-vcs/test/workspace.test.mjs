@@ -21,7 +21,15 @@
 // the copy; the jj teardown test has to observe the directory disappear), and they are built in
 // `os.tmpdir()` — never in this repo, whose own `.git`/`.jj` would change what the walk sees.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -163,6 +171,27 @@ test("an explicit from skips the dirty guard, because the revision is the answer
   );
 });
 
+test("a creation whose main-worktree read never answered is an error, never a primary", async () => {
+  // The jj guard decides "is this the primary checkout?" from git's own answer. A timed-out read
+  // read as "no answer, carry on" would create a workspace that might be the two-store shape, so it
+  // stops creation — with the verb the caller invoked.
+  const { exec, calls } = fakeExec({
+    ...jjCheckout("/w", { gitWorktrees: [{ path: "/w" }] }),
+    [GIT_WORKTREES]: { code: TIMEOUT_EXIT },
+  });
+
+  await assert.rejects(
+    () => workspaceNew(exec, { cwd: "/w", dir: "/tmp/x", provision: false }),
+    (error) =>
+      error instanceof VcsError &&
+      error.verb === "workspace.new" &&
+      /timed out/.test(error.message) &&
+      /retry/.test(error.message),
+    "an unanswered worktree-list read must stop creation",
+  );
+  assertNoMutation(calls);
+});
+
 test("a dirty probe that never answered is an error, never a clean source", async () => {
   // A timed-out `git status` read as "no output" would report a dirty source as clean and the
   // whole point of the refusal would be lost. It must stop creation, not wave it through.
@@ -262,24 +291,60 @@ test("creates a jj workspace with an explicit name and revision", async () => {
   assert.ok(call(calls, "jj workspace add --colocate --name item-3 -r abc123 /tmp/x"));
 });
 
-test("a jj workspace is never created from a linked git worktree", async () => {
-  // Two repositories over one store: the jj repo lives in the linked worktree while its git store
-  // belongs to the primary, so a new workspace would be registered against the wrong one. The
-  // error names the primary, because that is where the caller has to run instead.
-  const { exec, calls } = fakeExec(
-    jjCheckout("/w/feat", { gitWorktrees: [{ path: "/w" }, { path: "/w/feat", branch: "feat" }] }),
-  );
+test("a checkout this jj store does not list is refused as two repositories over one store", async () => {
+  // The shape that must never create a workspace: git calls /w/feat a worktree of /w, and the jj
+  // store it points at does not list /w/feat as one of its workspaces — so a workspace created here
+  // would be registered in one store while its git worktree is made from the other. Both paths are
+  // named, and the caller is told where to run instead.
+  const { exec, calls } = fakeExec({
+    ...jjCheckout("/w/feat", { gitWorktrees: [{ path: "/w" }, { path: "/w/feat", branch: "feat" }] }),
+    [JJ_WORKSPACES]: { code: 0, stdout: "default\t/w\n" },
+  });
 
   await assert.rejects(
     () => workspaceNew(exec, { cwd: "/w/feat", dir: "/tmp/x", provision: false }),
     (error) =>
       error instanceof VcsError &&
       error.verb === "workspace.new" &&
-      /primary checkout/.test(error.message) &&
-      error.message.includes("/w"),
-    "a jj workspace may only be created from the primary checkout",
+      /two repositories over one store/.test(error.message) &&
+      error.message.includes("is a git worktree of /w,") &&
+      error.message.includes("does not list /w/feat among its workspaces") &&
+      error.message.includes("Run workspace.new from /w,"),
+    "a jj checkout its store does not own must be refused, naming both paths",
   );
   assertNoMutation(calls);
+});
+
+test("a jj workspace of the same store may create another one", async () => {
+  // A jj workspace is *also* a git worktree of the primary, so "am I the main worktree?" alone
+  // would refuse this — and real jj allows it: from w2 of a repo, `jj workspace add` leaves default,
+  // w2 and w3 over one store. pi-subagents creates from whatever cwd a session stands in, so this
+  // shape has to work.
+  const { exec, calls } = fakeExec({
+    ...jjCheckout("/w", { gitWorktrees: [{ path: "/primary" }, { path: "/w", branch: "feat" }] }),
+    [JJ_WORKSPACES]: { code: 0, stdout: "default\t/primary\nfeat\t/w\n" },
+    "jj workspace add --colocate --name x -r @- /tmp/x": { code: 0 },
+  });
+
+  const info = await workspaceNew(exec, { cwd: "/w", dir: "/tmp/x", provision: false });
+  assert.equal(info.vcs, "jj");
+  assert.ok(call(calls, "jj workspace add --colocate --name x -r @- /tmp/x"));
+});
+
+test("the primary worktree needs no jj workspace list read", async () => {
+  // The ordinary case must not pay for the second read: the table has no `jj workspace list`
+  // entry, so consulting it would throw "unexpected command".
+  const { exec, calls } = fakeExec({
+    ...jjCheckout("/r"),
+    "jj workspace add --colocate --name x -r @- /tmp/x": { code: 0 },
+  });
+
+  await workspaceNew(exec, { cwd: "/r", dir: "/tmp/x", provision: false });
+  assert.deepEqual(
+    lines(calls).filter((line) => line.startsWith("jj workspace list")),
+    [],
+    "the primary worktree spent a probe on the workspace list",
+  );
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -297,12 +362,36 @@ test("provisioning runs by default and its result is reported", async (t) => {
   const info = await workspaceNew(exec, { cwd: "/r", dir });
   assert.deepEqual(info.provisioned, ["npm ci in ."]);
   assert.equal(call(calls, "npm ci").cwd, dir);
-  // The reported line is the command's first two words, which hides `--frozen-lockfile`-style
-  // flags on some installs — so the summary says the installs were frozen, and a reader cannot
-  // believe a lockfile was rewritten.
+  // The reported line is the command's first two words, which hides `--frozen-lockfile`-style flags
+  // on some installs — so the summary says the installs were frozen, and a reader cannot believe a
+  // lockfile was rewritten. That claim is only made when it is true of every install that ran.
   assert.ok(
     info.notices.some((notice) => /frozen installs/.test(notice) && /npm ci in \./.test(notice)),
     `the summary must say the installs were frozen: ${JSON.stringify(info.notices)}`,
+  );
+});
+
+test("a uv install is reported without the frozen-install claim it cannot make", async (t) => {
+  // `uv sync` is not a frozen install: it can re-lock. A result containing one must not tell the
+  // caller that no lockfile was updated.
+  const dir = tree(t, { "pkg/uv.lock": "" });
+  const { exec, calls } = fakeExec({
+    ...gitCheckout("/r"),
+    [`git --no-optional-locks worktree add --detach ${dir} HEAD`]: { code: 0 },
+    "uv sync": { code: 0 },
+  });
+
+  const info = await workspaceNew(exec, { cwd: "/r", dir });
+  assert.deepEqual(info.provisioned, ["uv sync in pkg"]);
+  assert.equal(call(calls, "uv sync").cwd, join(dir, "pkg"));
+  assert.deepEqual(
+    info.notices.filter((notice) => /frozen installs|no lockfile was updated/.test(notice)),
+    [],
+    `a uv install must not be described as frozen: ${JSON.stringify(info.notices)}`,
+  );
+  assert.ok(
+    info.notices.some((notice) => /uv sync in pkg/.test(notice)),
+    `the uv install must still be reported: ${JSON.stringify(info.notices)}`,
   );
 });
 
@@ -374,6 +463,26 @@ test("teardown refuses uncommitted work in a git worktree too", async () => {
   assertNoMutation(calls);
 });
 
+test("a teardown whose main-worktree read never answered is an error, never a removal", async () => {
+  // Teardown runs git from the main worktree because the removed directory stops existing; a
+  // timed-out read leaves no such directory, so nothing is removed — and it says so.
+  const { exec, calls } = fakeExec({
+    ...gitCheckout("/w"),
+    [GIT_WORKTREES]: { code: TIMEOUT_EXIT },
+  });
+
+  await assert.rejects(
+    () => workspaceRm(exec, "/w"),
+    (error) =>
+      error instanceof VcsError &&
+      error.verb === "workspace.rm" &&
+      /timed out/.test(error.message) &&
+      /retry/.test(error.message),
+    "an unanswered worktree-list read must stop teardown",
+  );
+  assertNoMutation(calls);
+});
+
 test("a teardown probe that never answered is an error, never a clean workspace", async () => {
   const { exec, calls } = fakeExec({ ...gitCheckout("/w"), [GIT_STATUS]: { code: TIMEOUT_EXIT } });
 
@@ -384,6 +493,57 @@ test("a teardown probe that never answered is an error, never a clean workspace"
     "an unanswered probe must be reported as one, not as a clean workspace",
   );
   assertNoMutation(calls);
+});
+
+test("teardown refuses a path inside the workspace it would remove", async () => {
+  // Teardown acts on the workspace root, not on whatever directory the caller named: a call for
+  // `<workspace>/pkg` would otherwise forget the workspace and delete the whole tree. Both paths are
+  // named. Nothing is forgotten and nothing is removed.
+  const { exec, calls } = fakeExec({
+    ...jjCheckout("/w"),
+    [JJ_WORKSPACES]: { code: 0, stdout: "default\t/primary\nfeat\t/w\n" },
+  });
+
+  await assert.rejects(
+    () => workspaceRm(exec, "/w/pkg"),
+    (error) =>
+      error instanceof VcsError &&
+      error.verb === "workspace.rm" &&
+      error.message.includes("/w/pkg") &&
+      error.message.includes("/w is the workspace root"),
+    "a subdirectory of a workspace must not be treated as the workspace",
+  );
+  assertNoMutation(calls);
+});
+
+test("a workspace named through a symlinked prefix is the same workspace", async () => {
+  // The measured macOS shape: `os.tmpdir()` hands out /var/... while git and jj report
+  // /private/var/..., so comparing resolved strings made a teardown of the workspace's own root look
+  // like "a path inside it" and refused it. Both spellings must be the same directory.
+  const real = mkdtempSync(join(tmpdir(), "pi-vcs-real-"));
+  const linkParent = mkdtempSync(join(tmpdir(), "pi-vcs-link-"));
+  const link = join(linkParent, "workspace");
+  try {
+    symlinkSync(real, link);
+  } catch {
+    console.log("SKIP: symlinks are not available here, so the symlinked-prefix case cannot be built");
+    rmSync(real, { recursive: true, force: true });
+    rmSync(linkParent, { recursive: true, force: true });
+    return;
+  }
+  const { exec, calls } = fakeExec({
+    ...jjCheckout(realpathSync(real), { gitWorktrees: [{ path: realpathSync(real) }] }),
+    [JJ_WORKSPACES]: { code: 0, stdout: `default\t${realpathSync(real)}\n` },
+    "jj workspace forget default": { code: 0 },
+  });
+  try {
+    await workspaceRm(exec, link);
+    assert.ok(call(calls, "jj workspace forget default"));
+    assert.equal(existsSync(real), false, "the workspace named through the link was not removed");
+  } finally {
+    rmSync(real, { recursive: true, force: true });
+    rmSync(linkParent, { recursive: true, force: true });
+  }
 });
 
 test("removing a jj workspace forgets it before the directory goes", async () => {

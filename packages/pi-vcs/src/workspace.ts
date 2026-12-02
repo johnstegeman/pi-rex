@@ -15,12 +15,16 @@
  * was refused for. The dirty check goes first so the answer is the work the caller can commit, not
  * the shape of their checkout; and it is the only guard that can be satisfied by passing `from`.
  *
- * The second guard is jj's alone: `jj workspace add` from a **linked git worktree** would build a
- * second repository over one store, so it never happens. On jj the module asks git which worktree
- * is primary (`git worktree list --porcelain`, first entry); if that is not the checkout being
- * used, the error names the primary and the caller runs there. On git, creating a worktree from a
- * linked worktree is ordinary and correct — one repository, one store — so no probe is spent.
- * A probe that never answered is not a "no": it stops creation rather than reading as "primary".
+ * The second guard is jj's alone: `jj workspace add` from a checkout that git calls a worktree of
+ * another repository, and that this jj store does not own, would build a second repository over one
+ * store, so it never happens. The checkout is accepted when it is git's main worktree, or when it
+ * is one of this store's own workspaces (`jj workspace list`) — a jj workspace of the same repo is
+ * also a git worktree of the primary, and creating a workspace from one is supported (measured:
+ * `default`, `w2`, `w3` over one store), which matters because `pi-subagents` creates from whatever
+ * cwd a session or subagent stands in. Everything else is refused and the error names the main
+ * worktree to run from. On git, creating a worktree from a linked worktree is ordinary and correct
+ * — one repository, one store — so no probe is spent there. A probe that never answered is not a
+ * "no": it stops creation rather than reading as either answer.
  *
  * Teardown refuses on uncommitted work for the same reason, and for a second one: `git worktree
  * remove` offers that refusal for free, `jj workspace forget` does not (it unregisters the
@@ -46,14 +50,15 @@
  * left to be inferred from an empty array: a copy with **no known lockfile** was "created with no
  * installs and says so" (Review Focus 5), and the reported install lines (`provisioned`) are the
  * short form of each command — `pnpm install in pkg`, without `--frozen-lockfile` — so the summary
- * says the installs were frozen and no lockfile was rewritten.
+ * says the installs were frozen and no lockfile was rewritten *when that is true of every one of
+ * them*; `uv sync` is not a frozen install, so a result containing one does not make that claim.
  *
  * A failed command is reported with the command line, its exit code, its own first line of stderr
  * and what it therefore could not do. `read.ts`'s rule is deliberately not reused for the mutating
  * commands: its no-answer message promises "nothing was changed", which a read can promise and a
  * mutation cannot — a `worktree add` killed at its timeout can leave a partial copy behind.
  */
-import { rmSync } from "node:fs";
+import { realpathSync, rmSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { changed } from "./changed.ts";
 import { detect, reason, type Vcs, type VcsState } from "./detect.ts";
@@ -62,7 +67,9 @@ import { gitRead, type Exec } from "./exec.ts";
 import { provisionWorkspace } from "./provision.ts";
 import { readOrFail } from "./read.ts";
 import {
+  GIT_WORKTREE_LIST_ARGV,
   JJ_WORKSPACE_LIST_ARGV,
+  type Listed,
   mainWorktreeOf,
   parseGitWorktreeList,
   parseJjWorkspaceList,
@@ -97,7 +104,6 @@ export interface WorkspaceInfo {
 const GIT_WORKTREE_ADD_ARGV = ["worktree", "add", "--detach"];
 const GIT_WORKTREE_REMOVE_ARGV = ["worktree", "remove", "--force"];
 const GIT_WORKTREE_PRUNE_ARGV = ["worktree", "prune"];
-const GIT_WORKTREE_LIST_ARGV = ["worktree", "list", "--porcelain"];
 /** git's answer to "the commit the checkout currently holds". */
 const GIT_HEAD = "HEAD";
 
@@ -129,7 +135,7 @@ export async function workspaceNew(exec: Exec, opts: WorkspaceNewOptions): Promi
   const state = await detect(exec, opts.cwd);
 
   await assertCleanSource(exec, opts.cwd, from);
-  await assertJjPrimary(exec, state);
+  await assertJjOwnsCheckout(exec, state);
 
   const name = unset(opts.name) ?? basename(path);
   if (state.vcs === "git") {
@@ -162,6 +168,7 @@ export async function workspaceRm(exec: Exec, dir: string): Promise<void> {
   const path = resolve(dir);
   const { vcs, root } = await detect(exec, path);
 
+  assertIsWorkspaceRoot(path, root);
   await assertCommitted(exec, path);
 
   if (vcs === "git") {
@@ -222,29 +229,47 @@ async function assertCleanSource(
 }
 
 /**
- * Refuse to create a jj workspace from a linked git worktree.
+ * Refuse creation from a checkout that git calls a worktree of another repository, and that this jj
+ * store does not own.
  *
- * git is the one that knows: `git worktree list --porcelain` puts the main worktree first (and
- * flags it `bare` when there is no work tree). A jj checkout whose root is not that entry is a git
- * worktree of somewhere else, and `jj workspace add --colocate` there would register the new
- * workspace against a jj store that is not the one the git store belongs to — two repositories over
- * one store. The error names the primary, because that is where the caller has to run instead.
+ * Two probes agreeing on a root is not by itself evidence that a workspace belongs here: a `.jj`
+ * can exist in a directory git sees as a linked worktree of another repository, and then
+ * `jj workspace add --colocate` would register the new workspace in one store while creating its
+ * git worktree from the other — two repositories over one store, which the plan pins as a trap.
  *
- * A jj checkout that is not the primary *workspace* is refused by the same rule, and that is the
- * intended behaviour: the plan says jj workspaces are created only from the primary checkout. A
- * probe that did not answer stops creation here rather than reading as "primary".
+ * The question is asked of jj, in two steps, because the first step alone refuses a shape that must
+ * work: a jj **workspace of the same repo** is also a git worktree of the primary, and adding a
+ * workspace from another workspace is supported and correct (measured: from `w2`,
+ * `jj workspace add --name w3 …` leaves `default`, `w2`, `w3` over one store). `pi-subagents`
+ * creates from whatever cwd a session or subagent stands in, so a git-only rule would break nested
+ * isolation for every jj user. So:
+ *   - the checkout is git's main worktree (`git worktree list`'s main entry) — the ordinary case,
+ *     and no second read is spent on it; or
+ *   - this root is one of *this* store's workspaces (`jj workspace list`) — a sibling workspace.
+ *
+ * What is left is a checkout whose `.jj` the store it points at does not list as a workspace: a
+ * copied or stale `.jj`, or one left behind by an interrupted `jj workspace add`. jj would refuse
+ * or mis-register the result, so this module refuses first, names both paths, and says which shape
+ * it found. A probe that did not answer stops creation rather than reading as either answer.
  */
-async function assertJjPrimary(exec: Exec, state: VcsState): Promise<void> {
+async function assertJjOwnsCheckout(exec: Exec, state: VcsState): Promise<void> {
   if (state.vcs !== "jj") return;
   const main = await mainWorktreeOfRepo(exec, state.root, {
     verb: "workspace.new",
     question: `whether ${state.root} is the primary checkout`,
     stopped: "no workspace was created",
   });
-  if (resolve(main) === resolve(state.root)) return;
+  if (samePath(main, state.root)) return;
+  const workspaces = await jjWorkspaces(exec, state.root, {
+    verb: "workspace.new",
+    stopped: "no workspace was created",
+  });
+  if (workspaces.some((entry) => samePath(entry.path, state.root))) return;
   throw new VcsError(
-    "create jj workspaces only from the primary checkout: a linked git worktree shares the store. " +
-      `${state.root} is a git worktree of ${main} — run workspace.new from ${main} instead.`,
+    `two repositories over one store: ${state.root} is a git worktree of ${main}, and this jj ` +
+      `store does not list ${state.root} among its workspaces, so creating a workspace here would ` +
+      "register it in one store and its git worktree in another. " +
+      `Run workspace.new from ${main}, or from a workspace this store lists.`,
     "workspace.new",
   );
 }
@@ -281,6 +306,25 @@ async function mainWorktreeOfRepo(
 }
 
 /**
+ * Refuse to tear down a workspace from a path inside it.
+ *
+ * Teardown acts on the *workspace*, not on the directory the caller happened to name: `jj workspace
+ * forget` takes a name and `git worktree remove` takes the root, so a caller passing
+ * `<workspace>/pkg` would remove far more than it named — the whole workspace, directory included,
+ * uncommitted work and all. Both paths are named so the caller can see what it pointed at and what
+ * would have been destroyed.
+ */
+function assertIsWorkspaceRoot(path: string, root: string): void {
+  if (samePath(path, root)) return;
+  throw new VcsError(
+    `refusing to remove the workspace from ${path}: ${root} is the workspace root, so a teardown ` +
+      "named from a subdirectory would remove the whole workspace. Pass the workspace root — " +
+      "vcs.status reports it as root — and nothing else.",
+    "workspace.rm",
+  );
+}
+
+/**
  * Refuse to remove a workspace that holds uncommitted work. Both VCSs get the same guard, because
  * `jj workspace forget` alone would not refuse, and the guard has to be the module's either way.
  */
@@ -295,6 +339,27 @@ async function assertCommitted(exec: Exec, where: string): Promise<void> {
 }
 
 /**
+ * The workspaces of the jj store `root` points at, as `jj workspace list` reports them.
+ *
+ * The one read behind two questions: which name `jj workspace forget` takes (teardown), and whether
+ * this checkout is a workspace this store owns at all (creation). Both callers must agree on what
+ * the list says, so they read it the same way — and a list that could not be read is an error, never
+ * an empty list.
+ */
+async function jjWorkspaces(
+  exec: Exec,
+  root: string,
+  outcome: { verb: string; stopped: string },
+): Promise<Listed[]> {
+  const result = await readOrFail(exec, "jj", root, JJ_WORKSPACE_LIST_ARGV, {
+    verb: outcome.verb,
+    consequence: `the workspaces of the jj store at ${root} could not be read`,
+    stopped: outcome.stopped,
+  });
+  return parseJjWorkspaceList(result.stdout);
+}
+
+/**
  * The name of the jj workspace rooted at `root` — the name `jj workspace forget` takes.
  *
  * A list that does not contain this root is an error rather than a guess: forgetting the wrong
@@ -302,13 +367,11 @@ async function assertCommitted(exec: Exec, where: string): Promise<void> {
  * and jj's spelling of it may carry a trailing separator or a `.` segment.
  */
 async function jjWorkspaceName(exec: Exec, root: string): Promise<string> {
-  const result = await readOrFail(exec, "jj", root, JJ_WORKSPACE_LIST_ARGV, {
+  const listed = await jjWorkspaces(exec, root, {
     verb: "workspace.rm",
-    consequence: `the jj workspace name for ${root} could not be read`,
     stopped: "no workspace was removed",
   });
-  const listed = parseJjWorkspaceList(result.stdout);
-  const entry = listed.find((each) => resolve(each.path) === resolve(root));
+  const entry = listed.find((each) => samePath(each.path, root));
   if (entry !== undefined && entry.name !== undefined && entry.name !== "") return entry.name;
   const seen = listed.map((each) =>
     each.name === undefined ? each.path : `${each.name} (${each.path})`,
@@ -318,6 +381,24 @@ async function jjWorkspaceName(exec: Exec, root: string): Promise<string> {
       `${seen.length === 0 ? " (it listed none)" : ` (it listed ${seen.join(", ")})`}; ` +
       "workspace.rm stopped rather than forget a workspace it could not identify",
     "workspace.rm",
+  );
+}
+
+/**
+ * The reported install lines whose command `provision.ts` pins to the committed resolution — the
+ * ones it invokes with `npm ci`, `--frozen-lockfile` or `--immutable`.
+ *
+ * Matched by label because that is all the result carries: the reported line is the command's first
+ * two words (`pnpm install in pkg`), so the flag is not visible here. `uv sync` is deliberately
+ * absent — it is not a frozen install, it can re-lock — so a result containing one makes no claim
+ * about lockfiles. If `provision.ts` ever grows a frozen installer, its label belongs here too.
+ */
+const FROZEN_INSTALLS = ["npm ci", "pnpm install", "yarn install", "bun install"];
+
+/** Whether every install that ran was a frozen one, so "no lockfile was updated" is true. */
+function allFrozen(provisioned: string[]): boolean {
+  return provisioned.every((line) =>
+    FROZEN_INSTALLS.some((label) => line.startsWith(`${label} in `)),
   );
 }
 
@@ -341,8 +422,10 @@ async function provision(
   notices.push(
     provisioned.length === 0
       ? `no known lockfile in ${path}, so the workspace was provisioned with nothing`
-      : "provisioned from the copy's lockfiles with frozen installs (no lockfile was updated): " +
-          provisioned.join(", "),
+      : allFrozen(provisioned)
+        ? "provisioned from the copy's lockfiles with frozen installs (no lockfile was updated): " +
+          provisioned.join(", ")
+        : `provisioned from the copy's lockfiles: ${provisioned.join(", ")}`,
   );
   return provisioned;
 }
@@ -377,6 +460,28 @@ function unset(value: string | undefined): string | undefined {
   if (value === undefined) return undefined;
   const trimmed = value.trim();
   return trimmed === "" ? undefined : trimmed;
+}
+
+/**
+ * Whether two spellings name the same directory.
+ *
+ * `resolve` alone is not enough: the path a caller typed may run through a symlinked prefix — on
+ * macOS `os.tmpdir()` gives `/var/…` while git and jj report `/private/var/…` — so a workspace would
+ * compare unequal to itself and a teardown of its own root would be refused as "a path inside it"
+ * (measured). Both sides are realpath'd, and left resolved-only when the directory does not exist,
+ * which is the only case where the question is about a path that is about to be created.
+ */
+function samePath(a: string, b: string): boolean {
+  return realpathOr(a) === realpathOr(b);
+}
+
+function realpathOr(path: string): string {
+  const absolute = resolve(path);
+  try {
+    return realpathSync(absolute);
+  } catch {
+    return absolute;
+  }
 }
 
 /**

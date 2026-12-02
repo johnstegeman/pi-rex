@@ -57,7 +57,9 @@ export interface Listed {
   bare?: boolean;
 }
 
-const GIT_WORKTREE_LIST_ARGV = ["worktree", "list", "--porcelain"];
+// Exported for `workspace`, which asks git the same "which worktree is the main one" question (is
+// this checkout the primary one? where can teardown run once the worktree is gone?).
+export const GIT_WORKTREE_LIST_ARGV = ["worktree", "list", "--porcelain"];
 const GIT_STATUS_ARGV = ["status", "--porcelain"];
 const GIT_BRANCH_ARGV = ["symbolic-ref", "--short", "HEAD"];
 

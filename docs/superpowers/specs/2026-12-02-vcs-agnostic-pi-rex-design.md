@@ -321,24 +321,11 @@ module both `pi-subagents` and the wave runner can reach.
 | `pi-subagents/src/agent-manager.ts:1187` | result string "Changes saved to branch `X`. Merge with: `git merge X`" | derived from the module: git names the branch and the merge command, jj names the workspace/bookmark and the rebase step |
 | `skills/using-git-worktrees/` (9 + 3 refs) | GIT_DIR/GIT_COMMON detect, `git worktree add -b`, detached-HEAD reporting | renamed **`using-isolated-workspaces`**: Step 0 = `vcs.status`, Step 1 = `vcs.workspace.new`, branch-state reporting dropped |
 | `skills/finishing-a-development-branch/SKILL.md` (16) + refs | checkout/merge/push/reset/worktree remove | outcomes only; each executed by `vcs.land` |
-| `skills/requesting-code-review/code-reviewer.md:42` (and `re-review-prompt.md`) | reviewer runs `git worktree add /tmp/review-[SHA] [SHA]`, range from `git merge-base origin/main HEAD` | no worktree in the review path (the review package is already mandatory); the range ends at `vcs.head` and starts at `vcs.mergeBase`; the range diff itself stays git |
-| SDD `scripts/review-package` (4), `sdd-workspace` (2) | `git rev-parse` + ranges | **no change** once commits go through `vcs.commit` |
-| SDD `scripts/wave-parallel.js` (3) | N implementers commit to one shared branch, `$(git rev-parse HEAD)` | one workspace per item, item base from `vcs.head`, per-item gate prefixed `cd '<ws>' && ` (a child's gate otherwise runs in the controller's cwd) |
-| `writing-plans/reference/task-template.md` (2), `verification-before-completion` (1) | `git add`/`git commit` steps | `vcs.commit` |
-| `extensions/beads-molecule-widget.ts`, `pi-beads/src/index.ts:281`, `extensions/formula-seed.ts` | `git rev-parse` probes | rewire to `vcs.status` so a non-colocated repo works too |
-| `agent-templates/explore.md`, `default-agents.ts:54` | "use git status/log/diff" | "inspect history with the vcs tool" |
-| `.config/wt.toml`, `.worktreeinclude` | worktrunk-only (copy-ignored, `.env*`) | deleted; dependencies come from the lockfiles already in the workspace (§ Provisioning) |
-| new `scripts/ci/` guard test | none | fail on a mutating `git` subcommand or any `jj` subcommand outside `packages/pi-vcs` (read-only git allowed), plus a prose lint; report file, line, verb |
-| `.github/workflows/ci.yml` | no jj | install a pinned jj so the pi-vcs e2e runs rather than skips |
-
-## Traps (measured, do not re-derive)
-
-- `git commit -- <paths>` (the obvious "commit only my files" hardening) fails on untracked files:
-  `fatal: pathspec 'd.txt' did not match any file(s) known to git`. There is no portable "commit
-  exactly these files" — one workspace per item is the answer.
-- `git worktree remove --force` on a jj workspace leaves a stale `jj workspace list` entry;
-  `jj workspace forget` leaves the directory. Teardown is both, in that order, after the dirty check.
-- `jj workspace add` from a linked git worktree must never happen (two repos over one store). The
+- `jj workspace add` from a **linked git worktree of a jj store** must never happen (two repos over
+  one store): that is a checkout with no `.jj` of its own whose git dir leads into a store that has
+  one. A checkout that *is* a jj workspace (its `.jj/repo` points at the shared store) is the
+  opposite case and must be allowed — real jj adds a workspace from another workspace of the same
+  repo, and `pi-subagents` will create from whatever cwd a session or subagent stands in. The
   module creates jj workspaces only from a jj checkout, and git worktrees only from a git checkout.
 - A fresh workspace has no `node_modules`, and an implementer's gate fails there. The fix is not a
   repo-owned hook: `workspace.new` provisions from the lockfiles the workspace already has
