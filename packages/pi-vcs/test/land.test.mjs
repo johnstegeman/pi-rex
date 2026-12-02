@@ -27,6 +27,9 @@ const JJ_ROOT = "jj workspace root";
 const JJ_WORKSPACE_LIST = 'jj workspace list -T name ++ "\\t" ++ root ++ "\\n"';
 const JJ_DIFF = "jj diff --from @- --to @ --name-only";
 const JJ_BOOKMARK_AT = 'jj log --no-graph -r @ -T bookmarks ++ "\\n"';
+// `commit` names the commit it made, which on jj is `@-` (`jj bookmark set <name> -r @-`) — so this
+// is the read a copy whose work was committed and named actually answers, and `@` is usually empty.
+const JJ_BOOKMARK_TIP = 'jj log --no-graph -r @- -T bookmarks ++ "\\n"';
 const JJ_HEAD = 'jj log --no-graph -r @- -T commit_id ++ " " ++ change_id.short() ++ "\\n"';
 
 const GIT_TOPLEVEL = "git --no-optional-locks rev-parse --show-toplevel";
@@ -63,7 +66,10 @@ function jjCopy(extra = {}) {
     [GIT_WORKTREES]: { code: 0, stdout: "worktree /main\nHEAD 1111\nbranch refs/heads/main\n" },
     [JJ_WORKSPACE_LIST]: { code: 0, stdout: "default\t/main\nw\t/w\n" },
     [JJ_DIFF]: { code: 0, stdout: "" },
-    [JJ_BOOKMARK_AT]: { code: 0, stdout: "feat-x\n" },
+    // `@` holds no bookmark: this is a copy that committed through the tool, so its working-copy
+    // commit is empty and the bookmark `commit` set is at `@-`.
+    [JJ_BOOKMARK_AT]: { code: 0, stdout: "\n" },
+    [JJ_BOOKMARK_TIP]: { code: 0, stdout: "feat-x\n" },
     ...extra,
   };
 }
@@ -220,8 +226,9 @@ test("merge on jj rebases the tip onto the base checkout and runs no mutating gi
 });
 
 test("merge falls back to the name that names the copy when ref is absent", async () => {
-  // git: the checkout's branch. jj: the bookmark at `@`. Both are what `commit`'s bookmark and
-  // `status.branch` already report, so a caller that committed through the tool has one.
+  // git: the checkout's branch. jj: the bookmark at `@-` — the commit `commit` named. Reading the
+  // bookmark at `@` instead is what made this fall back to nothing: `@` is the copy's empty
+  // working-copy commit, so a copy whose work *was* named refused with "nothing names the work".
   const git = fakeExec(gitCopy({ "git --no-optional-locks merge --no-edit feat-x": {} }));
   await land(git.exec, { where: "/w", outcome: "merge", confirm: true });
   assert.ok(lines(git.calls).includes("git --no-optional-locks merge --no-edit feat-x"));
@@ -235,6 +242,10 @@ test("merge falls back to the name that names the copy when ref is absent", asyn
     },
   });
   await land(jj.exec, { where: "/w", outcome: "merge", confirm: true });
+  assert.ok(
+    lines(jj.calls).includes(JJ_BOOKMARK_TIP),
+    `the name must come from the commit the work is in: ${lines(jj.calls).join(" | ")}`,
+  );
   assert.deepEqual(
     lines(jj.calls).filter((line) => line.startsWith("jj rebase")),
     [`jj rebase -s feat-x -d ${BASE_HEAD}`, "jj rebase -d feat-x"],
@@ -247,7 +258,8 @@ test("merge with no ref and no name refuses, naming both remedies", async () => 
   await assert.rejects(land(git.exec, { where: "/w", outcome: "merge", confirm: true }), /ref/);
   assert.deepEqual(gitMutations(lines(git.calls)), [], "nothing may be merged without knowing what");
 
-  const jj = fakeExec(jjCopy({ [JJ_BOOKMARK_AT]: { code: 0, stdout: "\n" } }));
+  // jj: neither `@` nor `@-` carries a bookmark, so there is genuinely nothing to fold.
+  const jj = fakeExec(jjCopy({ [JJ_BOOKMARK_TIP]: { code: 0, stdout: "\n" } }));
   await assert.rejects(land(jj.exec, { where: "/w", outcome: "merge", confirm: true }), /ref/);
   assert.deepEqual(lines(jj.calls).filter((line) => line.startsWith("jj rebase")), []);
 });
@@ -309,6 +321,48 @@ test("merge refuses a bare base whose main no checkout holds", async () => {
   assert.deepEqual(lines(calls).filter((line) => line.includes(" merge ")), []);
 });
 
+/** A plain clone at `/r` — no second checkout, so `root` and `base` are the same directory. */
+function plainClone(extra = {}) {
+  return {
+    [JJ_ROOT]: JJ_ABSENT,
+    [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
+    [GIT_WORKTREES]: { code: 0, stdout: "worktree /r\nHEAD 1111\nbranch refs/heads/feat-x\n" },
+    [GIT_STATUS]: { code: 0, stdout: "" },
+    [GIT_BRANCH]: { code: 0, stdout: "feat-x\n" },
+    ...extra,
+  };
+}
+
+test("merge refuses to merge the branch the base checkout already has", async () => {
+  // Measured, and the worst failure this verb could have: in a plain clone sitting on `feat-x`,
+  // `git merge --no-edit feat-x` prints "Already up to date", exits 0 — and `land` reported a merge
+  // that did not happen while `main` stayed behind. Nothing may be run, let alone reported.
+  const { exec, calls } = fakeExec(plainClone());
+  await assert.rejects(
+    land(exec, { where: "/r", outcome: "merge", confirm: true }),
+    /already has|its own branch/,
+    "a fold of the base checkout's own branch must be refused, not reported as a merge",
+  );
+  assert.deepEqual(lines(calls).filter((line) => line.includes(" merge ")), []);
+});
+
+test("merge in a plain clone on main merges the named copy branch", async () => {
+  // The same clone, with the base branch checked out: the merge is the ordinary local one, so it
+  // must still run — the guard is about the target's own branch, not about `root === base`.
+  const { exec, calls } = fakeExec(
+    plainClone({
+      [GIT_BRANCH]: { code: 0, stdout: "main\n" },
+      [GIT_WORKTREES]: { code: 0, stdout: "worktree /r\nHEAD 1111\nbranch refs/heads/main\n" },
+      "git --no-optional-locks merge --no-edit feat-x": {},
+    }),
+  );
+  const summary = await land(exec, { where: "/r", outcome: "merge", ref: "feat-x", confirm: true });
+  const merge = calls.filter((call) => call.line === "git --no-optional-locks merge --no-edit feat-x");
+  assert.equal(merge.length, 1, `the merge must run: ${lines(calls).join(" | ")}`);
+  assert.equal(merge[0].cwd, "/r");
+  assert.match(summary, /feat-x/);
+});
+
 // ---------------------------------------------------------------------------------------------
 // push: the named ref goes to the remote, through the owning VCS
 // ---------------------------------------------------------------------------------------------
@@ -327,6 +381,14 @@ test("push on git pushes the named ref with an upstream, and on jj pushes the bo
   assert.deepEqual(lines(jj.calls).filter((line) => line.startsWith("jj git push")), ["jj git push -b pi-agent-abc"]);
   assert.deepEqual(gitMutations(lines(jj.calls)), [], "a jj checkout must see no mutating git command");
   assert.match(jjSummary, /pi-agent-abc/);
+});
+
+test("push on jj publishes the bookmark the commit set, when ref is absent", async () => {
+  // Same fallback as merge, and for the same reason: `commit` puts the bookmark at `@-`.
+  const { exec, calls } = fakeExec(jjCopy({ "jj git push -b feat-x": {} }));
+  const summary = await land(exec, { where: "/w", outcome: "push", confirm: true });
+  assert.deepEqual(lines(calls).filter((line) => line.startsWith("jj git push")), ["jj git push -b feat-x"]);
+  assert.match(summary, /feat-x/);
 });
 
 test("push refuses when nothing names the work", async () => {

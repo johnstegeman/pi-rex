@@ -42,7 +42,13 @@ import type { Exec } from "./exec.ts";
 import { head } from "./head.ts";
 import { mutate, unset } from "./mutate.ts";
 import { readOrFail } from "./read.ts";
-import { GIT_WORKTREE_LIST_ARGV, parseGitWorktreeList, status, type VcsStatus } from "./status.ts";
+import {
+  GIT_WORKTREE_LIST_ARGV,
+  type Listed,
+  parseGitWorktreeList,
+  status,
+  type VcsStatus,
+} from "./status.ts";
 import { samePath, workspaceRm } from "./workspace.ts";
 
 /** The four outcomes a human picks from. `keep` is the only one that changes nothing. */
@@ -95,6 +101,31 @@ const JJ_FOLD_ARGV = (ref: string, baseHead: string): string[] => ["rebase", "-s
 const JJ_FOLLOW_ARGV = (ref: string): string[] => ["rebase", "-d", ref];
 const JJ_PUSH_ARGV = (ref: string): string[] => ["git", "push", "-b", ref];
 
+/**
+ * `bookmarks` at `@-`: the name the commit the work is *in* carries.
+ *
+ * `commit` runs `jj bookmark set <name> -r @-`, and after it `@` is a new, empty working-copy commit
+ * with no bookmark — so the bookmark at `@` (`status.branch`) answers "nothing names this work" for
+ * a copy whose work was named. That answer sends a caller to commit again, which records the work a
+ * second time, so the name is read from `@-` before either outcome refuses.
+ */
+const JJ_TIP_BOOKMARKS_ARGV = ["log", "--no-graph", "-r", "@-", "-T", 'bookmarks ++ "\\n"'];
+
+/**
+ * What a failed git merge could not do, and the state it may have left.
+ *
+ * A conflicting merge is not a command that did nothing: git leaves the checkout **mid-merge** —
+ * `UU <paths>` in a status and a `MERGE_HEAD` in the repository — and the next fold into that
+ * checkout fails with "Merging is not possible because you have unmerged files" (exit 128). Both
+ * states were measured, so the message says what may be there and where to resolve it, instead of
+ * promising a checkout that was left as it was.
+ */
+const MERGE_FAILED = (ref: string, target: string): string =>
+  `${ref} was not merged into ${target}: the merge stopped part-way, so ${target} may now be ` +
+  "mid-merge — a merge in progress, possibly with conflicted paths — which the next fold into " +
+  `that checkout refuses. Read vcs.status in ${target}, then finish or abandon that merge there ` +
+  "before retrying";
+
 /** A full commit id: 40 hex characters, which is what `head` and the SDD ledger carry. */
 const COMMIT_ID = /^[0-9a-f]{40}$/;
 
@@ -117,23 +148,21 @@ export async function land(exec: Exec, opts: LandOptions): Promise<string> {
   }
 
   const state = await status(exec, opts.where);
-  const name = ref ?? state.branch;
 
   switch (outcome) {
     case "merge": {
-      const folded = named(name, "merge", opts.where, state.vcs);
+      const folded = named(ref ?? (await tipName(exec, state)), "merge", opts.where, state.vcs);
       if (state.vcs === "git") {
         const target = await mergeCheckout(exec, state);
+        assertNotOwnBranch(target, folded);
         await mutate(exec, {
           vcs: "git",
-          root: target,
+          root: target.path,
           argv: GIT_MERGE_ARGV(folded),
           verb: "land",
-          failure:
-            `${folded} was not merged into ${target}; the base checkout was left as it was — ` +
-            "read vcs.status before retrying",
+          failure: MERGE_FAILED(folded, target.path),
         });
-        return `merged ${folded} into the base checkout at ${target}`;
+        return `merged ${folded} into the base checkout at ${target.path}`;
       }
       // A jj fold names the commit twice, and the first rebase rewrites it: a raw commit id would
       // leave the base checkout sitting on the pre-rebase copy while the name moved on.
@@ -167,7 +196,7 @@ export async function land(exec: Exec, opts: LandOptions): Promise<string> {
     }
 
     case "push": {
-      const published = named(name, "push", opts.where, state.vcs);
+      const published = named(ref ?? (await tipName(exec, state)), "push", opts.where, state.vcs);
       const argv = state.vcs === "git" ? GIT_PUSH_ARGV(published) : JJ_PUSH_ARGV(published);
       await mutate(exec, {
         vcs: state.vcs,
@@ -192,8 +221,9 @@ export async function land(exec: Exec, opts: LandOptions): Promise<string> {
         );
       }
       await workspaceRm(exec, state.root);
+      const named = ref ?? state.branch;
       return `discarded the isolated workspace copy at ${state.root}${
-        name === undefined ? "" : `; ${name} still names its work`
+        named === undefined ? "" : `; ${named} and the commits it holds are untouched`
       }`;
     }
   }
@@ -215,7 +245,13 @@ export async function land(exec: Exec, opts: LandOptions): Promise<string> {
  * because there is nowhere the fold could happen and inventing a directory would be worse than
  * saying so.
  */
-async function mergeCheckout(exec: Exec, state: VcsStatus): Promise<string> {
+/** The worktree a git fold runs in, and the branch it has checked out (absent when detached). */
+interface MergeCheckout {
+  path: string;
+  branch?: string;
+}
+
+async function mergeCheckout(exec: Exec, state: VcsStatus): Promise<MergeCheckout> {
   const result = await readOrFail(exec, "git", state.root, GIT_WORKTREE_LIST_ARGV, {
     verb: "land",
     consequence: `the checkout ${state.base}'s worktrees live in could not be read`,
@@ -224,10 +260,10 @@ async function mergeCheckout(exec: Exec, state: VcsStatus): Promise<string> {
   const listed = parseGitWorktreeList(result.stdout);
 
   const base = listed.find((entry) => samePath(entry.path, state.base));
-  if (base !== undefined && base.bare !== true) return base.path;
+  if (base !== undefined && base.bare !== true) return { path: base.path, branch: branchNameOf(base) };
 
   const holdsMain = listed.find((entry) => entry.bare !== true && entry.branch === "refs/heads/main");
-  if (holdsMain !== undefined) return holdsMain.path;
+  if (holdsMain !== undefined) return { path: holdsMain.path, branch: branchNameOf(holdsMain) };
 
   throw new VcsError(
     `land merge: ${state.base} has no work tree and no checkout in this repository has main ` +
@@ -235,6 +271,47 @@ async function mergeCheckout(exec: Exec, state: VcsStatus): Promise<string> {
       "in a checkout and land from there",
     "land",
   );
+}
+
+/**
+ * Refuse a fold of the branch the target checkout already has checked out.
+ *
+ * Measured, and the worst failure this verb could have: in a plain clone sitting on `feat-x`,
+ * `git merge --no-edit feat-x` prints "Already up to date" and **exits 0**, so `land` reported
+ * "merged feat-x into the base checkout" while `main` stayed where it was and the tree was still on
+ * `feat-x`. The no-op is a successful command, so no exit code catches it — the branch names are the
+ * only evidence, and the only honest answer is to stop and name the two ways to do it properly.
+ */
+function assertNotOwnBranch(target: MergeCheckout, folded: string): void {
+  if (target.branch !== folded) return;
+  throw new VcsError(
+    `land merge: ${target.path} already has ${folded} checked out, so merging it would report ` +
+      `"Already up to date" and land nothing. Check out the branch this work should land on in ` +
+      `${target.path} — or land from the isolated copy whose branch is ${folded}; nothing was merged`,
+    "land",
+  );
+}
+
+/** `refs/heads/<name>` → `<name>`; anything else is not a branch this module compares by name. */
+function branchNameOf(entry: Listed): string | undefined {
+  const ref = entry.branch;
+  const prefix = "refs/heads/";
+  return ref !== undefined && ref.startsWith(prefix) ? ref.slice(prefix.length) : undefined;
+}
+
+/**
+ * The name the work carries: git's branch, or the bookmark at jj's `@-` — see
+ * `JJ_TIP_BOOKMARKS_ARGV` for why `status.branch` is not the same question on jj.
+ */
+async function tipName(exec: Exec, state: VcsStatus): Promise<string | undefined> {
+  if (state.vcs === "git") return state.branch;
+  const result = await readOrFail(exec, "jj", state.root, JJ_TIP_BOOKMARKS_ARGV, {
+    verb: "land",
+    consequence: `the name of the commit at @- in ${state.root} could not be read`,
+    stopped: "land stopped rather than land work it could not name",
+  });
+  const [first] = result.stdout.trim().split(/\s+/);
+  return first === undefined || first === "" ? undefined : first;
 }
 
 /** The outcome, or a refusal by name — an unrecognised value is never a default. */

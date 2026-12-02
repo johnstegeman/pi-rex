@@ -26,7 +26,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_BUILD_DIR, nodeExec, status } from "../src/index.ts";
+import { DEFAULT_BUILD_DIR, land, nodeExec, status } from "../src/index.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const artifactPath = join(here, "..", "fixtures", "vcs-shapes.json");
@@ -200,3 +200,133 @@ for (const shape of artifact.shapes) {
     }
   });
 }
+
+// ---------------------------------------------------------------------------------------------
+// The fold, on real binaries
+// ---------------------------------------------------------------------------------------------
+//
+// `land merge` is the one verb whose two shapes only a real VCS can tell apart, and one of them
+// fails in a way no command table can imitate: a jj rebase that rewrites a copy's tip from the
+// *wrong* workspace leaves that copy's working copy **stale**, so every later command in the copy —
+// including the teardown's own reads — exits 1 with "The working copy is stale (not updated since
+// operation …)". A double answers whatever it is told to, so the fold is exercised here instead:
+// two sibling copies, one commit each, folded in turn, and both copies asked for their status
+// afterwards.
+//
+// The git case uses this repo's own shape on purpose — a bare wrapper with `main` as a sibling
+// worktree — because that is the shape where `status.base` is a directory a merge cannot run in.
+
+/** One command that must succeed, or a failure that names what was running. */
+async function must(cwd, argv, what) {
+  const result = await nodeExec(argv[0], argv.slice(1), { cwd });
+  assert.equal(
+    result.code,
+    0,
+    `${what}: \`${argv.join(" ")}\` exited ${result.code} in ${cwd}\n${result.stderr.trim()}`,
+  );
+  return result.stdout;
+}
+
+const GIT_IDENTITY = ["-c", "user.name=scratch", "-c", "user.email=scratch@example.invalid"];
+
+/** One worktree of `repo` on its own branch, holding one commit that adds `file`. */
+async function gitCopyOf(t, root, name, branch, file) {
+  const dir = join(root, name);
+  await must(root, ["git", "worktree", "add", "-q", "--detach", dir, "main"], `worktree ${name}`);
+  await must(dir, ["git", "checkout", "-q", "-b", branch], `branch ${branch}`);
+  writeFileSync(join(dir, file), `${branch}\n`);
+  await must(dir, ["git", "add", "-A"], `add in ${name}`);
+  await must(dir, ["git", ...GIT_IDENTITY, "commit", "-qm", branch], `commit in ${name}`);
+  return dir;
+}
+
+test("land folds two sibling copies into a bare-wrapper base checkout, and both copies stay readable", async (t) => {
+  const tmp = mkdtempSync(join(TMP, "pi-vcs-land-git-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+
+  const repo = join(tmp, "wrapper.git");
+  await must(tmp, ["git", "init", "-q", "--bare", repo], "bare wrapper");
+  const base = join(tmp, "main");
+  // A fresh bare repository has no commit yet, so the worktree is added empty (git infers an
+  // orphan branch), the first commit is made there, and only then does it get the name `main`.
+  await must(repo, ["git", "worktree", "add", "-q", base], "main worktree");
+  writeFileSync(join(base, "a.txt"), "one\n");
+  await must(base, ["git", "add", "-A"], "add in main");
+  await must(base, ["git", ...GIT_IDENTITY, "commit", "-qm", "one"], "first commit");
+  await must(base, ["git", "branch", "-M", "main"], "name the base branch");
+
+  const copies = [
+    await gitCopyOf(t, repo, "w1", "item-a", "b.txt"),
+    await gitCopyOf(t, repo, "w2", "item-b", "c.txt"),
+  ];
+
+  // `status.base` is the bare wrapper — a directory `git merge` refuses ("this operation must be
+  // run in a work tree"), so the fold follows `main` to the worktree that has it checked out.
+  for (const [index, copy] of copies.entries()) {
+    const before = await status(nodeExec, copy);
+    assert.equal(before.base, repo, "the bare wrapper is the base directory");
+    const summary = await land(nodeExec, { where: copy, outcome: "merge", ref: `item-${"ab"[index]}`, confirm: true });
+    assert.match(summary, /merged item-[ab] into the base checkout/, summary);
+  }
+
+  // Both files are in the merged result: the fold accumulated instead of replacing.
+  const tracked = await must(base, ["git", "ls-tree", "--name-only", "HEAD"], "merged tree");
+  assert.deepEqual(tracked.split("\n").filter((line) => line !== "").sort(), ["a.txt", "b.txt", "c.txt"]);
+
+  // The copies are still whole checkouts after the fold — a copy `status` cannot read is a copy
+  // whose teardown cannot run.
+  for (const copy of copies) {
+    const after = await status(nodeExec, copy);
+    assert.equal(after.vcs, "git");
+    assert.equal(after.root, copy);
+    assert.equal(after.dirty, false);
+  }
+});
+
+test("land folds two sibling copies into a jj workspace's primary, and both copies stay readable", async (t) => {
+  if (!jj.available) {
+    console.log("SKIP: jj not installed - install jj >= 0.47 to run the jj fold");
+    t.skip("jj not installed");
+    return;
+  }
+
+  const tmp = mkdtempSync(join(TMP, "pi-vcs-land-jj-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+
+  const base = join(tmp, "primary");
+  mkdirSync(base);
+  await must(base, ["jj", "git", "init"], "jj repo");
+  writeFileSync(join(base, "a.txt"), "one\n");
+  await must(base, ["jj", "commit", "-m", "one"], "first commit");
+  await must(base, ["jj", "bookmark", "set", "main", "-r", "@-"], "main bookmark");
+
+  const copies = [];
+  for (const [index, name] of ["w1", "w2"].entries()) {
+    const dir = join(tmp, name);
+    await must(base, ["jj", "workspace", "add", "--colocate", "--name", name, dir], `workspace ${name}`);
+    const file = index === 0 ? "b.txt" : "c.txt";
+    writeFileSync(join(dir, file), `${name}\n`);
+    await must(dir, ["jj", "commit", "-m", `item-${"ab"[index]}`], `commit in ${name}`);
+    // The name `commit`'s bookmark option sets: at `@-`, the commit the work is in.
+    await must(dir, ["jj", "bookmark", "set", `item-${"ab"[index]}`, "-r", "@-"], `bookmark in ${name}`);
+    copies.push(dir);
+  }
+
+  for (const [index, copy] of copies.entries()) {
+    // No `ref`: the fallback must find the bookmark the copy's commit carries, at `@-`.
+    const summary = await land(nodeExec, { where: copy, outcome: "merge", confirm: true });
+    assert.match(summary, /folded item-[ab] onto the base checkout/, summary);
+    // The item's own tip is what the base now holds: the fold accumulated.
+    const head = await must(base, ["jj", "log", "--no-graph", "-r", "@-", "-T", 'description.first_line() ++ "\\n"'], "base head");
+    assert.equal(head.trim(), `item-${"ab"[index]}`);
+  }
+
+  const shown = await must(base, ["ls", "-1"], "primary contents");
+  assert.deepEqual(shown.split("\n").filter((line) => line !== "").sort(), ["a.txt", "b.txt", "c.txt"]);
+
+  for (const copy of copies) {
+    const after = await status(nodeExec, copy);
+    assert.equal(after.vcs, "jj");
+    assert.equal(after.dirty, false, `${copy}: the fold must not leave the copy dirty or stale`);
+  }
+});
