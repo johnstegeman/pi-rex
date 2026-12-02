@@ -240,11 +240,12 @@ is a relative import plus `"include": ["src/**/*.ts", "../pi-vcs/src/**/*.ts"]` 
 
 ## The model-facing surface
 
-The codemode tool exposes the read verbs and the ones the flow needs mid-task — `status`, `changed`,
-`head`, `mergeBase`, `workspace.new`, `workspace.rm`, `commit`. **`land` is not in it.** Landing
-rewrites history or pushes it, and the human chooses the outcome in the finishing flow; the skill
-prints the four outcomes, the human picks, and the flow calls `land` with that outcome already
-decided. An agent that could call `land` could push a branch a human never approved.
+The codemode tool exposes `detect`, `status`, `changed`, `head`, `mergeBase`, `workspace.new`,
+`workspace.rm`, `commit` — and `land`. Landing rewrites history or pushes it, so `land` is the one
+verb that carries a gate of its own: it requires an `outcome` the human chose in the finishing flow
+and `confirm: true`, and refuses without them. The skill prints the four outcomes, the human picks
+one, and only then does anything call `land`. An agent cannot pick an outcome on its own, because
+`outcome` is not a value it invents — it is the answer it was just given.
 
 ## Provisioning a fresh workspace
 
@@ -341,8 +342,10 @@ These are calls, not agreements — check them while reading:
    → `<root>/main` → `<root>`, which makes rex-config's rule the wrapper case of the same rule.
 7. **pi-subagents takes a `file:../pi-vcs` dependency**, mirrored at root, rather than a relative
    import — the repo has no workspaces and pi-subagents builds to `dist`.
-8. **`land` is not exposed to agents.** The tool carries reads plus workspace create/remove and
-   `commit`; the finishing flow calls `land` after the human picks an outcome.
+8. **`land` is gated, not hidden.** It is in the tool, because nothing else can execute it, and it
+   requires the human's chosen `outcome` plus `confirm: true`. Hiding it would have left the
+   finishing flow either printing VCS commands to a human — the thing this epic removes — or unable
+   to land at all.
 9. **The guard does not scan tests or fixtures** — `pi-subagents/test` builds real git repos on
    purpose, and rewriting those fixtures is not what this epic is for.
 10. **`status` growing a sixth field is expected** (`dirty`, `worktree`), and the five contract
