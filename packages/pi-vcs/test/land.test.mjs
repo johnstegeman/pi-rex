@@ -36,6 +36,13 @@ const jjNamed = (rev) => `jj log --no-graph -r ${rev} -T commit_id ++ " " ++ boo
 const jjCommit = (rev) => `jj log --no-graph -r ${rev} -T commit_id ++ " " ++ empty ++ "\\n"`;
 // "is the tip already in the destination's history?" — git's `merge-base --is-ancestor`, on jj.
 const jjInHistory = (tip, destination) => `jj log --no-graph -r ${tip} & ::${destination} -T commit_id ++ "\\n"`;
+// The fold commit a merge produces and whether it holds a conflict, and that conflict's paths: `land`
+// reads both between the fold's `jj new` and the bookmark advance, because `jj new` exits 0 on a
+// conflicting merge.
+
+const FOLD_ID = "9".repeat(40);
+const JJ_FOLD_STATE = 'jj log --no-graph -r @ -T commit_id ++ " " ++ conflict ++ "\\n"';
+const JJ_CONFLICT_PATHS = "jj resolve --list -r @";
 
 const GIT_TOPLEVEL = "git --no-optional-locks rev-parse --show-toplevel";
 const GIT_WORKTREES = "git --no-optional-locks worktree list --porcelain";
@@ -132,14 +139,23 @@ function baseProbes() {
  * in the `jj edit main` shape, where `@` *is* main. Both are spelled out per test so a fold that
  * reached for `@-` in the second shape cannot pass by accident.
  */
-function jjBase(ref, { at = BASE_AT, destination = BASE_HEAD, tip = WORK_ID, landed = false, bookmarks = "main", ...extra } = {}) {
+function jjBase(ref, { at = BASE_AT, destination = BASE_HEAD, tip = WORK_ID, landed = false, bookmarks = "main", atBookmarks, atEmpty, ...extra } = {}) {
+  // Whether `@` is empty and which bookmarks it carries: together they are how the fold tells the
+  // three shapes apart — on a commit (`@` carries its name), on top of one (empty `@`, no name), or
+  // holding work nobody committed (non-empty `@`, no name — refused). `empty` alone answers none of
+  // them: an empty commit can carry the bookmark (shape (b)), and a checkout can be on a commit
+  // whose content the human is editing.
+  const empty = atEmpty ?? at !== destination;
+  const names = atBookmarks ?? (at === destination ? bookmarks : "");
   return {
     ...baseProbes(),
-    [jjCommit("@")]: { code: 0, stdout: `${at} ${at === destination ? "false" : "true"}\n` },
+    [jjCommit("@")]: { code: 0, stdout: `${at} ${empty}\n` },
     [jjCommit("@-")]: { code: 0, stdout: `${destination} false\n` },
+    [jjNamed("@")]: { code: 0, stdout: `${at}${names === "" ? "" : ` ${names}`}\n` },
     [jjCommit(ref)]: { code: 0, stdout: `${tip} false\n` },
     [jjInHistory(tip, destination)]: { code: 0, stdout: landed ? `${tip}\n` : "" },
     [jjNamed(destination)]: { code: 0, stdout: `${destination}${bookmarks === "" ? "" : ` ${bookmarks}`}\n` },
+    [JJ_FOLD_STATE]: { code: 0, stdout: `${FOLD_ID} false\n` },
     ...extra,
   };
 }
@@ -236,7 +252,7 @@ test("keep changes nothing, and says so", async () => {
 });
 
 // ---------------------------------------------------------------------------------------------
-// merge: git merges; jj rebases; the fold runs in the base checkout
+// merge: git and jj both merge; the fold runs in the base checkout
 // ---------------------------------------------------------------------------------------------
 
 test("merge on git runs a merge in the base checkout, and never in the copy", async () => {
@@ -354,6 +370,109 @@ test("a jj fold with no bookmark on the base's head says where the work is inste
   assert.match(summary, /no bookmark pointed at the base checkout's head/);
   assert.match(summary, /@ is an empty commit on top of it/);
   assert.match(summary, /item-a/);
+});
+
+test("a jj fold lands on the empty commit a bookmark holds at @, not below it", async () => {
+  // The first shape `empty` cannot answer: `jj new -m "start of work"` then `jj bookmark set main -r
+  // @` leaves an **empty** commit carrying the bookmark. Reading "empty @ means the checkout is on
+  // `@-`" landed the fold one generation *below* main — main never moved, and the summary said "no
+  // bookmark pointed at the base checkout's head", the opposite of the truth. A bookmark at `@` is
+  // the answer to "which commit is this checkout on", empty or not.
+  // `main` is the **empty** commit at `@`, and `@-` is its parent — a different commit, so a fold
+  // that reads "empty @ means the checkout is on @-" lands below main and this table says so.
+  const EMPTY_MAIN = "c".repeat(40);
+  const { exec, calls } = routedExec({
+    "/w": jjCopyRoutes(),
+    "/main": jjBase("item-a", {
+      at: EMPTY_MAIN,
+      destination: BASE_HEAD,
+      atEmpty: true,
+      atBookmarks: "main",
+      [`jj new ${EMPTY_MAIN} item-a -m fold item-a`]: {},
+      [jjInHistory(WORK_ID, EMPTY_MAIN)]: { code: 0, stdout: "" },
+      // The names on the head the fold advances: `main`, which is why the fold lands on `@`.
+      [jjNamed(EMPTY_MAIN)]: { code: 0, stdout: `${EMPTY_MAIN} main\n` },
+      "jj bookmark set main -r @": {},
+      "jj new": {},
+    }),
+  });
+  const summary = await land(exec, { where: "/w", outcome: "merge", ref: "item-a", confirm: true });
+
+  assert.deepEqual(
+    lines(calls).filter((line) => /^jj (new|bookmark set)/.test(line)),
+    [`jj new ${EMPTY_MAIN} item-a -m fold item-a`, "jj bookmark set main -r @", "jj new"],
+    "the empty commit carrying main is the fold's destination, and main follows it",
+  );
+  assert.match(summary, /main now points at it/);
+  assert.doesNotMatch(summary, /no bookmark pointed/);
+});
+
+test("a jj fold refuses a base checkout whose @ holds work nobody committed", async () => {
+  // The other shape `empty` cannot answer, and the worse one: an ordinary jj checkout with work in
+  // progress has a non-empty `@` carrying no bookmark. `jj new @ <ref>` then makes the fold commit
+  // on top of that work, so the item lands on an unreferenced chain beside main, main does not move,
+  // and the human's uncommitted work is folded into the landed tree — all reported as success.
+  // There is no honest fold destination here, so the verb refuses and names both ways out.
+  const { exec, calls } = routedExec({
+    "/w": jjCopyRoutes(),
+    "/main": jjBase("item-a", { at: BASE_AT, destination: BASE_HEAD, atEmpty: false, atBookmarks: "" }),
+  });
+  await assert.rejects(
+    land(exec, { where: "/w", outcome: "merge", ref: "item-a", confirm: true }),
+    /holds uncommitted work[^]*vcs commit[^]*jj new[^]*git/i,
+    "the refusal must say why, name both remedies, and say what git does with the same shape",
+  );
+  assert.deepEqual(
+    lines(calls).filter((line) => /^jj (rebase|new|bookmark set)/.test(line)),
+    [],
+    "a refused fold may run no command that writes",
+  );
+});
+
+test("a jj fold that records a conflict refuses, and leaves the bookmark where it was", async () => {
+  // `jj new <base> <ref>` records a conflicting merge in the tree and **exits 0**, so `mutate`
+  // cannot see it: the next step moved `main` onto the conflicted commit and `land` reported a
+  // successful fold while the base checkout held a conflict. git's path refuses the same shape
+  // honestly (a failed merge leaves the checkout mid-merge and the verb says so), so the fold reads
+  // the fold commit's own conflict state — after the merge, before any name moves.
+  const { exec, calls } = routedExec({
+    "/w": jjCopyRoutes(),
+    "/main": jjBase("item-b", {
+      [`jj new ${BASE_HEAD} item-b -m fold item-b`]: {},
+      [JJ_FOLD_STATE]: { code: 0, stdout: `${FOLD_ID} true\n` },
+      [JJ_CONFLICT_PATHS]: { code: 0, stdout: "a.txt    2-sided conflict\n" },
+      "jj bookmark set main -r @": {},
+    }),
+  });
+  await assert.rejects(
+    land(exec, { where: "/w", outcome: "merge", ref: "item-b", confirm: true }),
+    new RegExp(`a\\.txt[^]*${FOLD_ID}[^]*main[^]*resolv`, "i"),
+    "the refusal must name the conflicted path, the fold commit, where the bookmark still points, and how out",
+  );
+  const writes = lines(calls).filter((line) => /^jj (bookmark set|new$)/.test(line));
+  assert.deepEqual(writes, [], `no bookmark may move onto a conflicted commit: ${lines(calls).join(" | ")}`);
+});
+
+test("a jj fold reads the fold commit's conflict state before it moves any bookmark", async () => {
+  // Order is the whole guard: the read only helps if it happens between the merge and the advance.
+  const { exec, calls } = routedExec({
+    "/w": jjCopyRoutes(),
+    "/main": jjBase("item-a", {
+      [`jj new ${BASE_HEAD} item-a -m fold item-a`]: {},
+      [JJ_FOLD_STATE]: { code: 0, stdout: `${FOLD_ID} false\n` },
+      "jj bookmark set main -r @": {},
+      "jj new": {},
+    }),
+  });
+  await land(exec, { where: "/w", outcome: "merge", ref: "item-a", confirm: true });
+  const recorded = lines(calls);
+  const at = (line) => recorded.indexOf(line);
+  const fold = `jj new ${BASE_HEAD} item-a -m fold item-a`;
+  assert.ok(at(fold) !== -1 && at(JJ_FOLD_STATE) !== -1 && at("jj bookmark set main -r @") !== -1,
+    `every step must run: ${recorded.join(" | ")}`);
+  assert.ok(at(fold) < at(JJ_FOLD_STATE), "the fold commit must exist before its conflict state is read");
+  assert.ok(at(JJ_FOLD_STATE) < at("jj bookmark set main -r @"),
+    "the conflict state must be read before the bookmark moves onto it");
 });
 
 test("merge refuses a jj checkout that is the base checkout itself", async () => {

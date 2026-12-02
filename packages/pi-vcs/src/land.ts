@@ -26,12 +26,17 @@
  * working copy is then replaced by an empty commit on it, which is jj's "this checkout is on main"
  * state. Neither VCS rewrites a commit, so the id an implementer's `commit` reported stays valid.
  *
- * **A fold advances the base's own names, and only those.** Easy to say and hard to get right: jj has
- * no notion of a current bookmark (`jj help -k bookmarks`: "There is currently no concept of an
- * active/current/checked-out bookmark"), so "which bookmark is this checkout on" is not a question
- * jj answers. What the fold can do is leave the question unasked — a fold is a *merge*, so the head
- * it lands on carries no item's bookmark at all (see `JJ_FOLD_ARGV`), and the names read off that
- * head are the base's own by construction.
+ * **A fold advances the base's own names, and only those — on the heads a fold produced.** Easy to
+ * say and hard to get right: jj has no notion of a current bookmark (`jj help -k bookmarks`: "There
+ * is currently no concept of an active/current/checked-out bookmark"), so "which bookmark is this
+ * checkout on" is not a question jj answers. What the fold can do is leave the question unasked for
+ * every head *it* made — a fold is a *merge*, so the head it lands on carries no item's bookmark at
+ * all (see `JJ_FOLD_ARGV`), and the names read off that head are the base's own. Two limits belong in
+ * the same breath, because a reader who believes the stronger claim will get the fold wrong twice:
+ * the guarantee is about heads a fold made (a head a *human* prepared can carry any name they
+ * chose), and a fold moves **every** bookmark that sits on the head — git moves the one branch it is
+ * asked to merge into. That difference is what `advancing` is: all of them, named one by one in the
+ * result, rather than a single branch implied by git's command line.
  *
  * **git mutates only in a git checkout.** Every write goes through `mutate`, so a jj checkout never
  * runs a mutating git command: its fold is `jj new`, its push is `jj git push`. That is the package's
@@ -139,6 +144,18 @@ const JJ_FOLD_ARGV = (ref: string, destination: string): string[] => ["new", des
  * points at the fold.
  */
 const JJ_FOLLOW_ARGV = ["new"];
+/**
+ * `jj log -r @ -T 'commit_id ++ " " ++ conflict'`: the fold commit and whether it records a
+ * conflict — asked **between** the fold and the bookmark advance.
+ *
+ * `jj new <base> <ref>` records a conflicting merge in the tree and exits **0**, so `mutate` cannot
+ * see it and the fold's own result cannot tell a conflict from a clean merge. Ask jj instead: on jj
+ * 0.47.1 the two-item shape (both editing one line) prints `(conflict)` in `jj new`'s own output,
+ * exits 0, and answers `true` here.
+ */
+const JJ_FOLD_STATE_ARGV = ["log", "--no-graph", "-r", "@", "-T", 'commit_id ++ " " ++ conflict ++ "\\n"'];
+/** `jj resolve --list -r @`: the conflicted paths of the fold commit, one per line. */
+const JJ_CONFLICT_PATHS_ARGV = ["resolve", "--list", "-r", "@"];
 const JJ_PUSH_ARGV = (ref: string): string[] => ["git", "push", "-b", ref];
 
 /**
@@ -220,6 +237,50 @@ const MERGE_FAILED = (ref: string, target: string): string =>
   `that checkout refuses. Read vcs.status in ${target}, then finish or abandon that merge there ` +
   "before retrying";
 
+/**
+ * The refusal for a base checkout that holds work nobody committed.
+ *
+ * `jj new @ <ref>` would accept it and exit 0, and the fold commit would land **on top of** that
+ * work — see `foldBase`'s table for what that costs. jj offers no third answer, so the verb refuses
+ * and names both ways to make the fold possible; git's half of the same situation needs neither,
+ * which is worth saying out loud so a reader does not add the refusal to git's path too.
+ */
+const UNCOMMITTED_BASE = (base: string): string =>
+  `land merge: the base checkout at ${base} holds uncommitted work — its @ is a non-empty commit ` +
+  "carrying no bookmark, and a jj fold lands on the commit the checkout is on, so folding would " +
+  "land the work on top of changes nobody has committed while main stayed where it was. Nothing " +
+  "was folded. Commit that work with the vcs commit verb, or empty @ with `jj new` in " +
+  `${base}, then land again. On git the same situation needs no refusal: the merge leaves the ` +
+  "uncommitted work uncommitted and lands the rest";
+
+/**
+ * What a fold that recorded a conflict leaves behind, and the two ways out.
+ *
+ * Everything here was measured on jj 0.47.1 with two items editing one line: the fold commit is the
+ * base checkout's working copy (`@`), it is conflicted, and no bookmark has moved — the advance is
+ * what would have published the conflict under `main`'s name, so it never runs. Resolving the
+ * conflicted paths in the base checkout and finishing by hand is the same command sequence the
+ * fold would have run; `jj undo` reverses the fold's own `jj new` and puts the checkout back on the
+ * commit it was on (measured: same ids before and after).
+ */
+const JJ_FOLD_CONFLICT = (
+  folded: string,
+  id: string,
+  base: string,
+  paths: string,
+  advancing: string[],
+  destination: string,
+): string =>
+  `land merge: ${folded} was merged into ${base} and the fold commit has conflicts — ${paths}. ` +
+  `The fold commit is ${id}, and no bookmark was moved: ` +
+  (advancing.length > 0
+    ? `${advancing.join(", ")} still ${advancing.length === 1 ? "points" : "point"} at ${destination}`
+    : "no bookmark pointed at the base checkout's head, and none was added") +
+  `. Nothing landed. The base checkout's working copy is that fold commit: resolve ${paths} in ` +
+  `${base} and then finish by hand (\`jj bookmark set ${advancing.length > 0 ? advancing.join(" ") : "<bookmark>"} -r @\`, ` +
+  "`jj new`), or abandon the fold with `jj undo`, which puts the base checkout back on the commit " +
+  "it was on";
+
 /** A full commit id: 40 hex characters, which is what `head` and the SDD ledger carry. */
 const COMMIT_ID = /^[0-9a-f]{40}$/;
 
@@ -300,6 +361,11 @@ export async function land(exec: Exec, opts: LandOptions): Promise<string> {
           `${folded} was not merged into ${base.destination}; nothing was folded, and the base ` +
           `checkout at ${state.base} is still on the commit it was on`,
       });
+      // Before the advance, on purpose: the fold's exit code cannot report a conflict, and moving a
+      // bookmark onto a conflicted commit is exactly the false success this reads to prevent. A
+      // refusal here leaves `main` on the commit it was on, which is recoverable; a conflict named
+      // `main` is not.
+      await assertFoldClean(exec, state.base, folded, advancing, base.destination);
       if (advancing.length > 0) {
         await mutate(exec, {
           vcs: "jj",
@@ -491,14 +557,29 @@ function branchNameOf(entry: Listed): string | undefined {
 }
 
 /**
- * The commit the base checkout is **on**, and the commit its working copy holds.
+ * The commit the base checkout is **on** — the destination a fold lands on — and the commit its
+ * working copy holds.
  *
- * `head()` answers `@-` by design, and that is the right destination only when `@` is an *empty*
- * working-copy commit — jj's ordinary state, where `@-` is the last real commit. In the
- * jj-idiomatic "I am on main" shape (`jj edit main`) `@` **is** main, so `@-` is main's *parent*:
- * folding onto it put the item beside main instead of on top of it, for a fold that reported success
- * and landed the work in the wrong place. So the destination is the commit the checkout is on: `@`
- * when it holds a commit, `@-` when `@` is only the working copy.
+ * `head()` answers `@-` by design, and that is the right destination only in jj's own ordinary
+ * state, where `@` is an *empty* working-copy commit on top of the last real commit. `empty` cannot
+ * tell the three shapes apart, and two of them land the work somewhere else entirely (both measured
+ * on jj 0.47.1):
+ *
+ *   - **`@` carries a bookmark ⇒ the checkout is on that commit.** `jj edit main` is the
+ *     jj-idiomatic way to be "on main" (`@` **is** main, `@-` is main's parent), and
+ *     `jj new -m "start of work"` followed by `jj bookmark set main -r @` is the same position
+ *     reached the other way — an *empty* `@` that a bookmark holds. Folding onto `@-` put the item
+ *     beside main instead of on top of it, for a fold that reported success and landed the work in
+ *     the wrong place; in the empty-`@` variant it landed one generation *below* main and the
+ *     result said "no bookmark pointed at the base checkout's head", which was the opposite of the
+ *     truth. So the destination is `@`.
+ *   - **`@` is empty and carries no bookmark ⇒ `@-`.** The ordinary state: `@` is only the working
+ *     copy, and the commit the checkout is on is its parent.
+ *   - **`@` is not empty and carries no bookmark ⇒ refuse.** This checkout holds work nobody
+ *     committed, and `jj new @ <ref>` accepts that and makes the fold commit **on top of** it: main
+ *     never moves, the item joins an unreferenced chain beside it, and the human's work is folded
+ *     into the tree the fold reports as landed. There is no honest destination here, so the verb
+ *     says so and names both ways out (see `UNCOMMITTED_BASE`).
  *
  * `at` is `@`'s own id, kept because a ref that resolves to it has nothing to land.
  */
@@ -509,8 +590,24 @@ interface FoldBase {
 
 async function foldBase(exec: Exec, base: string): Promise<FoldBase> {
   const working = await commitAt(exec, base, "@");
-  if (working.empty) return { destination: (await commitAt(exec, base, "@-")).id, at: working.id };
-  return { destination: working.id, at: working.id };
+  // The question `empty` cannot answer, asked of jj: which names does `@` carry? A commit a human
+  // is *editing* carries its bookmark; a working-copy change carries none.
+  if ((await bookmarksAt(exec, base, "@")).length > 0) return { destination: working.id, at: working.id };
+  if (!working.empty) throw new VcsError(UNCOMMITTED_BASE(base), "land");
+  return { destination: (await commitAt(exec, base, "@-")).id, at: working.id };
+}
+
+/**
+ * The commit the base checkout is on, for the name comparison in `tipName` — `foldBase` without its
+ * refusal, because the comparison runs for `push` too and a push that folds nothing has no business
+ * refusing over work in progress in the base checkout. The three shapes answer exactly as
+ * `foldBase` documents them, with the third answering `@` itself: a working-copy commit is nobody's
+ * landed head, so a copy built on one can never be mistaken for the base's own work.
+ */
+async function baseOnCommit(exec: Exec, base: string): Promise<string> {
+  const working = await commitAt(exec, base, "@");
+  if ((await bookmarksAt(exec, base, "@")).length > 0 || !working.empty) return working.id;
+  return (await commitAt(exec, base, "@-")).id;
 }
 
 /** `<commit_id> <empty>` for one revision — the read a fold destination is resolved from. */
@@ -570,12 +667,76 @@ async function assertJjLands(exec: Exec, base: string, folded: string, fold: Fol
 }
 
 /**
+ * Refuse a fold whose merge commit records a conflict, leaving every name where it was.
+ *
+ * `jj new <base> <ref>` records a conflicting merge **in the tree** and exits 0, so the mutation
+ * cannot fail and the fold looked like any other: the next step moved the base's bookmark onto the
+ * conflicted commit, `status(base)` reported the base clean (the conflict is in the fold commit, not
+ * in a working-copy diff), and only a later `land push` refused. git's path is honest about the same
+ * situation — its merge exits non-zero, `MERGE_FAILED` says the checkout may be mid-merge — so this
+ * is the jj spelling of that honesty, placed between the merge and the advance.
+ *
+ * The paths are listed rather than counted: a human with two conflicted files needs to know which
+ * two, and `jj resolve --list` is jj's own answer for the fold commit the working copy is on.
+ */
+async function assertFoldClean(
+  exec: Exec,
+  base: string,
+  folded: string,
+  advancing: string[],
+  destination: string,
+): Promise<void> {
+  const state = await readOrFail(exec, "jj", base, JJ_FOLD_STATE_ARGV, {
+    verb: "land",
+    consequence: `the fold commit ${folded} produced in ${base} could not be read`,
+    stopped:
+      "land stopped rather than move a bookmark onto a commit it could not inspect — the base " +
+      "checkout's working copy is that fold commit, and no bookmark has moved",
+  });
+  const fields = state.stdout.trim().split(/\s+/).filter((field) => field !== "");
+  const [id, conflict] = fields;
+  if (fields.length !== 2 || !COMMIT_ID.test(id) || (conflict !== "true" && conflict !== "false")) {
+    throw new VcsError(
+      `${["jj", ...JJ_FOLD_STATE_ARGV].join(" ")} answered ${JSON.stringify(state.stdout)} in ` +
+        `${base}, which is not a commit id and whether it holds a conflict; land stopped rather ` +
+        "than move a bookmark onto a commit it could not inspect — no bookmark has moved",
+      "land",
+    );
+  }
+  if (conflict === "false") return;
+  throw new VcsError(
+    JJ_FOLD_CONFLICT(folded, id, base, await conflictedPaths(exec, base), advancing, destination),
+    "land",
+  );
+}
+
+/** `jj resolve --list -r @`'s paths, for the refusal in `assertFoldClean`. */
+async function conflictedPaths(exec: Exec, base: string): Promise<string> {
+  const result = await readOrFail(exec, "jj", base, JJ_CONFLICT_PATHS_ARGV, {
+    verb: "land",
+    consequence: `the conflicted paths of the fold commit in ${base} could not be listed`,
+    stopped: "land stopped rather than report a conflict it could not name — no bookmark has moved",
+  });
+  // jj pads the path and then describes the conflict (`a.txt    2-sided conflict`), so the path is
+  // what precedes the padding. A line without it is kept whole: a path is never worth losing.
+  const paths = result.stdout
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "")
+    .map((line) => line.split(/\s{2,}/)[0] ?? line);
+  return paths.length === 0 ? "no path was listed" : paths.join(", ");
+}
+
+/**
  * The bookmarks on one commit: the names a fold advances onto the work it just landed.
  *
  * Read before anything mutates, because these are the names the result promises to have moved, and
  * a read that fails after the merge has already happened would leave a landed fold claiming it moved
- * nothing. They are the base's own names and nothing else: a fold lands as a merge, so an item's
- * bookmark never sits on the head this read is taken from (JJ_FOLD_ARGV).
+ * nothing. On a head a fold produced they are the base's own names and nothing else — a fold lands as
+ * a merge, so an item's bookmark never sits on the head this read is taken from (JJ_FOLD_ARGV).
+ * Two things this read does **not** promise: a head a human prepared can carry any name they chose
+ * (a fold of it advances those too), and every one of them moves — git advances the single branch it
+ * is merging into, jj advances all the names on the head.
  */
 async function bookmarksAt(exec: Exec, dir: string, rev: string): Promise<string[]> {
   const result = await readOrFail(exec, "jj", dir, JJ_NAMED_REV_ARGV(rev), {
@@ -609,7 +770,7 @@ async function tipName(exec: Exec, state: VcsStatus, destination?: string): Prom
   // The commit the base is *on*, never `head()`: `@-` is main's parent in the `jj edit main` shape,
   // where a fresh copy's `@-` is main itself — comparing against it would call the base's own work
   // "not the base's", which is the fold this comparison exists to refuse.
-  const landed = destination ?? (await foldBase(exec, state.base)).destination;
+  const landed = destination ?? (await baseOnCommit(exec, state.base));
   return tip.commitId === landed ? undefined : tip.name;
 }
 
