@@ -22,6 +22,13 @@ const envNotACheckout: EnvInfo = {
   platform: "linux",
 };
 
+// A checkout pi-vcs refused to describe: it exists (jj found it), but reading it failed. Not the
+// same thing as "no checkout", and it must not be printed as one.
+const envUnreadable: EnvInfo = {
+  unreadable: "this jj repo could not be colocated with git: jj git colocation enable exited 1",
+  platform: "linux",
+};
+
 // Initialize default agents
 beforeEach(() => {
   registerAgents(new Map());
@@ -57,6 +64,36 @@ describe("buildAgentPrompt", () => {
     const detached = buildAgentPrompt(config, "/workspace", { ...env, branch: undefined });
     expect(detached).toMatch(/^VCS: git, detached HEAD$/m);
     expect(detached).not.toMatch(/^Branch:\s*$/m);
+  });
+
+  it("renders the same checkout line in append mode, which is what Rex panes use", () => {
+    // Both prompt modes share this block; every other assertion here is replace mode, and the two
+    // place it at different offsets in the prompt.
+    const config = getDefaultConfig("general-purpose");
+    const prompt = buildAgentPrompt(config, "/workspace", envJj, "Parent prompt.");
+    expect(prompt).toMatch(/^VCS: jj, workspace default, bookmark feat$/m);
+    expect(prompt).not.toMatch(/Git repository: yes/);
+  });
+
+  it("says a checkout it could not read was not read, not that there is none", () => {
+    const config = getDefaultConfig("Explore");
+    const prompt = buildAgentPrompt(config, "/workspace", envUnreadable);
+    expect(prompt).toMatch(/^VCS: unknown — this jj repo could not be colocated with git.*$/m);
+    expect(prompt).not.toContain("Not a version-controlled checkout");
+  });
+
+  it("renders the module's notices under the platform line", () => {
+    // A conversion nobody asked for is the one mutation a prompt build can cause; the notice is
+    // the only record of it, so it has to reach the reader.
+    const config = getDefaultConfig("Explore");
+    const prompt = buildAgentPrompt(config, "/workspace", {
+      ...envJj,
+      notices: ["colocated /workspace with git (jj git colocation enable)"],
+    });
+    const lines = prompt.split("\n");
+    const platform = lines.indexOf("Platform: linux");
+    expect(platform).toBeGreaterThan(-1);
+    expect(lines[platform + 1]).toBe("Note: colocated /workspace with git (jj git colocation enable)");
   });
 
   it("says a plain directory is no checkout at all", () => {

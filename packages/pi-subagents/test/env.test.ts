@@ -13,21 +13,29 @@
  * jj workspace with no bookmark), where the field has to be absent rather than empty. Real
  * checkouts in `os.tmpdir()` pin that the mapping still holds against a VCS that is really there.
  */
-import { execFileSync, execSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
 import { detectEnv } from "../src/env.js";
+import { describeCheckout } from "../src/prompts.js";
 
 /** A result table keyed by the whole command line, which is how pi-vcs spells a call too. */
-type Answers = Record<string, { code?: number; stdout?: string; stderr?: string }>;
+type Answer = { code?: number; stdout?: string; stderr?: string };
+/**
+ * A key answered by a list is consumed in order, which is how a probe that answers differently the
+ * second time (git not seeing a repo until `jj git colocation enable` has run) is expressed.
+ */
+type Answers = Record<string, Answer | Answer[]>;
 
 /** The command line `[cmd, ...argv]` of one `pi.exec` call, recorded for the assertions below. */
 interface Call {
   line: string;
   cwd?: string;
+  /** `pi.exec`'s own spelling of the bound, recorded so "was this call bounded" is checkable. */
+  timeout?: number;
 }
 
 /**
@@ -37,23 +45,30 @@ interface Call {
 function scriptedPi(table: Answers): { pi: ExtensionAPI; calls: Call[] } {
   const calls: Call[] = [];
   const pi = {
-    exec: async (command: string, args: string[], options?: { cwd?: string }) => {
+    exec: async (command: string, args: string[], options?: { cwd?: string; timeout?: number }) => {
       const line = [command, ...args].join(" ");
-      calls.push({ line, cwd: options?.cwd });
-      const hit = table[line];
-      if (hit === undefined) throw new Error(`unexpected command: ${line}`);
+      calls.push({ line, cwd: options?.cwd, timeout: options?.timeout });
+      const entry = table[line];
+      if (entry === undefined) throw new Error(`unexpected command: ${line}`);
+      const hit = Array.isArray(entry) ? (entry.length > 1 ? entry.shift()! : entry[0]) : entry;
       return { code: 0, stdout: "", stderr: "", ...hit, killed: false };
     },
   } as unknown as ExtensionAPI;
   return { pi, calls };
 }
 
-/** Minimal mock of pi.exec() that shells out via child_process, for the real-checkout tests. */
-function mockPi(): ExtensionAPI {
+/**
+ * A `pi` whose exec runs the command for real, argv intact.
+ *
+ * Never through a shell: jj's `-T name ++ "\t" ++ …` template is ONE argument, and a shell would
+ * word-split it into six — which is not a defect pi-vcs has, only one a shell-shaped double
+ * invents.
+ */
+function realPi(): ExtensionAPI {
   return {
     exec: async (command: string, args: string[], options?: { cwd?: string; timeout?: number }) => {
       try {
-        const stdout = execSync(`${command} ${args.join(" ")}`, {
+        const stdout = execFileSync(command, args, {
           cwd: options?.cwd,
           encoding: "utf-8",
           stdio: ["pipe", "pipe", "pipe"],
@@ -74,6 +89,8 @@ const GIT_TOPLEVEL = "git --no-optional-locks rev-parse --show-toplevel";
 const GIT_WORKTREES = "git --no-optional-locks worktree list --porcelain";
 const GIT_STATUS = "git --no-optional-locks status --porcelain";
 const GIT_BRANCH = "git --no-optional-locks symbolic-ref --short HEAD";
+const GIT_BARE = "git --no-optional-locks rev-parse --is-bare-repository";
+const JJ_COLOCATE = "jj git colocation enable";
 const JJ_WORKSPACES = 'jj workspace list -T name ++ "\\t" ++ root ++ "\\n"';
 const JJ_DIFF = "jj diff --from @- --to @ --name-only";
 const JJ_BOOKMARKS = 'jj log --no-graph -r @ -T bookmarks ++ "\\n"';
@@ -100,6 +117,26 @@ function gitTable(branch: { code: number; stdout?: string; stderr?: string }): A
     [GIT_BRANCH]: branch,
   };
 }
+
+/** jj's own name for itself, when it can be run at all. */
+function jjBinary(): string | undefined {
+  try {
+    execFileSync("jj", ["--version"], { stdio: "pipe", timeout: 10_000 });
+    return "jj";
+  } catch {
+    return undefined;
+  }
+}
+
+const JJ = jjBinary();
+
+/**
+ * The visible half of the skip, as `worktree-jj.test.ts` has it: a skipped test would otherwise be
+ * one quiet line in the count, indistinguishable from a pass. Runs only when jj is missing.
+ */
+it.skipIf(JJ !== undefined)("SKIP: jj not installed — the real-jj env test did not run", () => {
+  console.log("SKIP: jj not installed — the real-jj env test did not run");
+});
 
 describe("detectEnv", () => {
   it("maps a jj status to the workspace name and the bookmark at @", async () => {
@@ -162,6 +199,85 @@ describe("detectEnv", () => {
     expect(calls.every((call) => call.cwd === "/g")).toBe(true);
   });
 
+  it("carries detect's notice when the checkout had to be converted", async () => {
+    // A jj repo git cannot see: `detect` colocated it just now, and that is the only signal a
+    // developer ever gets for a mutation nobody asked for. Dropping it (as the first version of
+    // this mapping did) converts a repository during ordinary prompt building and tells no one.
+    const { pi } = scriptedPi({
+      [JJ_ROOT]: { code: 0, stdout: "/w\n" },
+      // Before colocation git sees nothing; afterwards it sees /w. This is the notice's origin.
+      [GIT_TOPLEVEL]: [
+        { code: 128, stderr: "fatal: not a git repository" },
+        { code: 0, stdout: "/w\n" },
+      ],
+      [GIT_BARE]: { code: 0, stdout: "false\n" },
+      [JJ_COLOCATE]: { code: 0, stdout: "Workspace is now colocated with Git\n" },
+      [JJ_WORKSPACES]: { code: 0, stdout: "default\t/w\n" },
+      [GIT_WORKTREES]: { code: 0, stdout: "worktree /w\n" },
+      [JJ_DIFF]: { code: 0, stdout: "" },
+      [JJ_BOOKMARKS]: { code: 0, stdout: "feat\n" },
+    });
+
+    const env = await detectEnv(pi, "/w");
+
+    expect(env.notices).toEqual(["colocated /w with git (jj git colocation enable)"]);
+    expect(describeCheckout(env)).toBe("VCS: jj, workspace default, bookmark feat");
+  });
+
+  it("says a checkout could not be read instead of calling it no checkout", async () => {
+    // `jj workspace root` answered — this IS a jj repo — and the conversion failed (an old jj, or
+    // a repo that cannot be colocated). Reporting that as "Not a version-controlled checkout"
+    // would state a false fact about the developer's directory in every subagent prompt; the plan
+    // requires a loud, named failure instead of a degraded quiet one.
+    const { pi } = scriptedPi({
+      [JJ_ROOT]: { code: 0, stdout: "/w\n" },
+      [GIT_TOPLEVEL]: { code: 128, stderr: "fatal: not a git repository" },
+      [GIT_BARE]: { code: 0, stdout: "false\n" },
+      [JJ_COLOCATE]: { code: 1, stderr: "Error: cannot colocate" },
+    });
+
+    const env = await detectEnv(pi, "/w");
+
+    expect(env.vcs).toBeUndefined();
+    // One line, ending where the remedy starts: what follows the first sentence belongs in the
+    // error a human acts on, not in a prompt header. No newlines, and no dangling whitespace from
+    // the sentence split.
+    expect(env.unreadable).toBe(
+      "this jj repo could not be colocated with git: jj git colocation enable exited 1 " +
+        "(Error: cannot colocate).",
+    );
+    // The whole claim: what a prompt renders for this checkout.
+    const line = describeCheckout(env);
+    expect(line).toMatch(/^VCS: unknown — this jj repo could not be colocated with git/);
+    expect(line).not.toContain("Not a version-controlled checkout");
+  });
+
+  it("keeps the 'no checkout' answer for a directory where neither probe found one", async () => {
+    // The contrast that makes the test above worth having: a plain directory IS the honest
+    // "nothing here" case, and it is the only one this mapping may read that way.
+    const { pi } = scriptedPi({
+      [JJ_ROOT]: { code: 1, stderr: "Error: no jj repo found" },
+      [GIT_TOPLEVEL]: { code: 128, stderr: "fatal: not a git repository" },
+    });
+
+    const env = await detectEnv(pi, "/plain");
+
+    expect(env.vcs).toBeUndefined();
+    expect(env.unreadable).toBeUndefined();
+    expect(describeCheckout(env)).toBe("Not a version-controlled checkout");
+  });
+
+  it("bounds every read it issues", async () => {
+    // The two probes this replaced passed `{ timeout: 5000 }`. `status` issues five or six
+    // subprocesses, and an unbounded one hangs a spawn with no way to tell.
+    const { pi, calls } = scriptedPi(jjTable("feat\n"));
+
+    await detectEnv(pi, "/w");
+
+    expect(calls.length).toBeGreaterThan(1);
+    expect(calls.map((call) => call.timeout)).toEqual(calls.map(() => 5000));
+  });
+
   it("detects a real git checkout and its branch", async () => {
     // Create a temp repo on a known branch: the mapping has to hold against a VCS that answers.
     const tmpDir = mkdtempSync(join(tmpdir(), "pi-env-branch-"));
@@ -174,7 +290,7 @@ describe("detectEnv", () => {
       git("checkout", "-b", "test-branch");
       git("commit", "--allow-empty", "-m", "init");
 
-      const env = await detectEnv(mockPi(), tmpDir);
+      const env = await detectEnv(realPi(), tmpDir);
 
       expect(env.vcs).toBe("git");
       expect(env.branch).toBe("test-branch");
@@ -184,10 +300,41 @@ describe("detectEnv", () => {
     }
   });
 
+  it.skipIf(JJ === undefined)("detects a real jj workspace and the bookmark on its working copy", async () => {
+    // The mirror of the git test above, and the shape this whole task exists for: a colocated jj
+    // checkout, described in jj's terms by a VCS that is really answering.
+    const jjDir = mkdtempSync(join(tmpdir(), "pi-env-jj-"));
+    try {
+      const jj = (...args: string[]) =>
+        execFileSync("jj", args, {
+          cwd: jjDir,
+          stdio: "pipe",
+          env: { ...process.env, JJ_USER: "Test", JJ_EMAIL: "test@test.com" },
+        });
+      jj("git", "init", "--colocate");
+      // Written through one commit so `@-` names something, then a bookmark on the working copy —
+      // the ordinary jj developer shape.
+      writeFileSync(join(jjDir, "a.txt"), "a");
+      jj("commit", "-m", "initial");
+      writeFileSync(join(jjDir, "b.txt"), "b");
+      jj("bookmark", "set", "feat-0qhx", "-r", "@");
+
+      const env = await detectEnv(realPi(), jjDir);
+
+      expect(env.vcs).toBe("jj");
+      expect(env.workspace).toBe("default");
+      expect(env.branch).toBe("feat-0qhx");
+      expect(env.platform).toBe(process.platform);
+      expect(describeCheckout(env)).toBe("VCS: jj, workspace default, bookmark feat-0qhx");
+    } finally {
+      rmSync(jjDir, { recursive: true, force: true });
+    }
+  });
+
   it("detects a directory that is not a checkout at all", async () => {
     const tmpDir = mkdtempSync(join(tmpdir(), "pi-env-test-"));
     try {
-      const env = await detectEnv(mockPi(), tmpDir);
+      const env = await detectEnv(realPi(), tmpDir);
 
       expect(env).toEqual({ platform: process.platform });
     } finally {

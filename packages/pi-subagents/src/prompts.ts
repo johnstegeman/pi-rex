@@ -64,7 +64,7 @@ export function buildAgentPrompt(
   const envBlock = `# Environment
 Working directory: ${cwd}
 ${describeCheckout(env)}
-Platform: ${env.platform}`;
+Platform: ${env.platform}${describeNotices(env.notices)}`;
 
   // A worktree agent is told its cwd twice: by the env block above (the copy)
   // and by whatever names the main checkout — the inherited parent prompt in
@@ -157,7 +157,23 @@ export function describeCheckout(env: EnvInfo): string {
     const workspace = env.workspace === undefined ? "" : `workspace ${env.workspace}, `;
     return `VCS: jj, ${workspace}${bookmark}`;
   }
+  // A checkout exists and pi-vcs could not describe it (a jj repo that would not colocate, a
+  // probe that timed out). Saying "not a version-controlled checkout" here would be a false fact
+  // about the developer's directory; the module's reason is what is true.
+  if (env.unreadable !== undefined) return `VCS: unknown — ${env.unreadable}`;
   return "Not a version-controlled checkout";
+}
+
+/**
+ * pi-vcs's notices, one line each, directly under the platform line.
+ *
+ * They are the module's own words (`colocated … with git (jj git colocation enable)`) and are
+ * carried unchanged: the point of the line is that a checkout was mutated while a prompt was being
+ * built, and paraphrasing it would be this file inventing a fact of its own.
+ */
+export function describeNotices(notices?: string[]): string {
+  if (notices === undefined || notices.length === 0) return "";
+  return notices.map((notice) => `\nNote: ${notice}`).join("");
 }
 
 /** Fallback base prompt when parent system prompt is unavailable in append mode. */

@@ -416,14 +416,28 @@ export interface NotificationDetails {
  * workspace it is, and the bookmark at `@` when one resolves. There is deliberately no `branch`
  * on jj and no `workspace` on git — a field that cannot be answered is absent rather than empty,
  * because an empty one is printed to the model as though it were a fact.
+ *
+ * Three shapes, and the difference between the last two is load-bearing: a checkout that was read
+ * (`vcs` set), a checkout that could not be read (`unreadable` set — a jj repo that would not
+ * colocate, a probe that timed out), and a directory that is no checkout at all (neither set). The
+ * middle one must never be printed as the last: it would state a false fact about the developer's
+ * directory in every prompt.
  */
 export interface EnvInfo {
-  /** The VCS that owns this checkout. Absent when neither probe could answer for it. */
+  /** The VCS that owns this checkout. Absent when it could not be read, or there is none. */
   vcs?: "git" | "jj";
   /** jj only: the name of the workspace this agent is working in (`jj workspace list`). */
   workspace?: string;
   /** git: the checked-out branch. jj: the bookmark at `@`. Absent when nothing resolves. */
   branch?: string;
+  /**
+   * pi-vcs's notices for this checkout — a conversion it just made, or a parent repo covering it.
+   * Absent when it produced none; the prompt renders each one under the platform line, because a
+   * mutation nobody asked for is otherwise invisible.
+   */
+  notices?: string[];
+  /** Why the checkout exists but could not be described, in one line. Absent when it was read. */
+  unreadable?: string;
   platform: string;
 }
 
