@@ -264,9 +264,10 @@ export function registerVcsTool(pi: any): void {
           enum: [...LAND_OUTCOMES],
           description:
             "land: the outcome the human chose — `merge` folds the work into the checkout main " +
-            "lives in, `push` publishes it, `keep` leaves everything as it is, `discard` removes " +
-            "the isolated workspace copy. Required, and never chosen by the agent: it is the " +
-            "answer the human just gave.",
+            "lives in (advancing the branch or bookmark that was on its head, as a merge does), " +
+            "`push` publishes it, `keep` leaves everything as it is, `discard` removes the " +
+            "isolated workspace copy. Required, and never chosen by the agent: it is the answer " +
+            "the human just gave.",
         },
         ref: {
           type: "string",

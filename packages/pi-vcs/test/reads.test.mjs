@@ -135,6 +135,55 @@ test("changed reports a diff that failed, naming the command and its exit code",
   );
 });
 
+test("changed between two revisions answers what the tip added, on both VCSs", async () => {
+  // "The tip moved" and "the work changed" are different statements, and the caller that needs the
+  // difference is the one that decides whether a copy's tip is worth naming: `jj new`, `jj
+  // describe` and a bare `git commit --allow-empty` move a tip without touching a file.
+  const A = "a".repeat(40);
+  const B = "b".repeat(40);
+
+  const jj = fakeExec(jjCheckout({ [`jj diff --from ${A} --to ${B} --name-only`]: { code: 0, stdout: "b.txt\n" } }));
+  assert.deepEqual(await changed(jj.exec, "/r", { from: A, to: B }), ["b.txt"]);
+  assert.deepEqual(lines(jj.calls), [JJ_ROOT, GIT_TOPLEVEL, `jj diff --from ${A} --to ${B} --name-only`]);
+
+  const git = fakeExec(
+    gitCheckout({ [`git --no-optional-locks diff --name-only ${A} ${B}`]: { code: 0, stdout: "b.txt\n" } }),
+  );
+  assert.deepEqual(await changed(git.exec, "/r", { from: A, to: B }), ["b.txt"]);
+  assertGitReadOnly(git.calls);
+});
+
+test("a range that changed no paths is an empty answer, not a failed read", async () => {
+  // The moved-but-empty tip: the diff ran, answered, and named nothing. That is the whole answer
+  // the caller needs — and it must not be confused with a diff that could not run.
+  const A = "a".repeat(40);
+  const B = "b".repeat(40);
+  const { exec } = fakeExec(jjCheckout({ [`jj diff --from ${A} --to ${B} --name-only`]: { code: 0, stdout: "" } }));
+  assert.deepEqual(await changed(exec, "/r", { from: A, to: B }), []);
+});
+
+test("half a range is refused rather than silently compared with the working copy", async () => {
+  // `{ from }` alone would compare `from` with... whatever the default happens to be, which is the
+  // answer the caller already had. A half-specified range is a caller bug, and it says so.
+  const { exec, calls } = fakeExec(jjCheckout({}));
+  await assert.rejects(
+    () => changed(exec, "/r", { from: "a".repeat(40) }),
+    (error) => error instanceof VcsError && error.verb === "changed" && /both from and to/.test(error.message),
+  );
+  assert.deepEqual(lines(calls).filter((line) => line.startsWith("jj diff")), []);
+});
+
+test("a range whose diff timed out throws instead of reporting no changes", async () => {
+  const A = "a".repeat(40);
+  const B = "b".repeat(40);
+  const { exec } = fakeExec(jjCheckout({ [`jj diff --from ${A} --to ${B} --name-only`]: { code: TIMEOUT_EXIT } }));
+  await assert.rejects(
+    () => changed(exec, "/r", { from: A, to: B }),
+    (error) => error instanceof VcsError && /timed out/.test(error.message),
+    "an unanswered range read is not an empty answer",
+  );
+});
+
 test("head on jj reads @- as commit id plus change id", async () => {
   const { exec, calls } = fakeExec(
     jjCheckout({ [JJ_HEAD]: { code: 0, stdout: "f949dbe900000000000000000000000000000000 rpmzmpyl\n" } }),

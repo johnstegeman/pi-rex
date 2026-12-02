@@ -380,6 +380,13 @@ test("land folds two sibling copies into a jj workspace's primary, and both copi
     // The item's own tip is what the base now holds: the fold accumulated.
     const head = await must(base, ["jj", "log", "--no-graph", "-r", "@-", "-T", 'description.first_line() ++ "\\n"'], "base head");
     assert.equal(head.trim(), `item-${"ab"[index]}`);
+    // And `main` moved with the work, as git's checked-out branch does — a fold that left the
+    // bookmark behind would make `jj new main` abandon the item the wave had just landed.
+    assert.equal((await must(base, ["jj", "log", "--no-graph", "-r", "main", "-T", "commit_id"], "main's id")).trim(),
+      (await must(base, ["jj", "log", "--no-graph", "-r", "@-", "-T", "commit_id"], "base head id")).trim(),
+      `main must point at the folded tip after item-${"ab"[index]}`);
+    assert.equal((await must(base, ["git", "status", "--porcelain"], "base status")).trim(), "",
+      "the base checkout must be clean after a fold");
   }
 
   const shown = await must(base, ["ls", "-1"], "primary contents");
@@ -390,4 +397,110 @@ test("land folds two sibling copies into a jj workspace's primary, and both copi
     assert.equal(after.vcs, "jj");
     assert.equal(after.dirty, false, `${copy}: the fold must not leave the copy dirty or stale`);
   }
+});
+
+/** `jj log` one line of a template, for one revision, trimmed. */
+async function jjLine(cwd, rev, template) {
+  return (await must(cwd, ["jj", "log", "--no-graph", "-r", rev, "-T", template], `jj log -r ${rev}`)).trim();
+}
+
+test("land folds a jj item into the commit the base checkout is on, without rewriting main", async (t) => {
+  if (!jj.available) {
+    console.log("SKIP: jj not installed - install jj >= 0.47 to run the jj fold shapes");
+    t.skip("jj not installed");
+    return;
+  }
+
+  // `jj edit main` is the jj-idiomatic way to be "on main": the working copy **is** main's commit,
+  // so `@-` is main's parent. `head()` answers `@-` by design, and folding onto it put the item
+  // beside main; the follow-up rebase then rewrote main's own commit, moved its bookmark onto the
+  // rewrite and left the base checkout showing main's own diff as uncommitted. All three are
+  // asserted here, on real jj, because a command table cannot produce that state.
+  const tmp = mkdtempSync(join(TMP, "pi-vcs-land-jj-on-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+
+  const base = join(tmp, "primary");
+  mkdirSync(base);
+  await must(base, ["jj", "git", "init"], "jj repo");
+  writeFileSync(join(base, "a.txt"), "one\n");
+  await must(base, ["jj", "commit", "-m", "one"], "first commit");
+  writeFileSync(join(base, "b.txt"), "two\n");
+  await must(base, ["jj", "commit", "-m", "two"], "second commit");
+  await must(base, ["jj", "bookmark", "set", "main", "-r", "@-"], "main bookmark");
+  await must(base, ["jj", "edit", "main"], "check out main");
+  const mainBefore = await jjLine(base, "main", "commit_id");
+
+  // The copy starts from `main` explicitly: `jj workspace add`'s own default is the primary's `@-`,
+  // which in this shape is main's *parent*.
+  const copy = join(tmp, "w1");
+  await must(base, ["jj", "workspace", "add", "--colocate", "--name", "w1", "-r", "main", copy], "workspace w1");
+  writeFileSync(join(copy, "c.txt"), "item\n");
+  await must(copy, ["jj", "commit", "-m", "item-a"], "item commit");
+  await must(copy, ["jj", "bookmark", "set", "item-a", "-r", "@-"], "item bookmark");
+
+  const summary = await land(nodeExec, { where: copy, outcome: "merge", confirm: true });
+  assert.match(summary, /folded item-a onto the base checkout/, summary);
+  assert.match(summary, /main now points at it/, "the result must say the bookmark moved with the work");
+
+  // main's own commit was not rewritten: the pre-fold id still names the same commit.
+  assert.equal(await jjLine(base, mainBefore, 'description.first_line() ++ "|" ++ commit_id'),
+    `two|${mainBefore}`, "the fold must not rewrite the commit main was on");
+  // The item is on top of the commit the base checkout was on.
+  assert.equal(await jjLine(base, "parents(main)", "commit_id"), mainBefore, "the item's parent is the base's pre-fold head");
+  // main advanced onto the landed work, exactly as git's checked-out branch does.
+  const itemId = await jjLine(base, "item-a", "commit_id");
+  assert.equal(await jjLine(base, "main", "commit_id"), itemId, "main must point at the folded item");
+  // And the base checkout is settled on it: git sees no uncommitted work at all.
+  assert.equal((await must(base, ["git", "status", "--porcelain"], "base status")).trim(), "",
+    "the base checkout must be clean after the fold");
+  assert.equal((await must(base, ["git", "rev-parse", "HEAD"], "git head")).trim(), itemId,
+    "git's view of the base checkout is the folded tip");
+  assert.deepEqual((await must(base, ["ls", "-1"], "base contents")).split("\n").filter((line) => line !== "").sort(),
+    ["a.txt", "b.txt", "c.txt"]);
+});
+
+test("land refuses a jj fold that would change nothing, on real jj", async (t) => {
+  if (!jj.available) {
+    console.log("SKIP: jj not installed - install jj >= 0.47 to run the jj fold shapes");
+    t.skip("jj not installed");
+    return;
+  }
+
+  // Both no-ops exit 0 on jj ("Nothing changed"), so only a guard refuses them: a fold inside the
+  // base checkout, and a re-fold of work that already landed there.
+  const tmp = mkdtempSync(join(TMP, "pi-vcs-land-jj-noop-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+
+  const base = join(tmp, "primary");
+  mkdirSync(base);
+  await must(base, ["jj", "git", "init"], "jj repo");
+  writeFileSync(join(base, "a.txt"), "one\n");
+  await must(base, ["jj", "commit", "-m", "one"], "first commit");
+  await must(base, ["jj", "bookmark", "set", "main", "-r", "@-"], "main bookmark");
+  const mainBefore = await jjLine(base, "main", "commit_id");
+
+  // The base checkout is its own base: git and jj both answer `/primary`, so there is no copy.
+  await assert.rejects(
+    land(nodeExec, { where: base, outcome: "merge", ref: "main", confirm: true }),
+    /base checkout itself|no isolated copy/,
+    "a fold inside the base checkout must be refused",
+  );
+
+  // Work that already landed: the item is folded once, then folded again.
+  const copy = join(tmp, "w1");
+  await must(base, ["jj", "workspace", "add", "--colocate", "--name", "w1", copy], "workspace w1");
+  writeFileSync(join(copy, "b.txt"), "item\n");
+  await must(copy, ["jj", "commit", "-m", "item-a"], "item commit");
+  await must(copy, ["jj", "bookmark", "set", "item-a", "-r", "@-"], "item bookmark");
+  await must(copy, ["jj", "bookmark", "set", "main", "-r", "item-a"], "publish the item under main's name");
+  await land(nodeExec, { where: copy, outcome: "merge", ref: "item-a", confirm: true });
+
+  await assert.rejects(
+    land(nodeExec, { where: copy, outcome: "merge", ref: "item-a", confirm: true }),
+    /nothing to land/i,
+    "a re-fold of work that already landed must be refused",
+  );
+  assert.equal(await jjLine(base, "main", "commit_id"), await jjLine(copy, "item-a", "commit_id"),
+    "the refused re-fold must leave main where the first fold put it");
+  assert.notEqual(await jjLine(base, "main", "commit_id"), mainBefore);
 });

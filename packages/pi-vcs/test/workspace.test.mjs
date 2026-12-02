@@ -74,12 +74,17 @@ function gitCheckout(root, { dirty = "" } = {}) {
 /**
  * A jj checkout at `root`: colocated (so both probes answer the same root), clean unless `dirty`
  * says otherwise, and with git's view of the worktrees at `gitWorktrees`.
+ *
+ * `gitDirty` is the other half of a jj checkout's dirty question, and it is asked only when the
+ * refusal needs it: jj's `@` is a commit, so `jj diff` can report work while `git status` — which
+ * sees `@`'s parent — reports nothing uncommitted at all.
  */
-function jjCheckout(root, { dirty = "", gitWorktrees = [{ path: root }] } = {}) {
+function jjCheckout(root, { dirty = "", gitDirty = "", gitWorktrees = [{ path: root }] } = {}) {
   return {
     [JJ_ROOT]: { code: 0, stdout: `${root}\n` },
     [GIT_TOPLEVEL]: { code: 0, stdout: `${root}\n` },
     [JJ_DIFF]: { code: 0, stdout: dirty },
+    [GIT_STATUS]: { code: 0, stdout: gitDirty },
     [GIT_WORKTREES]: { code: 0, stdout: worktrees(gitWorktrees) },
   };
 }
@@ -141,11 +146,49 @@ test("a dirty source checkout is refused, naming commit and from", async (t) => 
   assert.equal(existsSync(parent), false, "a refusal created the workspace's parent directory");
 });
 
+test("a jj refusal says the work is @'s commit when git sees a clean tree", async () => {
+  // `changed()` on jj is `jj diff --from @- --to @`, so a checkout standing *on* a commit (`jj edit
+  // main`) reports work while git — which sees `@`'s parent — reports nothing uncommitted. The
+  // remedy differs: nothing would be lost by emptying `@`, and `jj new` does that without copying
+  // anything. Telling that caller to "commit first" would have them advance main instead.
+  const { exec, calls } = fakeExec(jjCheckout("/w", { dirty: "b.txt\n", gitDirty: "" }));
+
+  await assert.rejects(
+    () => workspaceNew(exec, { cwd: "/w", dir: "/tmp/x", provision: false }),
+    (error) =>
+      error instanceof VcsError &&
+      /refusing to create a workspace from a dirty tree/.test(error.message) &&
+      /Nothing here is uncommitted as git sees it/.test(error.message) &&
+      /jj new/.test(error.message),
+    "a jj refusal must name the command that empties @",
+  );
+  assert.ok(
+    lines(calls).includes(GIT_STATUS),
+    `git's own view must be asked before claiming what is uncommitted: ${lines(calls).join(" | ")}`,
+  );
+  assertNoMutation(calls);
+});
+
+test("a git dirty source gets no jj remedy sentence", async () => {
+  // The extra sentence belongs to the one shape where it is true. A git checkout's dirty tree is
+  // real uncommitted work, and naming `jj new` at it would be advice it cannot run.
+  const { exec } = fakeExec(gitCheckout("/r", { dirty: " M a.ts\n" }));
+
+  await assert.rejects(
+    () => workspaceNew(exec, { cwd: "/r", dir: "/tmp/x", provision: false }),
+    (error) => error instanceof VcsError && !/jj new/.test(error.message),
+  );
+});
+
 test("the dirty guard runs before the linked-worktree guard", async () => {
   // Both guards would fire in this shape. The order is part of the contract (Task 9 depends on it):
   // the reason a workspace is refused should be the work the caller can commit, not the shape of
   // the checkout — and `git worktree list` is never even read.
-  const linked = jjCheckout("/w/feat", { dirty: "a.ts\n", gitWorktrees: [{ path: "/w" }, { path: "/w/feat" }] });
+  const linked = jjCheckout("/w/feat", {
+    dirty: "a.ts\n",
+    gitDirty: "?? a.ts\n",
+    gitWorktrees: [{ path: "/w" }, { path: "/w/feat" }],
+  });
   const { exec, calls } = fakeExec(linked);
 
   await assert.rejects(
@@ -466,6 +509,21 @@ test("teardown refuses uncommitted work in a git worktree too", async () => {
     (error) => error instanceof VcsError && error.verb === "workspace.rm" && /uncommitted/.test(error.message),
   );
   assertNoMutation(calls);
+});
+
+test("the discard override is the only way past the teardown guard", async () => {
+  // The guard is not weakened: the same dirty workspace is still refused with the default, and the
+  // override removes it. `discard` is passed only by `land discard`'s confirmed path.
+  const refused = fakeExec(jjCheckout("/w", { dirty: "a.ts\n" }));
+  await assert.rejects(() => workspaceRm(refused.exec, "/w"), /uncommitted/);
+
+  const discarded = fakeExec({
+    ...jjCheckout("/w", { dirty: "a.ts\n", gitWorktrees: [{ path: "/primary" }, { path: "/w" }] }),
+    [JJ_WORKSPACES]: { code: 0, stdout: "default\t/primary\nw\t/w\n" },
+    "jj workspace forget w": {},
+  });
+  await workspaceRm(discarded.exec, "/w", { discard: true });
+  assert.ok(lines(discarded.calls).includes("jj workspace forget w"));
 });
 
 test("a teardown whose main-worktree read never answered is an error, never a removal", async () => {

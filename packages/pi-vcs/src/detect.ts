@@ -16,9 +16,22 @@
  * the decision to the other probe: with a timed-out jj probe, a colocated jj checkout comes
  * back as `{vcs:"git"}` — the wrong VCS for every verb above this one — and with a timeout on
  * git, a jj checkout gets converted on evidence that does not exist. Both are refused before
- * anything else happens. The one exception is deliberate: a jj that could not be *spawned* is
- * the ordinary answer on a machine without jj, where a git checkout is a supported shape, so
- * only a jj *timeout* is fatal there.
+ * anything else happens.
+ *
+ * A jj probe that **failed** is not a "no" either, and the directory decides how loud it is. Two
+ * cases, both measured:
+ *   - a `.jj` at or above `where` means the checkout *is* jj's, whatever jj said about it: an
+ *     unparsable config (`JJ_CONFIG` pointing at broken TOML) makes `jj workspace root` exit 1,
+ *     the git probe then answers the same directory, and detection used to report `{vcs:"git"}`
+ *     with no notice — so every write went through git in a repo jj owns and jj never saw it. A
+ *     failed jj probe over a `.jj` is now a loud `VcsError` carrying jj's own stderr, because a
+ *     degraded mode is the one thing this module may not do;
+ *   - the same `.jj` with jj *missing* from the machine is the other false statement: a `VcsError`
+ *     naming the binary and the 0.47 floor, never `no-checkout`. "Nothing here" is a fact about a
+ *     directory, and a `.jj` is the opposite fact.
+ *
+ * With no `.jj` anywhere above it, a jj that could not answer — missing from the machine, or
+ * saying it has no repo — is the ordinary answer for a git checkout, which is a supported shape.
  *
  * Both probes walk upward, so a `.jj` in a parent directory answers for a checkout below it, and
  * the conversion would then mutate a repo the caller is not standing in. Detection refuses that
@@ -66,11 +79,15 @@ const COLOCATE_ARGV = ["git", "colocation", "enable"];
 export async function detect(exec: Exec, where: string): Promise<VcsState> {
   const jj = await exec("jj", JJ_ROOT_ARGV, { cwd: where });
 
-  // Only a timeout is fatal for the jj probe: a spawn failure is "no jj on this machine", and a
-  // git-only checkout is a shape this module must still serve.
   if (jj.code === TIMEOUT_EXIT) throw notAnAnswer("jj", JJ_ROOT_ARGV, where, jj);
 
   if (jj.code !== 0) {
+    // A `.jj` at or above this directory outranks anything jj said about it: the checkout is
+    // jj's, so a jj that could not read it — or is not installed at all — is refused rather than
+    // handed to git, which would then write VCS state jj never sees.
+    const enclosing = enclosingJjCheckout(where);
+    if (enclosing !== undefined) throw jjUnusable(where, enclosing, jj);
+
     const git = await gitRead(exec, where, GIT_TOPLEVEL_ARGV);
     if (isNotAnAnswer(git.code)) throw notAnAnswer("git", GIT_READ_ARGV, where, git);
     if (git.code === 0) {
@@ -172,6 +189,52 @@ async function assertJjOwns(exec: Exec, jjRoot: string, where: string): Promise<
       "detect",
     );
   }
+}
+
+/**
+ * The nearest directory at or above `where` — `where` itself included — that holds a `.jj`, or
+ * `undefined` when there is none.
+ *
+ * The mirror of `nestedGitCheckout`, walking the other way: this is the filesystem fact that says
+ * "this directory belongs to jj", and it is asked only when jj itself failed to answer. A `.jj` is
+ * a directory in a real jj repo and a small file set in a linked workspace, so the question is
+ * presence, not shape.
+ */
+function enclosingJjCheckout(where: string): string | undefined {
+  let dir = resolve(where);
+  for (;;) {
+    if (existsSync(join(dir, ".jj"))) return dir;
+    const parent = dirname(dir);
+    if (parent === dir) return undefined;
+    dir = parent;
+  }
+}
+
+/**
+ * The refusal for a `.jj` whose jj did not describe it: never installed, or installed and failing.
+ *
+ * Both used to be silent — a failure fell through to git (which then owned the checkout, and jj
+ * never saw its writes), and a missing binary came back as `no-checkout`, which every consumer
+ * renders as "nothing here". jj's own words are carried through because they are the only part a
+ * human can act on: an old jj says "unrecognized subcommand", a broken `JJ_CONFIG` says which file
+ * and which line.
+ */
+function jjUnusable(where: string, jjRoot: string, probe: ExecResult): VcsError {
+  const command = ["jj", ...JJ_ROOT_ARGV].join(" ");
+  if (probe.code === SPAWN_FAILED_EXIT) {
+    return new VcsError(
+      `${where} is a jj checkout (${jjRoot} holds a .jj) but the jj binary could not be started` +
+        `${reason(probe)}; install jj (>= 0.47, the version with jj git colocation) and retry — ` +
+        "detection stopped rather than report a jj checkout as no checkout at all",
+      "detect",
+    );
+  }
+  return new VcsError(
+    `the jj probe (${command}) exited ${probe.code}${reason(probe)} in ${where}, and ${jjRoot} holds ` +
+      "a .jj: this is a jj checkout that jj itself could not read, so detection stopped rather than " +
+      "hand a jj checkout to git, whose writes jj would not see — fix what jj reports above and retry",
+    "detect",
+  );
 }
 
 /**

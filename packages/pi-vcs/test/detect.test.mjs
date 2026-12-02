@@ -34,6 +34,18 @@ function assertGitReadOnly(calls) {
   }
 }
 
+/**
+ * A real directory tree in `os.tmpdir()` with a `.jj` at its root: the filesystem question
+ * detection now asks before it hands a failed jj probe to git. Removed when the test ends.
+ */
+function jjDir(t, { sub = "sub" } = {}) {
+  const root = mkdtempSync(join(tmpdir(), "pi-vcs-detect-jj-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, ".jj"));
+  if (sub !== undefined) mkdirSync(join(root, sub));
+  return root;
+}
+
 /** The directory each recorded call ran in. */
 function dirsOf(calls) {
   return calls.map((call) => call.cwd);
@@ -400,6 +412,63 @@ test("a conversion that times out says colocation is unconfirmed", async () => {
   // The bare probe is part of the refusal to convert; the point here is that no *re-probe* follows
   // a conversion that never finished.
   assert.deepEqual(lines(calls), [JJ_ROOT, GIT_TOPLEVEL, GIT_BARE, COLOCATE]);
+});
+
+test("a jj checkout whose jj probe fails is an error, not a git checkout", async (t) => {
+  // Reproduced with `JJ_CONFIG` pointing at unparsable TOML in a colocated repo: `jj workspace
+  // root` exits 1, the git probe then answers the same directory, and detection used to return
+  // `{vcs: "git"}` with no notice — so `commit` ran `git add -A && git commit` in a repo jj owns
+  // and jj never saw it. Only a timeout used to be fatal; every other failure has to be too, as
+  // soon as a `.jj` says the directory is jj's.
+  const root = jjDir(t);
+  const { exec, calls } = fakeExec({
+    [JJ_ROOT]: { code: 1, stderr: "Error: Failed to parse config file\nCaused by: 1: expected a table" },
+    // No git entry: falling through to the git probe is the failure this test exists to catch.
+  });
+  await assert.rejects(
+    () => detect(exec, join(root, "sub")),
+    (error) =>
+      error instanceof VcsError &&
+      error.verb === "detect" &&
+      // jj's own words, so an old or misconfigured jj is actionable rather than mysterious.
+      /Failed to parse config file/.test(error.message) &&
+      /holds a \.jj/.test(error.message) &&
+      error.code !== "no-checkout",
+    "a jj checkout jj cannot read must be refused, with jj's own reason",
+  );
+  assert.deepEqual(lines(calls), [JJ_ROOT], "git must not be probed for a checkout jj owns");
+});
+
+test("a jj checkout with no jj binary is named, not reported as no checkout", async (t) => {
+  // A `.jj` is a fact about the directory. Reporting it as "not a git or jj checkout" — which is
+  // what a spawn failure used to produce — states something false about the checkout, and every
+  // consumer renders that code as "nothing here".
+  const root = jjDir(t);
+  const { exec, calls } = fakeExec({
+    [JJ_ROOT]: { code: SPAWN_FAILED_EXIT, stderr: "spawn jj ENOENT" },
+  });
+  await assert.rejects(
+    () => detect(exec, root),
+    (error) =>
+      error instanceof VcsError &&
+      error.verb === "detect" &&
+      error.code !== "no-checkout" &&
+      /install jj/.test(error.message) &&
+      /0\.47/.test(error.message),
+    "a jj checkout on a machine without jj must say so, with the floor to install",
+  );
+  assert.deepEqual(lines(calls), [JJ_ROOT]);
+});
+
+test("a jj checkout whose jj probe fails for a non-config reason is refused the same way", async (t) => {
+  // The rule is about the failure, not one particular cause: any non-zero, non-timeout answer with
+  // a `.jj` above the directory is a jj checkout jj did not describe.
+  const root = jjDir(t);
+  const { exec } = fakeExec({ [JJ_ROOT]: { code: 3, stderr: "Error: cannot read the repo" } });
+  await assert.rejects(
+    () => detect(exec, root),
+    (error) => error instanceof VcsError && /cannot read the repo/.test(error.message),
+  );
 });
 
 test("a machine with no jj at all still detects git", async () => {

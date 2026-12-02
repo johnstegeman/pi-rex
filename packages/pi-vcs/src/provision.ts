@@ -27,7 +27,8 @@
  *
  * Installs are sequential and stop at the first failure: a copy whose second package failed to
  * install is not a workspace anyone should be handed, and the error names the command, the
- * directory in the copy (and its absolute path) and the install's own words.
+ * directory in the copy (and its absolute path) and the install's own *first* line — never the
+ * usage dump that follows it, which is what made this failure twenty-five lines long.
  */
 import { readdirSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
@@ -153,17 +154,29 @@ function installFor(files: Set<string>): string[] | undefined {
 }
 
 /**
- * What the install said, for the error. A failure with no stderr — a spawn failure keeps its
- * errno in the message, but an install killed by a signal can leave none — still has to explain
- * itself, so the exit code is the fallback rather than an empty tail.
+ * What the install said, for the error — **one line** of it.
  *
- * A timeout is the one code that has to be spelled out even when stderr is present: an install
- * killed at the 15-minute bound can leave a progress line or a warning in stderr, and then the
- * stderr alone reads as an ordinary install failure — hiding the only signal a caller needs
- * (raise the bound, or the install is hanging rather than slow). So the code is appended there.
+ * An `npm ci` failure prints roughly twenty-five lines of usage text after the one line that says
+ * what went wrong, and this message is the tool result a model reads: the reason has to survive, the
+ * usage dump does not. The first non-empty line is where every installer puts the reason. How much
+ * was dropped is stated, so a caller knows there is more to go and look at in the copy.
+ *
+ * A failure with no stderr — a spawn failure keeps its errno in the message, but an install killed by
+ * a signal can leave none — still has to explain itself, so the exit code is the fallback rather than
+ * an empty tail. A timeout is the one code that has to be spelled out even when stderr is present: an
+ * install killed at the bound can leave a progress line, and then the stderr alone reads as an
+ * ordinary install failure — hiding the only signal a caller needs (raise the bound, or the install
+ * is hanging rather than slow). So the code is appended there.
  */
 function detail(result: ExecResult): string {
-  const stderr = result.stderr.trim();
-  if (result.code === TIMEOUT_EXIT) return `${stderr === "" ? "no output" : stderr} (exited ${result.code})`;
-  return stderr === "" ? `exited ${result.code} with no output` : stderr;
+  const lines = result.stderr
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "");
+  const [first] = lines;
+  const more = lines.length > 1 ? ` (+${lines.length - 1} more line${lines.length === 2 ? "" : "s"})` : "";
+  if (result.code === TIMEOUT_EXIT) {
+    return `${first === undefined ? "no output" : first}${more} (exited ${result.code})`;
+  }
+  return first === undefined ? `exited ${result.code} with no output` : `${first}${more}`;
 }

@@ -64,7 +64,7 @@ import { basename, dirname, resolve } from "node:path";
 import { changed } from "./changed.ts";
 import { detect, type Vcs, type VcsState } from "./detect.ts";
 import { VcsError } from "./errors.ts";
-import type { Exec } from "./exec.ts";
+import { gitRead, type Exec } from "./exec.ts";
 import { mutate, unset } from "./mutate.ts";
 import { provisionWorkspace } from "./provision.ts";
 import { readOrFail } from "./read.ts";
@@ -106,6 +106,8 @@ export interface WorkspaceInfo {
 const GIT_WORKTREE_ADD_ARGV = ["worktree", "add", "--detach"];
 const GIT_WORKTREE_REMOVE_ARGV = ["worktree", "remove", "--force"];
 const GIT_WORKTREE_PRUNE_ARGV = ["worktree", "prune"];
+/** `git status --porcelain`: what git considers uncommitted — asked of a jj checkout too, read-only. */
+const GIT_STATUS_ARGV = ["status", "--porcelain"];
 /** git's answer to "the commit the checkout currently holds". */
 const GIT_HEAD = "HEAD";
 
@@ -143,7 +145,7 @@ export async function workspaceNew(exec: Exec, opts: WorkspaceNewOptions): Promi
   const from = unset(opts.from);
   const state = await detect(exec, opts.cwd);
 
-  await assertCleanSource(exec, opts.cwd, from);
+  await assertCleanSource(exec, state, opts.cwd, from);
   await assertJjOwnsCheckout(exec, state);
   makeParentDirectory(path);
 
@@ -247,13 +249,23 @@ async function removeQuietly(exec: Exec, path: string): Promise<string> {
  *
  * Refuses when it holds uncommitted work, then tears it down through the VCS that owns it: git
  * `worktree remove --force` + `worktree prune`, jj `workspace forget` **then** the directory.
+ *
+ * `discard: true` is the one exception to the dirty guard, and it exists because the guard was
+ * refusing the only copy that ever needed discarding: `land discard`'s confirmed path is a human
+ * saying "throw this work away", and the work in the copy is exactly what makes it dirty. The
+ * confirmation is the authorization — nothing else in this module passes it, and `land` refuses the
+ * checkout `main` lives in before it gets here.
  */
-export async function workspaceRm(exec: Exec, dir: string): Promise<void> {
+export async function workspaceRm(
+  exec: Exec,
+  dir: string,
+  options: { discard?: boolean } = {},
+): Promise<void> {
   const path = resolve(dir);
   const { vcs, root } = await detect(exec, path);
 
   assertIsWorkspaceRoot(path, root);
-  await assertCommitted(exec, path);
+  if (options.discard !== true) await assertCommitted(exec, path);
 
   if (vcs === "git") {
     // The main worktree is where both commands run: it survives the removal, and it exists even
@@ -335,20 +347,47 @@ export async function prune(exec: Exec, cwd: string = process.cwd()): Promise<vo
  * `from` is the answer to the problem the refusal describes (uncommitted work is not copied), so a
  * caller that has already decided what to copy is not second-guessed: the dirty check is skipped
  * entirely, not merely ignored.
+ *
+ * The remedy is worded per shape, because "commit first" is the wrong advice for one of them. In a
+ * jj checkout `@` **is** a commit, so `jj edit main` reports work as uncommitted while git sees a
+ * clean tree — the checkout is on main and nothing would be lost by emptying `@`. `jj new` empties
+ * it without copying anything, which is the one command the caller needed to be told.
  */
 async function assertCleanSource(
   exec: Exec,
+  state: VcsState,
   cwd: string,
   from: string | undefined,
 ): Promise<void> {
   if (from !== undefined) return;
   const dirty = await changed(exec, cwd);
   if (dirty.length === 0) return;
+  const holdsACommit = await holdsACommitRatherThanADiff(exec, state);
   throw new VcsError(
     "refusing to create a workspace from a dirty tree: uncommitted work is not copied. " +
+      (holdsACommit
+        ? "Nothing here is uncommitted as git sees it — what jj reported is the commit @ holds, which " +
+          "is jj's normal state where a checkout is *on* a commit: `jj new` empties @ without copying " +
+          "anything, and vcs.commit records it instead. "
+        : "") +
       "Commit first with the vcs commit verb, or pass an explicit revision in from.",
     "workspace.new",
   );
+}
+
+/**
+ * Whether a jj checkout's uncommitted work is a **commit**, not a diff: jj reported paths while git
+ * reported nothing uncommitted.
+ *
+ * Asked only on the refusal path, and best effort on purpose — a git read that fails leaves the
+ * sentence out rather than turning a correct refusal into a read error. git is asked rather than jj
+ * because the question is what git thinks of this checkout, and it is read through `gitRead` like
+ * every other git command here (no lock, and no write).
+ */
+async function holdsACommitRatherThanADiff(exec: Exec, state: VcsState): Promise<boolean> {
+  if (state.vcs !== "jj") return false;
+  const seen = await gitRead(exec, state.root, GIT_STATUS_ARGV);
+  return seen.code === 0 && seen.stdout.trim() === "";
 }
 
 /**
@@ -450,13 +489,18 @@ function assertIsWorkspaceRoot(path: string, root: string): void {
 /**
  * Refuse to remove a workspace that holds uncommitted work. Both VCSs get the same guard, because
  * `jj workspace forget` alone would not refuse, and the guard has to be the module's either way.
+ *
+ * The remedy names only the commands that exist: a caller that truly means to lose the work has
+ * `land discard`, whose confirmation is the authorization — so telling it to "discard it
+ * deliberately" here, as an earlier version did, named nothing it could run.
  */
 async function assertCommitted(exec: Exec, where: string): Promise<void> {
   const dirty = await changed(exec, where);
   if (dirty.length === 0) return;
   throw new VcsError(
     `refusing to remove the workspace at ${where}: it holds uncommitted work (${summarise(dirty)}). ` +
-      "Commit it with the vcs commit verb, or discard it deliberately, and then remove the workspace.",
+      "Commit it with the vcs commit verb before removing the workspace; work you mean to lose goes " +
+      "through vcs land with the discard outcome.",
     "workspace.rm",
   );
 }
