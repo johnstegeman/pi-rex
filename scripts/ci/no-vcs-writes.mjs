@@ -82,10 +82,13 @@
 //   one product behaviour:
 //   - `packages/pi-subagents/src/worktree.ts` — `describeClosure` renders the sentence that tells a
 //     human how to bring the work back, and by design it names the command of *that* checkout:
-//     `git merge` on git, `jj bookmark set` + `jj rebase` on jj. Handing a jj developer a git
+//     `git merge` on git, and on jj the verb (`vcs land merge`) plus the merge spelled by hand —
+//     `jj new <base-head> <ref>` and `jj bookmark set <branch> -r @`. Handing a jj developer a git
 //     command is the bug this epic fixed, so these strings are branch-on-vcs product behaviour and
 //     not a violation. `pi-vcs` is where they would ideally live; that move is out of this task's
-//     scope, and the rows keep the surface visible until it happens.
+//     scope, and the rows keep the surface visible until it happens. (The `jj:rebase` row that used
+//     to sit here was removed with the sentence it excused: a rebase rewrites the commit the note
+//     names, so the note points at the verb and spells the merge instead.)
 //   - the two `systematic-debugging` reference files, for `git init` only: they teach a bug class
 //     ("a constructor that ran `git init` in the source tree") about the *reader's own* codebase.
 //     They are not instructions for this checkout, and rewriting the example would delete the
@@ -120,14 +123,21 @@ const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
  * `ls-files` is in the write set although it reads: the plan pinned it there (it refreshes the
  * index cache), and nothing in this repo needs it.
  *
- * **Audited against `git help -a` twice, and eleven verbs were missing.** The first pass found
- * `revert`, `commit-tree`, `hash-object`, `checkout-index`, `update-server-info` and `hook`; the
- * second found `commit-graph`, `multi-pack-index`, `mktag`, `mktree` and `remote`. All eleven write
- * VCS state and all passed. The class is the point — a closed list is only as good as the pass that
- * built it — so both audits are recorded here, and the claim is now the narrow one a reader can
- * check against `git help -a`: this list holds every **main porcelain, ancillary and plumbing**
- * command that writes a ref, the index, an object, a hook, or the repository's own config. A verb
- * found missing belongs on this list with a FAIL case beside it.
+ * **Audited against `git help -a` three times, and seventeen verbs were missing.** The first pass
+ * found `revert`, `commit-tree`, `hash-object`, `checkout-index`, `update-server-info` and `hook`;
+ * the second found `commit-graph`, `multi-pack-index`, `mktag`, `mktree` and `remote`; the third
+ * found `config`, `fast-import`, `index-pack`, `pack-objects`, `unpack-objects` and `diff-index`.
+ * All seventeen write VCS state and all passed, and every one is on the list below with a FAIL case
+ * beside it in `no-vcs-writes.test.mjs`. The class is the point — a closed list is only as good as
+ * the pass that built it — so **the previous version of this paragraph claimed more than any pass
+ * had checked**: it said the list held *every* main porcelain, ancillary and plumbing command that
+ * writes a ref, the index, an object, a hook, or the repository's own config, and the third pass
+ * falsified that in the same file (`config` was named while missing). The claim this file can
+ * support is the narrow, checkable one: the list holds **every writing command the three audits
+ * found** in `git help -a`'s porcelain, ancillary and plumbing sections — 60 of the 171 commands it
+ * lists, the rest being reads. That is not a proof of completeness, and it is not offered as one: a
+ * verb found missing belongs on this list with a FAIL case beside it, and three passes finding
+ * seventeen is the standing evidence that finding one is normal rather than surprising.
  *
  * Several verbs are dual-use — `branch`, `stash`, `tag`, `notes`, `worktree`, `reflog`,
  * `symbolic-ref`, `read-tree` all have read or listing forms. This list judges the *verb*, not the
@@ -150,11 +160,15 @@ const GIT_WRITES = new Map([
   ['commit', 'use vcs commit instead'],
   ['commit-graph', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['commit-tree', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
+  ['config', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
+  ['diff-index', 'use vcs changed for the read — diff-index refreshes the index it compares against'],
+  ['fast-import', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['fetch', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['filter-branch', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['gc', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['hash-object', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['hook', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
+  ['index-pack', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['init', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['ls-files', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['maintenance', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
@@ -165,6 +179,7 @@ const GIT_WRITES = new Map([
   ['multi-pack-index', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['mv', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['notes', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
+  ['pack-objects', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['pack-refs', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['prune', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['pull', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
@@ -187,6 +202,7 @@ const GIT_WRITES = new Map([
   ['tag', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['update-index', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['update-ref', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
+  ['unpack-objects', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['update-server-info', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['worktree', 'use the vcs workspace.new and workspace.rm verbs instead'],
   ['write-tree', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
@@ -254,8 +270,9 @@ const ALLOW = [
   },
   {
     file: 'packages/pi-subagents/src/worktree.ts',
-    rule: 'jj:rebase',
-    reason: 'the same sentence on jj rebases the bookmark onto @; branch-on-vcs product behaviour',
+    rule: 'jj:new',
+    reason:
+      'the same sentence spells the jj merge by hand (a merge commit on the base head); branch-on-vcs product behaviour',
   },
   {
     file: 'packages/pi-superpowers-plus/skills/systematic-debugging/defense-in-depth.md',
