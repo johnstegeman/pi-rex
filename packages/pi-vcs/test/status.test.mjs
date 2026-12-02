@@ -1,0 +1,330 @@
+// Status: the checkout in one call — which VCS owns it, its root, the directory the work is based
+// on, whether it holds uncommitted work, which workspace it is, and a branch when one resolves.
+//
+// The shapes that have to come out right, because fifteen later tasks read these fields:
+//   - a plain git checkout, where the base is the root itself;
+//   - git's wrapper layout (`<root>/main` exists) and the linked-worktree shape this repo's own
+//     checkouts are in, where `main` is a *sibling* and the base must be the main worktree — never
+//     the feature checkout naming itself as its own base (Review Focus 3);
+//   - a jj checkout whose workspace named `main` is the base;
+//   - the branch that does not resolve (detached git HEAD, no jj bookmark) is omitted, not faked.
+//
+// Two invariants are asserted on every case: each git read carries `--no-optional-locks` (in a jj
+// checkout git is read-only), and a probe that never answered — a timeout, a command that could
+// not be started — is an error, never an empty answer. A `dirty: false` derived from a timed-out
+// probe would be a lie the teardown guard and the implementer prompts would act on.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { TIMEOUT_EXIT, VcsError, status } from "../src/index.ts";
+import { fakeExec, lines } from "./helpers/fake-exec.mjs";
+
+const JJ_ROOT = "jj workspace root";
+const GIT_TOPLEVEL = "git --no-optional-locks rev-parse --show-toplevel";
+const GIT_WORKTREES = "git --no-optional-locks worktree list --porcelain";
+const GIT_STATUS = "git --no-optional-locks status --porcelain";
+const GIT_BRANCH = "git --no-optional-locks symbolic-ref --short HEAD";
+// The template text reaches jj with the backslash escapes intact (there is no shell in the way),
+// so jj's own template parser is what turns "\t" into a tab.
+const JJ_WORKSPACES = 'jj workspace list -T name ++ "\\t" ++ root ++ "\\n"';
+const JJ_DIFF = "jj diff --from @- --to @ --name-only";
+const JJ_BOOKMARKS = 'jj log --no-graph -r @ -T bookmarks ++ "\\n"';
+
+/** A `git worktree list --porcelain` body: one `worktree` line per entry, entries blank-separated. */
+function worktrees(entries) {
+  return entries
+    .map((entry) => {
+      if (entry.bare) return `worktree ${entry.path}\nbare\n`;
+      const head = entry.head ?? "1111111111111111111111111111111111111111";
+      return `worktree ${entry.path}\nHEAD ${head}\nbranch refs/heads/${entry.branch ?? "main"}\n`;
+    })
+    .join("\n");
+}
+
+/** Every git invocation is a read that takes no index lock. */
+function assertGitReadOnly(calls) {
+  const git = lines(calls).filter((line) => line.startsWith("git "));
+  assert.ok(git.length > 0, "no git call was recorded, so the read-only invariant is unverified");
+  for (const line of git) {
+    assert.ok(line.startsWith("git --no-optional-locks "), `git invocation must be --no-optional-locks: ${line}`);
+  }
+}
+
+const JJ_ABSENT = { code: 1, stderr: "Error: no jj repo found" };
+
+test("plain git: base is the root, worktree is the root path, branch is HEAD's", async () => {
+  const { exec, calls } = fakeExec({
+    [JJ_ROOT]: JJ_ABSENT,
+    [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
+    [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/r" }]) },
+    [GIT_STATUS]: { code: 0, stdout: "" },
+    [GIT_BRANCH]: { code: 0, stdout: "main\n" },
+  });
+  assert.deepEqual(await status(exec, "/r"), {
+    vcs: "git",
+    root: "/r",
+    base: "/r",
+    dirty: false,
+    worktree: "/r",
+    branch: "main",
+  });
+  assertGitReadOnly(calls);
+});
+
+test("probed from a subdirectory, every status read runs at the root", async () => {
+  const { exec, calls } = fakeExec({
+    [JJ_ROOT]: JJ_ABSENT,
+    [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
+    [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/r" }]) },
+    [GIT_STATUS]: { code: 0, stdout: "" },
+    [GIT_BRANCH]: { code: 0, stdout: "main\n" },
+  });
+  const result = await status(exec, "/r/sub");
+  assert.equal(result.root, "/r");
+  // The two detection probes are asked about `where` (the root does not exist until git
+  // answers); every read after that belongs to the root, or two of them would be answering
+  // about different directories.
+  assert.deepEqual(calls.map((call) => call.cwd), ["/r/sub", "/r/sub", "/r", "/r", "/r"]);
+});
+
+test("the two list parsers read their own text, blank lines or not", async () => {
+  // Named parsers, tested without a checkout: the base rule depends on reading these two lists
+  // exactly, and a blank line is not the only thing that can separate them.
+  const { parseGitWorktreeList, parseJjWorkspaceList } = await import("../src/status.ts");
+  assert.deepEqual(parseGitWorktreeList("worktree /w\nbare\n"), [{ path: "/w", bare: true }]);
+  assert.deepEqual(parseGitWorktreeList("worktree /w\nHEAD 1\nbranch refs/heads/main\nlocked\n"), [{ path: "/w" }]);
+  assert.deepEqual(parseGitWorktreeList("worktree /w\nbare\nworktree /w/feat\nHEAD 2\n"), [
+    { path: "/w", bare: true },
+    { path: "/w/feat" },
+  ]);
+  assert.deepEqual(parseGitWorktreeList(""), []);
+  assert.deepEqual(parseJjWorkspaceList("default\t/r\nmain\t/r/main\n"), [
+    { name: "default", path: "/r" },
+    { name: "main", path: "/r/main" },
+  ]);
+  assert.deepEqual(parseJjWorkspaceList(""), []);
+});
+
+test("git wrapper: a checkout at <main>/main is based on the main worktree", async () => {
+  // The wrapper layout rex-config has: the repository is /w, and the checkout in use is /w/main.
+  const { exec } = fakeExec({
+    [JJ_ROOT]: JJ_ABSENT,
+    [GIT_TOPLEVEL]: { code: 0, stdout: "/w/main\n" },
+    [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/w" }, { path: "/w/main", branch: "feat" }]) },
+    [GIT_STATUS]: { code: 0, stdout: "" },
+    [GIT_BRANCH]: { code: 0, stdout: "feat\n" },
+  });
+  const result = await status(exec, "/w/main");
+  assert.equal(result.root, "/w/main");
+  assert.equal(result.base, "/w");
+  assert.equal(result.worktree, "/w/main");
+});
+
+test("the wrapper case of that rule: a workspace at <root>/main is the base", async () => {
+  const { exec } = fakeExec({
+    [JJ_ROOT]: JJ_ABSENT,
+    [GIT_TOPLEVEL]: { code: 0, stdout: "/w\n" },
+    [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/w" }, { path: "/w/main", branch: "main" }]) },
+    [GIT_STATUS]: { code: 0, stdout: "" },
+    [GIT_BRANCH]: { code: 0, stdout: "feat\n" },
+  });
+  const result = await status(exec, "/w");
+  assert.equal(result.base, "/w/main", "a workspace at <root>/main outranks the root itself");
+});
+
+test("a linked worktree is based on the main checkout, never on itself", async () => {
+  // This repo's own shape: the main worktree is a bare repository, and the feature checkout is a
+  // sibling. `<root>/main` never exists here, so the main-worktree clause is the only one that can
+  // answer — and the answer must not be the feature checkout (Review Focus 3).
+  const { exec } = fakeExec({
+    [JJ_ROOT]: JJ_ABSENT,
+    [GIT_TOPLEVEL]: { code: 0, stdout: "/w/feat\n" },
+    [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/w", bare: true }, { path: "/w/feat", branch: "feat" }]) },
+    [GIT_STATUS]: { code: 0, stdout: "" },
+    [GIT_BRANCH]: { code: 0, stdout: "feat\n" },
+  });
+  assert.deepEqual(await status(exec, "/w/feat"), {
+    vcs: "git",
+    root: "/w/feat",
+    base: "/w",
+    dirty: false,
+    worktree: "/w/feat",
+    branch: "feat",
+  });
+});
+
+test("the main worktree is found by git's flag, not by its position in the list", async () => {
+  // Same shape with the entries reversed, which git may do in a future version and a `worktree`
+  // file layout can produce today. Reading the *first* entry as the main worktree would name the
+  // feature checkout as its own base here.
+  const { exec } = fakeExec({
+    [JJ_ROOT]: JJ_ABSENT,
+    [GIT_TOPLEVEL]: { code: 0, stdout: "/w/feat\n" },
+    [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/w/feat", branch: "feat" }, { path: "/w", bare: true }]) },
+    [GIT_STATUS]: { code: 0, stdout: "" },
+    [GIT_BRANCH]: { code: 0, stdout: "feat\n" },
+  });
+  const result = await status(exec, "/w/feat");
+  assert.equal(result.base, "/w");
+  assert.equal(result.worktree, "/w/feat");
+});
+
+test("jj: the workspace named main is the base, and worktree is this workspace's name", async () => {
+  const { exec, calls } = fakeExec({
+    [JJ_ROOT]: { code: 0, stdout: "/r\n" },
+    [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
+    [JJ_WORKSPACES]: { code: 0, stdout: "default\t/r\nmain\t/r/main\n" },
+    [JJ_DIFF]: { code: 0, stdout: "" },
+    [JJ_BOOKMARKS]: { code: 0, stdout: "\n" },
+  });
+  const result = await status(exec, "/r");
+  assert.deepEqual(result, {
+    vcs: "jj",
+    root: "/r",
+    base: "/r/main",
+    dirty: false,
+    worktree: "default",
+  });
+  assert.equal("branch" in result, false, "no bookmark at @ means no branch, not an empty one");
+  assertGitReadOnly(calls);
+});
+
+test("jj with only a default workspace: base is the root", async () => {
+  const { exec } = fakeExec({
+    [JJ_ROOT]: { code: 0, stdout: "/r\n" },
+    [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
+    [JJ_WORKSPACES]: { code: 0, stdout: "default\t/r\n" },
+    [JJ_DIFF]: { code: 0, stdout: "" },
+    [JJ_BOOKMARKS]: { code: 0, stdout: "work\n" },
+  });
+  assert.deepEqual(await status(exec, "/r"), {
+    vcs: "jj",
+    root: "/r",
+    base: "/r",
+    dirty: false,
+    worktree: "default",
+    branch: "work",
+  });
+});
+
+test("jj: a workspace list that does not contain this root is an error, not a guessed name", async () => {
+  // `worktree` is what teardown hands to `jj workspace forget`, so a name resolved to the wrong
+  // workspace would forget somebody else's work. Say what was seen and stop.
+  const { exec } = fakeExec({
+    [JJ_ROOT]: { code: 0, stdout: "/r\n" },
+    [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
+    [JJ_WORKSPACES]: { code: 0, stdout: "default\t/somewhere-else\n" },
+    [JJ_DIFF]: { code: 0, stdout: "" },
+    [JJ_BOOKMARKS]: { code: 0, stdout: "\n" },
+  });
+  await assert.rejects(
+    () => status(exec, "/r"),
+    (error) =>
+      error instanceof VcsError &&
+      error.verb === "status" &&
+      /\/r\b/.test(error.message) &&
+      /somewhere-else/.test(error.message),
+  );
+});
+
+test("a detached git HEAD omits the branch", async () => {
+  const { exec } = fakeExec({
+    [JJ_ROOT]: JJ_ABSENT,
+    [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
+    [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/r" }]) },
+    [GIT_STATUS]: { code: 0, stdout: "" },
+    // `git symbolic-ref` exits 1 on a detached HEAD: that is the answer "there is no branch".
+    [GIT_BRANCH]: { code: 1, stderr: "fatal: ref HEAD is not a symbolic ref" },
+  });
+  const result = await status(exec, "/r");
+  assert.equal(result.branch, undefined);
+  assert.equal("branch" in result, false, "an unresolved branch is omitted, not set to undefined");
+});
+
+test("dirty is true when git status --porcelain has anything in it", async () => {
+  const { exec } = fakeExec({
+    [JJ_ROOT]: JJ_ABSENT,
+    [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
+    [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/r" }]) },
+    [GIT_STATUS]: { code: 0, stdout: " M src/a.ts\n?? src/b.ts\n" },
+    [GIT_BRANCH]: { code: 0, stdout: "main\n" },
+  });
+  assert.equal((await status(exec, "/r")).dirty, true);
+});
+
+test("dirty is true when jj diff --name-only has anything in it", async () => {
+  const { exec } = fakeExec({
+    [JJ_ROOT]: { code: 0, stdout: "/r\n" },
+    [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
+    [JJ_WORKSPACES]: { code: 0, stdout: "default\t/r\n" },
+    [JJ_DIFF]: { code: 0, stdout: "src/a.ts\n" },
+    [JJ_BOOKMARKS]: { code: 0, stdout: "\n" },
+  });
+  assert.equal((await status(exec, "/r")).dirty, true);
+});
+
+test("a git probe that timed out is an error, never an empty answer", async () => {
+  for (const probe of [GIT_WORKTREES, GIT_STATUS, GIT_BRANCH]) {
+    const { exec } = fakeExec({
+      [JJ_ROOT]: JJ_ABSENT,
+      [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
+      [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/r" }]) },
+      [GIT_STATUS]: { code: 0, stdout: "" },
+      [GIT_BRANCH]: { code: 0, stdout: "main\n" },
+      [probe]: { code: TIMEOUT_EXIT, stderr: "" },
+    });
+    await assert.rejects(
+      () => status(exec, "/r"),
+      (error) =>
+        error instanceof VcsError && error.verb === "status" && /timed out/.test(error.message) && error.message.includes(probe),
+      `${probe} returning a timeout must throw, not be read as "nothing to report"`,
+    );
+  }
+});
+
+test("a jj probe that timed out is an error, never an empty answer", async () => {
+  for (const probe of [JJ_WORKSPACES, JJ_DIFF, JJ_BOOKMARKS]) {
+    const { exec } = fakeExec({
+      [JJ_ROOT]: { code: 0, stdout: "/r\n" },
+      [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
+      [JJ_WORKSPACES]: { code: 0, stdout: "default\t/r\n" },
+      [JJ_DIFF]: { code: 0, stdout: "" },
+      [JJ_BOOKMARKS]: { code: 0, stdout: "\n" },
+      [probe]: { code: TIMEOUT_EXIT, stderr: "" },
+    });
+    await assert.rejects(
+      () => status(exec, "/r"),
+      (error) => error instanceof VcsError && error.verb === "status" && /timed out/.test(error.message),
+    );
+  }
+});
+
+test("a jj diff that fails is an error naming the command and its exit code", async () => {
+  const { exec } = fakeExec({
+    [JJ_ROOT]: { code: 0, stdout: "/r\n" },
+    [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
+    [JJ_WORKSPACES]: { code: 0, stdout: "default\t/r\n" },
+    [JJ_DIFF]: { code: 2, stderr: "error: unexpected argument '--name-only'" },
+    [JJ_BOOKMARKS]: { code: 0, stdout: "\n" },
+  });
+  await assert.rejects(
+    () => status(exec, "/r"),
+    (error) =>
+      error instanceof VcsError &&
+      error.verb === "status" &&
+      /jj diff --from @- --to @ --name-only/.test(error.message) &&
+      /exited 2/.test(error.message) &&
+      /unexpected argument '--name-only'/.test(error.message),
+  );
+});
+
+test("status defaults to the current directory", async () => {
+  const { exec, calls } = fakeExec({
+    [JJ_ROOT]: JJ_ABSENT,
+    [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
+    [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/r" }]) },
+    [GIT_STATUS]: { code: 0, stdout: "" },
+    [GIT_BRANCH]: { code: 0, stdout: "main\n" },
+  });
+  assert.equal((await status(exec)).root, "/r");
+  assert.equal(calls[0].cwd, process.cwd());
+});

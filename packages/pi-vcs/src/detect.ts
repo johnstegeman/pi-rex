@@ -104,7 +104,7 @@ export async function detect(exec: Exec, where: string): Promise<VcsState> {
  * started. Neither may be read as "this is not the VCS" — the answer would then come from the
  * other probe, which is how a colocated jj checkout gets reported as git.
  */
-function isNotAnAnswer(code: number): boolean {
+export function isNotAnAnswer(code: number): boolean {
   return code === TIMEOUT_EXIT || code === SPAWN_FAILED_EXIT;
 }
 
@@ -117,17 +117,29 @@ function didNotAnswer(result: ExecResult): string {
 
 /**
  * The error for a probe that did not answer. It names the command and the directory, and says
- * that detection stopped — the one thing it must never do is pretend the directory belongs to
- * the other VCS.
+ * what the caller therefore could not do — the one thing it must never do is pretend the probe
+ * said "nothing here".
+ *
+ * Exported, with the last two arguments defaulted to the detection wording, because every later
+ * verb (status, changed, workspace, land) reads through the same probes and has the same rule: a
+ * probe that never ran is not an empty answer. Those verbs pass their own verb name and the
+ * consequence they refused to guess.
  */
-function notAnAnswer(command: string, argv: readonly string[], dir: string, probe: ExecResult): VcsError {
+export function notAnAnswer(
+  command: string,
+  argv: readonly string[],
+  dir: string,
+  probe: ExecResult,
+  context: { verb?: string; consequence?: string } = {},
+): VcsError {
   const remedy =
     probe.code === TIMEOUT_EXIT ? "retry, and allow the command more time" : `install ${command} and retry`;
+  const consequence =
+    context.consequence ?? "detection could not tell whether this is a git or jj checkout";
   return new VcsError(
     `the ${command} probe (${[command, ...argv].join(" ")}) ${didNotAnswer(probe)} while inspecting ` +
-      `${dir}; detection could not tell whether this is a git or jj checkout, so nothing was ` +
-      `changed — ${remedy}`,
-    "detect",
+      `${dir}; ${consequence}, so nothing was changed — ${remedy}`,
+    context.verb ?? "detect",
   );
 }
 

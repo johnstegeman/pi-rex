@@ -4,13 +4,13 @@
  * VCS-agnostic checkout operations for pi-rex.
  *
  * One code path whether the developer's checkout is git or jj (Jujutsu). Today this module
- * ships detection only; the verbs that build on it (status, changed, head, mergeBase,
- * workspace lifecycle, commit, land) land in the tasks that follow, on the same injected
- * `Exec` so their unit tests need no real checkout.
+ * ships detection and status; the verbs built on them (changed, head, mergeBase, workspace
+ * lifecycle, commit, land) land in the tasks that follow, on the same injected `Exec` so their
+ * unit tests need no real checkout.
  *
  * Two surfaces, one implementation:
- *   - a typed module API (`detect`, `gitRead`, the `Exec` adapters) for pi-subagents, the
- *     SDD scripts and the guard tests to import;
+ *   - a typed module API (`detect`, `status`, `gitRead`, the `Exec` adapters) for pi-subagents,
+ *     the SDD scripts and the guard tests to import;
  *   - one codemode tool, `vcs`, which dispatches the same verbs for the model.
  *
  * Types are kept structural (`pi: any` at the factory boundary) so the package loads without
@@ -24,6 +24,8 @@ export { SPAWN_FAILED_EXIT, TIMEOUT_EXIT, gitRead, nodeExec, piExec } from "./ex
 export type { Exec, ExecResult } from "./exec.ts";
 export { detect } from "./detect.ts";
 export type { Vcs, VcsState } from "./detect.ts";
+export { status } from "./status.ts";
+export type { VcsStatus } from "./status.ts";
 
 /** One line a model can read, plus the notices a call produced. */
 function describe(state: VcsState): string {
