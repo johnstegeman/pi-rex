@@ -8,13 +8,14 @@
     // resolves into those sources, so this program has to accept the same spelling. `typecheck` is
     // `tsc --noEmit`, which is what permits the option.
     //
-    // Consequence, deliberate and not part of any gate: the emitting `tsc` build does not accept
-    // this option, and it would in any case fail on `rootDir: "src"` because pi-vcs's sources live
-    // outside it. Making `npm run build` emit again needs the build-layout change the design pins
-    // as its second option (`rootDir: "."` plus pi-vcs's sources in `include`) — see
-    // docs/superpowers/specs/2026-12-02-vcs-agnostic-pi-rex-design.md, "How pi-subagents reaches
-    // pi-vcs".
+    // An emitting build needs one of `noEmit` / `emitDeclarationOnly` /
+    // `rewriteRelativeImportExtensions` alongside this option (TS5096), and the choice here is
+    // `rewriteRelativeImportExtensions`: it keeps `npm run build` producing `dist` JavaScript, with
+    // every relative `.ts` specifier rewritten to `.js` so the output is runnable. `pi-vcs`'s own
+    // sources are not emitted either way — they are a `file:` dependency, typechecked through
+    // their `.ts` entry point and never compiled here — which is why `rootDir: "src"` stays.
     "allowImportingTsExtensions": true,
+    "rewriteRelativeImportExtensions": true,
     "strict": true,
     "esModuleInterop": true,
     "skipLibCheck": true,

@@ -228,7 +228,18 @@ function formatTaskNotification(record: AgentRecord, resultMaxLen: number, showC
 /** Build AgentDetails from a base + record-specific fields. */
 function buildDetails(
   base: Pick<AgentDetails, "displayName" | "description" | "subagentType" | "modelName" | "tags">,
-  record: { toolUses: number; startedAt: number; completedAt?: number; status: string; error?: string; id?: string; session?: any; lifetimeUsage: LifetimeUsage },
+  record: {
+    toolUses: number;
+    startedAt: number;
+    completedAt?: number;
+    status: string;
+    error?: string;
+    id?: string;
+    session?: any;
+    lifetimeUsage: LifetimeUsage;
+    /** What the teardown did — carried so the work's name is a field, not prose to be parsed. */
+    worktreeResult?: { hasChanges: boolean; workspace?: string };
+  },
   activity?: AgentActivity,
   overrides?: Partial<AgentDetails>,
 ): AgentDetails {
@@ -246,6 +257,10 @@ function buildDetails(
     status: record.status as AgentDetails["status"],
     agentId: record.id,
     error: record.error,
+    // The name the agent's work exists under, when the teardown recorded one. A consumer (another
+    // extension reading the tool result, or a model that must land the work) should never have to
+    // regex the closure sentence out of prose to find it.
+    workspace: record.worktreeResult?.workspace,
     ...overrides,
   };
 }
@@ -3374,6 +3389,9 @@ Terse command-style prompts produce shallow, generic work.
           agentId: String(record.id),
           ...(record.alias || record.handle ? { handle: String(record.alias ?? record.handle) } : {}),
           status: String(record.status),
+          // The name an isolated agent's work exists under, when the teardown kept one: the pointer
+          // has to be actionable, not something a consumer finds by reading the prose.
+          ...(record.worktreeResult?.workspace ? { workspace: String(record.worktreeResult.workspace) } : {}),
           ...(record.result ? { result: String(record.result) } : {}),
           ...(record.error ? { error: String(record.error) } : {}),
         },

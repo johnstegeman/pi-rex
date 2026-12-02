@@ -24,7 +24,7 @@ For the channel list, the reply envelope, the per-channel snippets and the event
 | `isBackground` | boolean | Occupies a `maxConcurrent` slot and queues behind them. Every RPC spawn runs detached regardless; this is what decides whether it is *pooled* |
 | `bypassQueue` | boolean | Starts immediately even when the concurrency limit would queue it. The slot is still counted once running |
 | `structuredOutput` | CompiledSchema | Makes the child report through a `StructuredOutput` tool |
-| `isolation` | `"worktree"` | Temp git worktree, committed to a `pi-agent-*` branch on completion |
+| `isolation` | `"worktree"` | Temp workspace copy — a git worktree, or a jj workspace in a jj checkout — committed to a `pi-agent-*` branch (git) or bookmark (jj) on completion. Created unprovisioned: the child installs at its first gate |
 | `cwd` | absolute path | The agent's tools operate here; `.pi` config still loads from the parent session's project |
 | `invocation` | AgentInvocation | Resolved snapshot used for UI display |
 | `signal` | AbortSignal | Aborting it stops the subagent |
@@ -61,8 +61,8 @@ One of these already shipped as a bug in this project's own README example, so i
 | You might write | What it does | What you meant |
 |---|---|---|
 | `run_in_background` | Forwarded verbatim and ignored — it is the [`Agent`](../README.md#agent) *tool's* parameter name | `isBackground` |
-| `isolated: true` | Disables extensions, skills and nested tools | `isolation: "worktree"` for a git worktree |
-| `isolation: "worktree"` | Creates a git worktree | `isolated: true` to strip capabilities |
+| `isolated: true` | Disables extensions, skills and nested tools | `isolation: "worktree"` for an isolated workspace copy |
+| `isolation: "worktree"` | Creates an isolated workspace copy (a git worktree or a jj workspace) | `isolated: true` to strip capabilities |
 | `configCwd` | Stripped | `cwd` |
 | `max_turns` / `thinking` / `inherit_context` | Ignored — tool and frontmatter spellings | `maxTurns` / `thinkingLevel` / `inheritContext` |
 | `memory` | Nothing. **There is no such option** | Memory scope comes only from the agent definition's frontmatter |
@@ -85,8 +85,7 @@ Every failure reaches the caller as `{ success: false, error }`, where `error` i
 | `SpawnOptions.cwd must be an absolute path: "<value>"` | `src/agent-manager.ts:85` |
 | `SpawnOptions.cwd does not exist: "<cwd>"` | `src/agent-manager.ts:91` |
 | `SpawnOptions.cwd is not a directory: "<cwd>"` | `src/agent-manager.ts:94` |
-| `Cannot run with isolation: "worktree" — not a git repo, no commits yet, or 'git worktree add' failed.` | `src/agent-manager.ts:716-719`, surfaced through `awaitStartup` |
-| git plumbing failures | `src/worktree.ts:76` |
+| the `vcs` module's own refusal — a dirty source, no commits, not a checkout, a jj workspace that cannot be registered | through `workspaceNew` in `src/worktree.ts`, surfaced through `awaitStartup` (`pi-vcs` names the remedy: commit first, or pass a revision) |
 | `Agent not found` | stop — `src/cross-extension-rpc.ts:170` |
 | `Agent is owned by another agent or workflow` | stop — `:178` |
 | `Agent is not running` | stop — `:182`. The record exists, so it has already settled |

@@ -1250,11 +1250,27 @@ export class AgentManager {
             record.outputCleanup = undefined;
           }
 
-          // Best-effort worktree cleanup on error
+          // Best-effort worktree cleanup on error. "Best effort" is about the teardown, never about
+          // the work: a teardown that recorded a name must say so even on this path, or the only
+          // pointer to the agent's output dies with the copy and the caller is left holding an
+          // error whose prose names no artifact. The sentence is the same one the success path
+          // appends (`describeClosure`), and the name is also on `record.worktreeResult`, which the
+          // Agent result now surfaces as a field.
           if (record.worktree) {
             try {
               const wtResult = await cleanupWorktree(pi, baseCwd, record.worktree, options.description);
               record.worktreeResult = wtResult;
+              if (wtResult.hasChanges && wtResult.workspace) {
+                const repoNote = customCwd !== undefined ? ` in \`${baseCwd}\`` : "";
+                const closure = await closureNote(pi, baseCwd, wtResult.workspace, repoNote);
+                record.result = record.result?.trim()
+                  ? `${record.result}\n\n---\n${closure}`
+                  : closure;
+                // And the pointer goes in the error as well: this path settles as `error`, and the
+                // Agent result renders `Error:` — not `result` — for a failed run, so a sentence
+                // that only reached `result` would be a note nobody reads.
+                record.error = `${record.error ?? "the run failed"}; its work was saved as \`${wtResult.workspace}\``;
+              }
             } catch { /* ignore cleanup errors */ }
           }
 

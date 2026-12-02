@@ -1062,6 +1062,44 @@ describe("AgentManager — isolation: worktree fails loud, no silent fallback", 
     });
   });
 
+  it("keeps the pointer to the work when a run fails after its teardown recorded a name", async () => {
+    // A run that fails after the child committed — a crashed final turn, a rejected provider call —
+    // reaches the error path, where the teardown still commits and names the work. Before this, the
+    // closure note only ran on the success path and nothing read `worktreeResult.workspace`, so the
+    // record settled as "error" with no artifact named anywhere: the only pointer to the work died
+    // with the copy.
+    const { createWorktree, cleanupWorktree, closureNote } = await import("../src/worktree.js");
+    const wt = { path: "/wt/a", workspace: "pi-agent-a", baseSha: "abc", workPath: "/wt/a" };
+    vi.mocked(createWorktree).mockResolvedValueOnce(wt as never);
+    vi.mocked(cleanupWorktree).mockReturnValueOnce({ hasChanges: true, workspace: "pi-agent-a" } as never);
+    vi.mocked(closureNote).mockImplementationOnce(async () => "Changes saved to branch `pi-agent-a`.");
+    vi.mocked(runAgent).mockImplementationOnce(async (_ctx, _type, _prompt, options: any) => {
+      options.onSessionCreated?.(mockSession());
+      throw new Error("the child gave up");
+    });
+
+    manager = new AgentManager();
+    const id = manager.spawn(mockPi, mockCtx, "X", "go", {
+      description: "go", isBackground: true, isolation: "worktree",
+    });
+    await manager.awaitStartup(id);
+    // The record's `promise` settles when the run is over *including* its teardown: `status`
+    // flips to "error" at the top of the failure path, before the copy is dealt with, so a status
+    // poll would read the record mid-teardown.
+    await manager.getRecord(id)!.promise;
+    expect(manager.getRecord(id)!.status).toBe("error");
+
+    const record = manager.getRecord(id)!;
+    // The failure is still the failure...
+    expect(record.error).toContain("the child gave up");
+    // ...and it now names the artifact the work survives as, in the field the Agent result renders.
+    expect(record.error).toContain("pi-agent-a");
+    // The full landing sentence is on the prose, which `get_subagent_result` returns.
+    expect(record.result).toContain("Changes saved to branch `pi-agent-a`.");
+    // And the name is a field of the record, not something to regex out of prose.
+    expect(record.worktreeResult).toEqual({ hasChanges: true, workspace: "pi-agent-a" });
+  });
+
   it("a stop that lands during the copy discards the worktree instead of running", async () => {
     // Window that did not exist when creation was synchronous: abort() can mark
     // the record stopped while the repo is still being copied.

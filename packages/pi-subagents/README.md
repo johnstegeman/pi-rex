@@ -335,7 +335,7 @@ All fields are optional — sensible defaults for everything.
 | `skills` | `true` | `true` inherits the parent's skills; `false` inherits none. A comma-separated list preloads **only** those skills into the system prompt and does not inherit the rest (see [Skill Preloading](#skill-preloading) for discovery locations) |
 | `memory` | — | Persistent agent memory scope: `project`, `local`, or `user`. Auto-detects read-only agents |
 | `disallowed_tools` | — | Comma-separated tools to deny even if extensions provide them |
-| `isolation` | — | Set to `worktree` to run in an isolated git worktree, or `off` to refuse one even when the caller passes `isolation: "worktree"` (frontmatter is authoritative). `none`, `no`, and `false` are accepted spellings of `off` |
+| `isolation` | — | Set to `worktree` to run in an isolated workspace copy (a git worktree or a jj workspace, whichever the checkout is), or `off` to refuse one even when the caller passes `isolation: "worktree"` (frontmatter is authoritative). `none`, `no`, and `false` are accepted spellings of `off` |
 | `model` | inherit parent | Model — `provider/modelId` or fuzzy name (`"haiku"`, `"sonnet"`). Resolved tolerantly (`.`/`-` and a trailing date stamp are interchangeable) and falls back to the same model under another provider if the named one doesn't have it |
 | `thinking` | inherit | off, minimal, low, medium, high, xhigh, max — actual availability depends on your pi version and model; pi clamps unsupported levels down |
 | `max_turns` | unlimited | Max agentic turns before graceful shutdown. `0` or omit for unlimited |
@@ -442,7 +442,7 @@ Launch a sub-agent.
 | `run_in_background` | boolean | no | Defaults to `true`; `false` blocks and returns the result inline |
 | `resume` | string | no | Agent ID or handle to resume a previous session. An agent whose in-memory record has been evicted is reopened from disk automatically, and the result says `resumed from disk` with the new record's id and handle |
 | `isolated` | boolean | no | No extension/MCP tools |
-| `isolation` | `"off"` \| `"worktree"` | no | `worktree` runs in an isolated git worktree; `off` (the default) does not. Absent from the schema entirely when `worktreeIsolation: false` |
+| `isolation` | `"off"` \| `"worktree"` | no | `worktree` runs in an isolated workspace copy — a git worktree, or a jj workspace in a jj checkout; `off` (the default) does not. Absent from the schema entirely when `worktreeIsolation: false` |
 | `inherit_context` | boolean | no | Fork parent conversation into agent |
 
 ### `SubagentWorkflow`
@@ -837,7 +837,7 @@ pi.events.emit("subagents:rpc:spawn", {
 
 `options.model` accepts either a `Model` object (e.g. `ctx.model`) or a `"provider/modelId"` string — strings are resolved against `ctx.modelRegistry` at the RPC boundary, so cross-extension callers can forward serializable values without losing auth context. Resolution is fuzzy, so a bare `"sonnet"` can land on a provider you never named: with [Model Scope](#model-scope) on, an override that resolves outside `enabledModels` is refused with an error envelope listing the allowed models, exactly as a caller-supplied `Agent({ model })` is. `null` means unset — the agent inherits, same as omitting the field.
 
-`options.cwd` (absolute path to an existing directory — anything else returns an error envelope; `null` means unset) runs the agent in a different working directory than the parent session. Its tools operate there and the prompt's environment block describes it, but **`.pi` config still loads from the parent session's project** — the target directory's `.pi` extensions never execute, and its agents/skills/settings are not picked up. Combined with `isolation: "worktree"`, the worktree is created *from* the target directory's repo, the agent works at the equivalent subdirectory inside the copy (a monorepo-package cwd stays scoped to that package), and the resulting `pi-agent-*` branch lands in that repo — the completion message names it. On session end, worktree registrations are pruned in every repo that received one; only a hard crash can leave a stale entry (then: `git worktree prune` in the target repo). Agents with `memory:` keep reading/writing the parent project's memory.
+`options.cwd` (absolute path to an existing directory — anything else returns an error envelope; `null` means unset) runs the agent in a different working directory than the parent session. Its tools operate there and the prompt's environment block describes it, but **`.pi` config still loads from the parent session's project** — the target directory's `.pi` extensions never execute, and its agents/skills/settings are not picked up. Combined with `isolation: "worktree"`, the copy is created *from* the target directory's checkout, the agent works at the equivalent subdirectory inside it (a monorepo-package cwd stays scoped to that package), and the resulting `pi-agent-*` branch (git) or bookmark (jj) lands in that repo — the completion message names it. On session end, workspace registrations are pruned in every repo that received one; only a hard crash can leave a stale entry (then: `git worktree prune` in the target repo, or `jj workspace forget <name>`). Agents with `memory:` keep reading/writing the parent project's memory.
 
 ### Stop
 
@@ -886,26 +886,33 @@ Memory uses a `MEMORY.md` index file and individual memory files with frontmatte
 
 The `disallowed_tools` field is respected when determining write capability — an agent with `tools: write` + `disallowed_tools: write` correctly gets read-only memory.
 
-## Worktree Isolation
+## Isolated Workspace Copies
 
-Set `isolation: worktree` to run an agent in a temporary git worktree:
+Set `isolation: worktree` to run an agent in a temporary copy of your checkout:
 
 ```
 Agent({ subagent_type: "refactor", prompt: "...", isolation: "worktree" })
 ```
 
-The agent gets a full, isolated copy of the repository. The worktree directory is removed on completion either way — what differs is whether a branch is left behind:
-- **No changes:** worktree is cleaned up automatically, no branch
-- **Changes made:** changes are committed to a new branch (`pi-agent-<id>`), and the result names the branch and the `git merge` command for it. The branch is the only artifact — the worktree path is gone, so nothing points into it
-- **Agent committed its own work:** the branch is created at the agent's HEAD, preserving its commits (uncommitted leftovers are committed on top first)
+The copy is created by the `vcs` tool's own module, so **the same call works in a git checkout and in a jj checkout** with nothing to configure: on git it is a detached worktree, on jj it is a `jj workspace`. No prompt, skill or agent instruction names a VCS, and no number of copies is billed to a VCS you do not have.
 
-The agent's system prompt names the worktree as an isolated copy and tells it to work only there, even if other instructions name the main checkout — otherwise an inherited parent prompt or a task prompt mentioning the project path walks it straight back out of the copy. This is a directive, not a sandbox: an agent with shell access can still `cd` out, so don't rely on `isolation` alone to protect the main checkout.
+The agent gets a whole copy of the checkout. It is removed on completion either way — what differs is whether a name is left pointing at the work:
+- **No changes:** the copy is cleaned up automatically, nothing is named
+- **Changes made:** they are committed through the module and named after the agent (`pi-agent-<id>`) — a git branch, or a jj bookmark — and the result names that ref plus the one step that brings it in, in your VCS's own terms (`git merge` on git; `jj rebase`/`jj bookmark set` on jj). The ref is the only artifact: the copy's directory is gone, so nothing points into it. The name is also the result's `workspace` field, so a consumer never has to read it out of the sentence
+- **Agent committed its own work:** the ref is created at the agent's tip, preserving its commits (uncommitted leftovers are committed on top first)
+- **A tip that moved but holds no change** (`jj new`, `jj describe`, a bare `git commit --allow-empty`) is *not* named: the result settles as "no changes", because naming an empty commit would point a human at work that does not exist
+
+The work starts from a **commit**, and a source checkout holding uncommitted work is **refused** — the refusal names `vcs.commit` and the `from` escape hatch — because neither VCS copies uncommitted work into a new workspace and a silently incomplete copy is worse than a refusal. In a jj checkout this refusal comes up more often than in git: jj's `@` is *the* commit you are editing, so a checkout that is merely *on* a commit with nothing extra reports work. `jj new` empties `@` without copying anything, and the error says so when that is the shape.
+
+**The copy is not provisioned.** An automatic spawn creates it empty of dependencies, and the agent installs what it needs when its first gate needs it: a five-package monorepo would otherwise pay five sequential installs inside the spawn, holding a pool slot, with no way to cancel them from the outside. The **isolation skill** (`vcs workspace.new` called by a human or by the workflow) keeps provisioning-at-creation, installing from the lockfiles the copy already holds, because there the copy is about to be worked in by hand. A failed install is reported as one line — the installer's own reason — never as its usage dump.
+
+The agent's system prompt names the copy as an isolated workspace and tells it to work only there, even if other instructions name the main checkout — otherwise an inherited parent prompt or a task prompt mentioning the project path walks it straight back out of the copy. This is a directive, not a sandbox: an agent with shell access can still `cd` out, so don't rely on `isolation` alone to protect the main checkout.
 
 The automatic preservation commit uses `--no-verify`, so local pre-commit hooks can't block it — the commit is local-only and never pushed, and pre-push/server-side hooks still apply.
 
-If the worktree cannot be created (not a git repo, no commits, or `git worktree add` fails), the `Agent` call fails with a clear error instead of running unisolated — `isolation: "worktree"` is a strict guarantee, not a hint. The call is reported as a failed tool call, not as a subagent that ran and returned that message, so the model doesn't retry it as if the agent had merely reported a problem. Initialize git and commit at least once, or omit `isolation`.
+If the copy cannot be created — not a checkout, no commits, a jj workspace that cannot be registered, or a dirty source — the `Agent` call fails with a clear error instead of running unisolated: `isolation: "worktree"` is a strict guarantee, not a hint. The call is reported as a failed tool call, not as a subagent that ran and returned that message, so the model doesn't retry it as if the agent had merely reported a problem. Commit at least once, or omit `isolation`.
 
-A worktree is a *copy*, so the agent cannot see uncommitted or staged changes in the main checkout. Never use it to review a working-tree or staged diff: the agent finds an empty `git diff` and reports nothing wrong.
+A copy is a *copy*, so the agent cannot see uncommitted or staged changes in the main checkout. Never use it to review a working-tree or staged diff: the agent finds an empty `git diff` and reports nothing wrong.
 
 ### Turning worktrees off
 

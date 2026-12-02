@@ -156,6 +156,28 @@ describe("worktree", () => {
       try { execFileSync("git", ["worktree", "remove", "--force", wt!.path], { cwd: repoDir, stdio: "pipe" }); } catch { /* ignore */ }
     });
 
+    it("does not provision the copy: the isolated agent installs when its gate needs it", async () => {
+      // A lockfile in the copy used to cost five sequential installs at creation — inside the
+      // spawn, while a pool slot is held, with no way for `abort()` to cancel them — for
+      // dependencies the run may never touch. Automatic spawns now create the copy unprovisioned
+      // and leave installing to the agent, at its first gate. (The isolation skill keeps the
+      // provisioned default, which is pi-vcs's own: `provision: false` is passed here, not there.)
+      writeFileSync(join(repoDir, "package.json"), "{}");
+      writeFileSync(join(repoDir, "package-lock.json"), "{}");
+      execFileSync("git", ["add", "package.json", "package-lock.json"], { cwd: repoDir, stdio: "pipe" });
+      execFileSync("git", ["commit", "-m", "add a lockfile"], { cwd: repoDir, stdio: "pipe" });
+
+      const { pi: recording, calls } = recordingPi();
+      const wt = await createWorktree(recording, repoDir, "unprovisioned-1");
+      expect(wt).toBeDefined();
+      expect(
+        calls.filter((call) => call.cmd === "npm"),
+        "no install may run inside the spawn",
+      ).toEqual([]);
+      // And the lockfile really is there, so the assertion above means something.
+      expect(existsSync(join(wt!.path, "package-lock.json"))).toBe(true);
+    });
+
     it("refuses a dirty source checkout, naming commit", async () => {
       // The refusal that used to be silent: `git worktree add HEAD` copies the commit, so the
       // uncommitted file would simply not be in the copy the agent edits.
@@ -380,6 +402,30 @@ describe("worktree", () => {
       // And the commit the name points at is the agent's own, not the base it started from.
       const named = execFileSync("git", ["rev-parse", result.workspace!], { cwd: repoDir, encoding: "utf-8" }).trim();
       expect(named).not.toBe(wt.baseSha);
+    });
+
+    it("does not name a tip that moved without carrying a change", async () => {
+      // The git half of the jj case: `git commit --allow-empty` moves the tip and writes nothing.
+      // The copy is clean, its tip differs from `baseSha`, and naming that commit would tell a
+      // human their work is on a branch that holds no work at all.
+      const { pi: recording, calls } = recordingPi();
+      const wt = (await createWorktree(recording, repoDir, "empty-1"))!;
+      expect(wt).toBeDefined();
+
+      execFileSync("git", ["commit", "--allow-empty", "-m", "nothing"], { cwd: wt.path, stdio: "pipe" });
+      calls.length = 0;
+
+      const result = await cleanupWorktree(recording, repoDir, wt, "nothing at all");
+      expect(result.hasChanges).toBe(false);
+      expect(result.workspace).toBeUndefined();
+      // No branch was invented for it, and the copy is gone.
+      expect(callIndex(calls, "branch")).toBe(-1);
+      expect(existsSync(wt.path)).toBe(false);
+      const listed = execFileSync("git", ["branch", "--list", "pi-agent-empty-1"], {
+        cwd: repoDir,
+        encoding: "utf-8",
+      });
+      expect(listed.trim()).toBe("");
     });
 
     it("handles an already-deleted copy gracefully", async () => {

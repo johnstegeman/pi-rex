@@ -29,6 +29,13 @@
  *     it from the module's `status` — the branch and merge on git, the bookmark and the rebase on
  *     jj (`closureNote` is the caller-side half that reads the status).
  *
+ * A copy is created **unprovisioned** (`provision: false`): the five sequential installs a lockfile
+ * in five packages would cost run inside `workspace.new`, while a subagent's pool slot is held,
+ * cannot be cancelled by `abort()`, and gain nothing when the gate the agent never runs is the only
+ * thing that would have needed them. The isolated agent installs on demand, at its first gate —
+ * and the isolation skill, which creates a copy a human is about to work in, keeps pi-vcs's
+ * default (provisioned at creation). Both halves are in the isolation docs.
+ *
  * `pi.exec` is adapted to pi-vcs's `Exec` once, per call, rather than blocking the event loop: a
  * copy can take seconds, and a session that spawns several isolated agents at once would otherwise
  * serialize them all.
@@ -42,6 +49,7 @@ import {
   changed,
   commit,
   detect,
+  type Exec,
   head,
   nameTip,
   piExec,
@@ -137,6 +145,8 @@ export async function createWorktree(
     cwd,
     dir: worktreePath,
     name: `pi-agent-${agentId}`,
+    // See the file header: an automatic spawn's copy is provisioned by the agent, on demand.
+    provision: false,
   });
 
   // Read in the copy rather than in the source: both VCSs answer for the workspace they just made,
@@ -165,6 +175,12 @@ export async function createWorktree(
  *   copy goes, because the removal takes the copy's HEAD and reflog with it. Without a name that
  *   work is unreachable and eventually collected, while the result would name a ref that never
  *   existed. So the tip is named through the module and that name is what the result carries.
+ * - Copy whose tip moved but which **holds no change**: a moved tip is not the same statement as
+ *   saved work. `jj new`, `jj describe`, `jj abandon` and a bare `git commit --allow-empty` all move
+ *   the tip without touching a file, and telling a human a bookmark or branch holds their changes
+ *   when it holds an empty commit is the kind of false pointer that costs a repo search and then
+ *   trust. So the tip's own diff against `baseSha` is read through the module (`changed` with a
+ *   range), and an empty diff settles as `{ hasChanges: false }`.
  *
  * The second parameter is the checkout the copy was made from, kept for the call sites and
  * deliberately unused (hence `_cwd`): teardown acts on the copy, and the module resolves the
@@ -198,19 +214,40 @@ export async function cleanupWorktree(
       bookmark: worktree.workspace,
     });
     workspace = made.ref ?? workspace;
-  } else if ((await head(exec, worktree.path)).id === worktree.baseSha) {
+  } else if (await holdsNoWork(exec, worktree)) {
+    // Either the tip never moved, or it moved without carrying a change. Both are "nothing to name":
+    // naming an empty commit would tell the caller their work is somewhere it is not.
     await workspaceRm(exec, worktree.path);
     return { hasChanges: false };
   } else {
-    // The copy is clean but its tip moved: the agent committed in its own copy, which is a thing the
-    // task steps tell implementers to do. Nothing is left to record, but the commit needs a name
-    // before the copy is removed — the removal takes the checkout's HEAD and reflog with it, so an
-    // unnamed commit would be unreachable and the result would name a ref that does not exist.
+    // The copy is clean but its tip moved *with* a change: the agent committed in its own copy,
+    // which is a thing the task steps tell implementers to do. Nothing is left to record, but the
+    // commit needs a name before the copy is removed — the removal takes the checkout's HEAD and
+    // reflog with it, so an unnamed commit would be unreachable and the result would name a ref
+    // that does not exist.
     workspace = await nameTip(exec, worktree.path, worktree.workspace);
   }
 
   await workspaceRm(exec, worktree.path);
   return { hasChanges: true, workspace, path: worktree.path };
+}
+
+/**
+ * Whether a clean copy holds nothing worth naming: its tip is still `baseSha`, or it moved without
+ * changing a single path.
+ *
+ * The second half is the one that needed a read of its own. `jj new` moves `@-` because the working
+ * copy moved, `jj describe` rewords the commit, `jj abandon` takes one away, and `git commit
+ * --allow-empty` commits nothing — all four leave `changed()` (the working copy) empty and `head()`
+ * different from `baseSha`, which is precisely the shape the moved-tip branch used to report as
+ * saved work. The module's range read answers the real question: does the tip's tree differ from
+ * the commit the copy started at?
+ */
+async function holdsNoWork(exec: Exec, worktree: WorktreeInfo): Promise<boolean> {
+  const tip = (await head(exec, worktree.path)).id;
+  if (tip === worktree.baseSha) return true;
+  const touched = await changed(exec, worktree.path, { from: worktree.baseSha, to: tip });
+  return touched.length === 0;
 }
 
 /**

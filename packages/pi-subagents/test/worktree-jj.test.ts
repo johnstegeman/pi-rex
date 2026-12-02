@@ -166,6 +166,23 @@ describe.skipIf(JJ === undefined)("worktree isolation in a real jj checkout", ()
     expect(existsSync(wt!.path)).toBe(false);
   });
 
+  it("does not name a tip that moved without carrying a change", async () => {
+    // `jj new` moves `@-` and changes nothing: the copy is clean and its tip differs from the
+    // commit it started at, which is exactly the shape that used to be reported as saved work —
+    // "Changes saved to bookmark `pi-agent-jj-empty`" for a commit holding no changes at all.
+    const wt = await createWorktree(pi, repoDir, "jj-empty");
+    expect(wt).toBeDefined();
+    jj(wt!.workPath, "new");
+
+    const result = await cleanupWorktree(pi, repoDir, wt!, "no work at all");
+    expect(result.hasChanges).toBe(false);
+    expect(result.workspace).toBeUndefined();
+    // No bookmark was invented for it, and the copy is gone.
+    expect(jj(repoDir, "bookmark", "list")).not.toContain("pi-agent-jj-empty");
+    expect(workspaceNames(repoDir)).not.toContain("pi-agent-jj-empty");
+    expect(existsSync(wt!.path)).toBe(false);
+  });
+
   it("describes the landing step in jj's terms, never as a git merge", async () => {
     // The result line is prose a human acts on, so it is written from the checkout pi-vcs names —
     // not from a fixed string. In a real jj repo the module's own status says jj, and the sentence
