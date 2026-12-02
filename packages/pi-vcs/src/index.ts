@@ -21,8 +21,7 @@
  * Types are kept structural (`pi: any` at the factory boundary) so the package loads without
  * the host's type definitions, following pi-beads' shape.
  */
-import { detect, type VcsState } from "./detect.ts";
-import { piExec } from "./exec.ts";
+import { registerVcsTool } from "./tool.ts";
 
 export { VcsError } from "./errors.ts";
 export { SPAWN_FAILED_EXIT, TIMEOUT_EXIT, gitRead, nodeExec, piExec } from "./exec.ts";
@@ -40,46 +39,15 @@ export { commit } from "./commit.ts";
 export type { CommitOptions } from "./commit.ts";
 export { workspaceNew, workspaceRm } from "./workspace.ts";
 export type { WorkspaceInfo, WorkspaceNewOptions } from "./workspace.ts";
+export { VCS_VERBS, registerVcsTool } from "./tool.ts";
+export type { VcsVerb } from "./tool.ts";
 
-/** One line a model can read, plus the notices a call produced. */
-function describe(state: VcsState): string {
-  const head = `${state.vcs} checkout at ${state.root}${state.colocated ? " (colocated with git)" : ""}`;
-  return [head, ...state.notices].join("\n");
-}
-
+/**
+ * The extension entry point: one tool, `vcs`, registered from `./tool.ts`.
+ *
+ * Kept as a thin wrapper so this file is the module's export surface and nothing else — every verb
+ * lives in its own file, and the tool's schema and routing live in `tool.ts`.
+ */
 export default function piVcs(pi: any): void {
-  pi.registerTool({
-    name: "vcs",
-    exposure: "codemode",
-    label: "VCS",
-    description:
-      "Report the checkout this directory belongs to: which version control system owns it (git or jj), its root, and whether a jj checkout is colocated with git. No configuration is needed — a jj checkout that is not yet colocated is converted once, and the result says so.",
-    parameters: {
-      type: "object",
-      properties: {
-        verb: {
-          type: "string",
-          enum: ["detect"],
-          description: "The operation to run.",
-        },
-        where: {
-          type: "string",
-          description: "Directory to inspect (default: the current directory).",
-        },
-      },
-      required: ["verb"],
-    },
-    execute: async (_toolCallId: string, params: any) => {
-      if (params?.verb === "detect") {
-        // A model can send any JSON for an optional string; neither a non-string nor "" is a
-        // usable directory, and neither may reach exec as one.
-        const where =
-          typeof params.where === "string" && params.where !== "" ? params.where : process.cwd();
-        const state = await detect(piExec(pi), where);
-        return { content: [{ type: "text", text: describe(state) }], details: state };
-      }
-      // Unreachable through the schema; a codemode script can still call it.
-      throw new Error(`vcs: unknown verb: ${String(params?.verb)}`);
-    },
-  });
+  registerVcsTool(pi);
 }
