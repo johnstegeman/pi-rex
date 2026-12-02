@@ -221,6 +221,34 @@ export async function workspaceRm(exec: Exec, dir: string): Promise<void> {
 }
 
 /**
+ * Drop stale workspace registrations — crash recovery, not a teardown.
+ *
+ * A creation killed at its timeout can leave a registration behind whose directory never finished
+ * appearing, and nothing else ever removes it. git keeps that registration in its own
+ * administrative directory, and `worktree prune` is its remedy. jj keeps none of that: a stale jj
+ * registration is a workspace entry, removed by name with `workspace forget`, so there is nothing
+ * for a prune to find — and running a mutating git command inside a jj checkout is exactly what
+ * this module never does. So the answer differs per VCS and neither is a guess: on jj the verb
+ * returns having asked git nothing, and on git it prunes and reports a refusal as a refusal.
+ *
+ * It runs where the caller stands rather than from the repository's main worktree (which teardown
+ * needs, because the workspace it removes is gone by then): a caller of this verb is running a
+ * recovery pass over a checkout that still exists. Callers that treat pruning as best effort
+ * swallow the error; the verb itself does not pretend it pruned anything.
+ */
+export async function prune(exec: Exec, cwd: string = process.cwd()): Promise<void> {
+  const state = await detect(exec, cwd);
+  if (state.vcs === "jj") return;
+  await mutate(exec, {
+    vcs: "git",
+    root: state.root,
+    argv: GIT_WORKTREE_PRUNE_ARGV,
+    verb: "prune",
+    failure: `git's stale worktree metadata in ${state.root} was not pruned; retry git worktree prune`,
+  });
+}
+
+/**
  * Refuse a dirty source unless the caller named the revision to start from.
  *
  * `from` is the answer to the problem the refusal describes (uncommitted work is not copied), so a

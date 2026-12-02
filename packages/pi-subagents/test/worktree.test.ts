@@ -1,8 +1,31 @@
+/**
+ * worktree.test.ts — the agent-isolation seam, driven through real checkouts.
+ *
+ * `src/worktree.ts` is the only file in pi-subagents that talks to `pi-vcs`, and the properties
+ * pinned here are the ones that file promises:
+ *
+ *   - **creation goes through the module.** Every isolated copy is made by pi-vcs, so the argv a
+ *     git checkout sees carries pi-vcs's spelling (`--no-optional-locks worktree add --detach`)
+ *     rather than a hand-rolled command. A local command here would be a second code path that
+ *     knows nothing about jj.
+ *   - **a dirty source checkout is refused, loudly.** The old seam answered `undefined` on every
+ *     failure, so a repository holding uncommitted work silently produced an agent in a copy that
+ *     lacked it. pi-vcs refuses that, and the refusal names `commit` as the remedy; the error has
+ *     to reach the caller instead of being flattened into "not a repo".
+ *   - **teardown commits before it removes anything.** The commit and the removal are two calls,
+ *     and their order is the whole safety property: a removal first would take the agent's work
+ *     with it. A teardown that fails (a refused commit, an unremovable copy) surfaces as an error
+ *     and leaves the copy on disk — nothing in this file destroys work while reporting success.
+ *
+ * The checkouts are real — these are the only tests in the package that can notice a wrong
+ * command line — and they live in `os.tmpdir()`, never in this repo.
+ */
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { VcsError } from "pi-vcs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   cleanupWorktree,
@@ -12,15 +35,28 @@ import {
   setWorktreeIsolationEnabled,
 } from "../src/worktree.js";
 
+/** One command as it reached the process, for the tests that assert on argv. */
+interface Call {
+  cmd: string;
+  args: string[];
+}
+
+/** The whole command line, which is how pi-vcs's own tests spell a call too. */
+function argvOf(call: Call): string {
+  return [call.cmd, ...call.args].join(" ");
+}
+
 /**
- * Minimal stand-in for pi.exec(): runs the command for real, and — like the
- * host's implementation — REPORTS failure in the result instead of rejecting.
- * The source has to read `code`/`killed` rather than rely on a throw, so a stub
- * that threw would hide the branch that matters.
+ * Minimal stand-in for pi.exec(): runs the command for real, records every call, and — like the
+ * host's implementation — REPORTS failure in the result instead of rejecting. The source has to
+ * read `code`/`killed` rather than rely on a throw, so a stub that threw would hide the branch
+ * that matters.
  */
-function mockPi(): ExtensionAPI {
-  return {
+function recordingPi(): { pi: ExtensionAPI; calls: Call[] } {
+  const calls: Call[] = [];
+  const pi = {
     exec: async (command: string, args: string[], options?: { cwd?: string; timeout?: number }) => {
+      calls.push({ cmd: command, args });
       try {
         const stdout = execFileSync(command, args, {
           cwd: options?.cwd,
@@ -34,6 +70,12 @@ function mockPi(): ExtensionAPI {
       }
     },
   } as unknown as ExtensionAPI;
+  return { pi, calls };
+}
+
+/** A pi that answers nothing; for the tests that assert on behaviour rather than argv. */
+function mockPi(): ExtensionAPI {
+  return recordingPi().pi;
 }
 
 /**
@@ -64,6 +106,11 @@ function initGitRepo(): string {
   return dir;
 }
 
+/** The index of the first call whose git argv matches, or -1. */
+function callIndex(calls: Call[], ...argv: string[]): number {
+  return calls.findIndex((call) => call.cmd === "git" && argv.every((arg) => call.args.includes(arg)));
+}
+
 describe("worktree", () => {
   let repoDir: string;
   let pi: ExtensionAPI;
@@ -80,14 +127,24 @@ describe("worktree", () => {
   });
 
   describe("createWorktree", () => {
-    it("creates a worktree in tmpdir", async () => {
-      const wt = await createWorktree(pi, repoDir, "test-id-1");
+    it("creates an isolated copy through pi-vcs", async () => {
+      const { pi: recording, calls } = recordingPi();
+      const wt = await createWorktree(recording, repoDir, "test-id-1");
       expect(wt).toBeDefined();
       expect(existsSync(wt!.path)).toBe(true);
-      expect(wt!.branch).toBe("pi-agent-test-id-1");
+      expect(wt!.workspace).toBe("pi-agent-test-id-1");
       expect(wt!.baseSha).toBe(execFileSync("git", ["rev-parse", "HEAD"], {
         cwd: repoDir, stdio: "pipe",
       }).toString().trim());
+
+      // pi-vcs's command line, not a local one: the flag and the detached start are the module's
+      // contract, and a hand-rolled `worktree add` here would be a second code path that knows
+      // nothing about jj.
+      const add = calls.find(
+        (call) => call.cmd === "git" && call.args.slice(0, 4).join(" ") === "--no-optional-locks worktree add --detach",
+      );
+      expect(add, `no pi-vcs workspace creation in: ${calls.map(argvOf).join(" | ")}`).toBeDefined();
+      expect(add!.args).toContain(wt!.path);
 
       // Verify it's a valid worktree with the repo's files
       expect(existsSync(join(wt!.path, "README.md"))).toBe(true);
@@ -96,47 +153,38 @@ describe("worktree", () => {
       try { execFileSync("git", ["worktree", "remove", "--force", wt!.path], { cwd: repoDir, stdio: "pipe" }); } catch { /* ignore */ }
     });
 
-    it("returns undefined for non-git directory", async () => {
-      const nonGit = mkdtempSync(join(tmpdir(), "pi-wt-nongit-"));
+    it("refuses a dirty source checkout, naming commit", async () => {
+      // The refusal that used to be silent: `git worktree add HEAD` copies the commit, so the
+      // uncommitted file would simply not be in the copy the agent edits.
+      writeFileSync(join(repoDir, "uncommitted.txt"), "work in progress");
+      const { pi: recording, calls } = recordingPi();
+
+      await expect(createWorktree(recording, repoDir, "dirty-source")).rejects.toThrow(/dirty tree/);
+      await expect(createWorktree(recording, repoDir, "dirty-source")).rejects.toThrow(/commit/);
+      // Nothing was created, and the caller is not told "not a repo" instead of "commit first".
+      expect(calls.some((call) => call.args.includes("add") && call.args.includes("--detach"))).toBe(false);
+    });
+
+    it("is a loud error outside a checkout, not undefined", async () => {
+      // A missing checkout used to resolve to `undefined`, which the caller could only report as
+      // an unhelpful "not a git repo". pi-vcs names the directory and the reason; swallowing it
+      // here would put that back.
+      const nonCheckout = mkdtempSync(join(tmpdir(), "pi-wt-nongit-"));
       try {
-        const wt = await createWorktree(pi, nonGit, "test-id-2");
-        expect(wt).toBeUndefined();
+        await expect(createWorktree(pi, nonCheckout, "test-id-2")).rejects.toBeInstanceOf(VcsError);
       } finally {
-        rmSync(nonGit, { recursive: true, force: true });
+        rmSync(nonCheckout, { recursive: true, force: true });
       }
     });
 
-    it("returns undefined for git repo with no commits", async () => {
+    it("is a loud error in a repository with no commits", async () => {
       const emptyRepo = mkdtempSync(join(tmpdir(), "pi-wt-empty-"));
       try {
         execFileSync("git", ["init"], { cwd: emptyRepo, stdio: "pipe" });
-        const wt = await createWorktree(pi, emptyRepo, "no-commits");
-        expect(wt).toBeUndefined();
+        await expect(createWorktree(pi, emptyRepo, "no-commits")).rejects.toBeInstanceOf(VcsError);
       } finally {
         rmSync(emptyRepo, { recursive: true, force: true });
       }
-    });
-
-    it("returns undefined when `git worktree add` reports a non-zero exit", async () => {
-      // pi.exec resolves with a failure code instead of throwing, so a port that
-      // only caught exceptions would hand back a worktree path that isn't there.
-      const wt = await createWorktree(
-        failingPi(args => args[0] === "worktree" && args[1] === "add", { code: 128, killed: false }),
-        repoDir,
-        "add-fails",
-      );
-      expect(wt).toBeUndefined();
-    });
-
-    it("returns undefined when a git call is killed by its timeout", async () => {
-      // A killed process reports code 0 with killed: true — the one failure
-      // shape that looks like success if only the exit code is checked.
-      const wt = await createWorktree(
-        failingPi(args => args[0] === "rev-parse" && args[1] === "HEAD", { code: 0, killed: true }),
-        repoDir,
-        "timed-out",
-      );
-      expect(wt).toBeUndefined();
     });
 
     it("workPath equals path when created from the repo root", async () => {
@@ -170,8 +218,8 @@ describe("worktree", () => {
       try { execFileSync("git", ["worktree", "remove", "--force", wt2!.path], { cwd: repoDir, stdio: "pipe" }); } catch { /* ignore */ }
     });
 
-    it("creates worktrees concurrently — the git calls do not serialize on one another", async () => {
-      // The reason for the port: several isolated agents can start at once, so
+    it("creates worktrees concurrently — the calls do not serialize on one another", async () => {
+      // The reason for async exec: several isolated agents can start at once, so
       // no call may block the caller until the previous one has finished.
       const order: string[] = [];
       const tracking = {
@@ -202,47 +250,43 @@ describe("worktree", () => {
   });
 
   describe("cleanupWorktree", () => {
-    it("removes worktree when no changes made", async () => {
+    it("removes the copy when no changes were made", async () => {
       const wt = (await createWorktree(pi, repoDir, "clean-1"))!;
       expect(wt).toBeDefined();
 
       const result = await cleanupWorktree(pi, repoDir, wt, "test cleanup");
       expect(result.hasChanges).toBe(false);
-      expect(result.branch).toBeUndefined();
+      expect(result.workspace).toBeUndefined();
       expect(existsSync(wt.path)).toBe(false);
     });
 
-    it("commits changes and creates branch when changes exist", async () => {
-      const wt = (await createWorktree(pi, repoDir, "dirty-1"))!;
-      expect(wt).toBeDefined();
+    it("commits through pi-vcs before removing the copy", async () => {
+      const { pi: recording, calls } = recordingPi();
+      const wt = (await createWorktree(recording, repoDir, "dirty-1"))!;
+      calls.length = 0;
 
-      // Make a change in the worktree
+      // Make a change in the copy
       writeFileSync(join(wt.path, "new-file.txt"), "agent wrote this");
 
-      const result = await cleanupWorktree(pi, repoDir, wt, "added new file");
+      const result = await cleanupWorktree(recording, repoDir, wt, "added new file");
       expect(result.hasChanges).toBe(true);
-      expect(result.branch).toBeDefined();
-      expect(result.branch).toContain("pi-agent-dirty-1");
+      expect(result.workspace).toBe("pi-agent-dirty-1");
+      expect(result.path).toBe(wt.path);
 
-      // Verify the branch exists in the main repo
-      const branches = execFileSync("git", ["branch", "--list", result.branch!], {
-        cwd: repoDir, stdio: "pipe",
-      }).toString().trim();
-      expect(branches).toContain(result.branch!);
-
-      // Verify the commit message
-      const log = execFileSync("git", ["log", "--oneline", "-1", result.branch!], {
-        cwd: repoDir, stdio: "pipe",
-      }).toString().trim();
-      expect(log).toContain("pi-agent: added new file");
-
-      // Cleanup branch
-      try { execFileSync("git", ["branch", "-D", result.branch!], { cwd: repoDir, stdio: "pipe" }); } catch { /* ignore */ }
+      // The commit precedes the removal — the ordering that keeps the work from going with the
+      // directory — and it carries the description pi-vcs was given.
+      const commitAt = callIndex(calls, "commit");
+      const removeAt = callIndex(calls, "worktree", "remove");
+      expect(commitAt, calls.map(argvOf).join(" | ")).toBeGreaterThanOrEqual(0);
+      expect(removeAt, calls.map(argvOf).join(" | ")).toBeGreaterThanOrEqual(0);
+      expect(commitAt).toBeLessThan(removeAt);
+      expect(calls[commitAt].args).toContain("pi-agent: added new file");
+      expect(existsSync(wt.path)).toBe(false);
     });
 
-    it("commits changes even when a pre-commit hook rejects (--no-verify)", async () => {
+    it("commits the work even when a pre-commit hook rejects (--no-verify)", async () => {
       // A failing pre-commit hook in the main repo also applies to its
-      // worktrees — without --no-verify it would abort the preservation commit.
+      // copies — without --no-verify it would abort the preservation commit.
       const hookPath = join(repoDir, ".git", "hooks", "pre-commit");
       writeFileSync(hookPath, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
 
@@ -252,132 +296,99 @@ describe("worktree", () => {
 
       const result = await cleanupWorktree(pi, repoDir, wt, "hook should not block");
       expect(result.hasChanges).toBe(true);
-      expect(result.branch).toBe("pi-agent-hooked-1");
-
-      // Cleanup branch
-      try { execFileSync("git", ["branch", "-D", result.branch!], { cwd: repoDir, stdio: "pipe" }); } catch { /* ignore */ }
+      expect(result.workspace).toBe("pi-agent-hooked-1");
     });
 
-    it("creates branch when worktree is clean but HEAD moved", async () => {
-      const wt = (await createWorktree(pi, repoDir, "committed-1"))!;
+    it("reports the work when the agent already committed in the copy", async () => {
+      // The copy is clean but its tip moved. There is nothing left to commit — calling the module
+      // anyway would fail on a checkout with nothing staged — so teardown must recognise the tip
+      // as the work and skip straight to the removal.
+      const { pi: recording, calls } = recordingPi();
+      const wt = (await createWorktree(recording, repoDir, "committed-1"))!;
       expect(wt).toBeDefined();
 
       writeFileSync(join(wt.path, "committed-file.txt"), "agent committed this");
       execFileSync("git", ["add", "committed-file.txt"], { cwd: wt.path, stdio: "pipe" });
       execFileSync("git", ["commit", "-m", "agent commit"], { cwd: wt.path, stdio: "pipe" });
-      const agentCommit = execFileSync("git", ["rev-parse", "HEAD"], {
-        cwd: wt.path, stdio: "pipe",
-      }).toString().trim();
+      calls.length = 0;
 
-      const result = await cleanupWorktree(pi, repoDir, wt, "already committed");
+      const result = await cleanupWorktree(recording, repoDir, wt, "already committed");
       expect(result.hasChanges).toBe(true);
-      expect(result.branch).toBeDefined();
-      expect(result.branch).toBe("pi-agent-committed-1");
-
-      const branchCommit = execFileSync("git", ["rev-parse", result.branch!], {
-        cwd: repoDir, stdio: "pipe",
-      }).toString().trim();
-      expect(branchCommit).toBe(agentCommit);
+      expect(result.workspace).toBe("pi-agent-committed-1");
       expect(existsSync(wt.path)).toBe(false);
-
-      // Cleanup branch
-      try { execFileSync("git", ["branch", "-D", result.branch!], { cwd: repoDir, stdio: "pipe" }); } catch { /* ignore */ }
+      // No second, empty commit was attempted.
+      expect(callIndex(calls, "commit")).toBe(-1);
     });
 
-    it("does not force-overwrite existing branch", async () => {
-      // Create first worktree, make changes, cleanup → creates branch
-      const wt1 = (await createWorktree(pi, repoDir, "conflict-1"))!;
-      writeFileSync(join(wt1.path, "file1.txt"), "first run");
-      const result1 = await cleanupWorktree(pi, repoDir, wt1, "first");
-      expect(result1.branch).toBe("pi-agent-conflict-1");
-
-      // Create second worktree with same agent ID, make changes
-      const wt2 = (await createWorktree(pi, repoDir, "conflict-1"))!;
-      writeFileSync(join(wt2.path, "file2.txt"), "second run");
-      const result2 = await cleanupWorktree(pi, repoDir, wt2, "second");
-
-      // Should use a different branch name (timestamp suffix)
-      expect(result2.hasChanges).toBe(true);
-      expect(result2.branch).toBeDefined();
-      expect(result2.branch).not.toBe("pi-agent-conflict-1");
-      expect(result2.branch).toContain("pi-agent-conflict-1-");
-
-      // Both branches should exist
-      const branches = execFileSync("git", ["branch", "--list", "pi-agent-conflict-1*"], {
-        cwd: repoDir, stdio: "pipe",
-      }).toString().trim();
-      expect(branches).toContain("pi-agent-conflict-1");
-      expect(branches).toContain(result2.branch!);
-
-      // Cleanup
-      try { execFileSync("git", ["branch", "-D", result1.branch!], { cwd: repoDir, stdio: "pipe" }); } catch { /* ignore */ }
-      try { execFileSync("git", ["branch", "-D", result2.branch!], { cwd: repoDir, stdio: "pipe" }); } catch { /* ignore */ }
-    });
-
-    it("handles already-deleted worktree gracefully", async () => {
+    it("handles an already-deleted copy gracefully", async () => {
+      // Cleanup can be called twice (the settle path plus dispose), so it has to be idempotent.
       const wt = (await createWorktree(pi, repoDir, "gone-1"))!;
-      // Manually delete the worktree directory
       rmSync(wt.path, { recursive: true, force: true });
 
       const result = await cleanupWorktree(pi, repoDir, wt, "already gone");
       expect(result.hasChanges).toBe(false);
     });
 
-    it("truncates commit message at 200 chars", async () => {
-      const wt = (await createWorktree(pi, repoDir, "long-msg"))!;
+    it("truncates the commit message at 200 chars", async () => {
+      const { pi: recording, calls } = recordingPi();
+      const wt = (await createWorktree(recording, repoDir, "long-msg"))!;
       writeFileSync(join(wt.path, "change.txt"), "something");
+      calls.length = 0;
+
       const longDesc = "x".repeat(300);
-      const result = await cleanupWorktree(pi, repoDir, wt, longDesc);
+      const result = await cleanupWorktree(recording, repoDir, wt, longDesc);
       expect(result.hasChanges).toBe(true);
 
-      const log = execFileSync("git", ["log", "--oneline", "-1", result.branch!], {
-        cwd: repoDir, stdio: "pipe",
-      }).toString().trim();
-      // "pi-agent: " prefix (10 chars) + 200 chars of x = 210 total max
-      expect(log.length).toBeLessThanOrEqual(220); // some slack for hash prefix
-
-      // Cleanup
-      try { execFileSync("git", ["branch", "-D", result.branch!], { cwd: repoDir, stdio: "pipe" }); } catch { /* ignore */ }
+      const message = calls[callIndex(calls, "commit")].args.at(-1)!;
+      expect(message).toBe(`pi-agent: ${"x".repeat(200)}`);
     });
 
-    it("falls back to pruning when `git worktree remove` fails", async () => {
-      // Removal failing is not fatal — the registration is pruned instead, and
-      // the caller still hears that there were no changes.
+    it("surfaces a refused teardown instead of claiming the copy is gone", async () => {
+      // The removal failing is not "no changes": the old seam swallowed it, reported
+      // `hasChanges: false`, and the caller believed the agent had done nothing.
       const wt = (await createWorktree(pi, repoDir, "remove-fails"))!;
       const failing = failingPi(
-        args => args[0] === "worktree" && args[1] === "remove",
+        args => args.includes("remove") && args.includes("--force"),
         { code: 1, killed: false },
       );
 
-      const result = await cleanupWorktree(failing, repoDir, wt, "removal fails");
-
-      expect(result.hasChanges).toBe(false);
-      expect(vi.mocked(failing.exec).mock.calls.some(([, args]) => args[0] === "worktree" && args[1] === "prune")).toBe(true);
+      await expect(cleanupWorktree(failing, repoDir, wt, "removal fails")).rejects.toBeInstanceOf(VcsError);
+      expect(existsSync(wt.path)).toBe(true);
       try { execFileSync("git", ["worktree", "remove", "--force", wt.path], { cwd: repoDir, stdio: "pipe" }); } catch { /* ignore */ }
     });
   });
 
   describe("pruneWorktrees", () => {
+    it("prunes stale registrations through pi-vcs", async () => {
+      const { pi: recording, calls } = recordingPi();
+      await pruneWorktrees(recording, repoDir);
+      expect(
+        calls.some((call) => call.cmd === "git" && call.args.join(" ") === "--no-optional-locks worktree prune"),
+        calls.map(argvOf).join(" | "),
+      ).toBe(true);
+    });
+
     it("does not reject on a clean repo", async () => {
       await expect(pruneWorktrees(pi, repoDir)).resolves.toBeUndefined();
     });
 
-    it("does not reject on non-git directory", async () => {
-      const nonGit = mkdtempSync(join(tmpdir(), "pi-wt-nongit-"));
+    it("does not reject on a directory that is not a checkout", async () => {
+      // Crash recovery runs on whatever cwd a session had; a directory that answers nothing is a
+      // no-op, not an error the caller has to handle.
+      const nonCheckout = mkdtempSync(join(tmpdir(), "pi-wt-nongit-"));
       try {
-        await expect(pruneWorktrees(pi, nonGit)).resolves.toBeUndefined();
+        await expect(pruneWorktrees(pi, nonCheckout)).resolves.toBeUndefined();
       } finally {
-        rmSync(nonGit, { recursive: true, force: true });
+        rmSync(nonCheckout, { recursive: true, force: true });
       }
     });
   });
 });
 
-// cleanupWorktree's outer catch is the only place in the repo where a caught
-// error can DESTROY user work while reporting success-shaped output: it removes
-// the worktree and returns `{ hasChanges: false }`, which the manager renders as
-// "the agent changed nothing". If the commit or branch step fails, the agent's
-// commits go with the worktree and nobody is told.
+// Both failure paths below used to run through one `catch` that removed the copy and returned
+// `{ hasChanges: false }` — the manager renders that as "the agent changed nothing", so a failed
+// commit took the agent's work with it and nobody was told. Teardown now stops where the failure
+// happened and leaves the copy in place, so the work is still there to recover.
 describe("cleanupWorktree — failure path", () => {
   let repoDir: string;
   let pi: ExtensionAPI;
@@ -388,10 +399,8 @@ describe("cleanupWorktree — failure path", () => {
     rmSync(repoDir, { recursive: true, force: true });
   });
 
-  it("short-circuits when the worktree directory is already gone", async () => {
-    // Hits the existsSync guard at the top of cleanupWorktree, not the outer
-    // catch — cleanup can be called twice (settle path plus dispose), so it has
-    // to be idempotent rather than throw on the second call.
+  it("short-circuits when the copy is already gone", async () => {
+    // Hits the existsSync guard at the top of cleanupWorktree, not an error mid-teardown.
     const wt = (await createWorktree(pi, repoDir, "vanished"))!;
     expect(wt).toBeDefined();
     rmSync(wt.path, { recursive: true, force: true });
@@ -399,66 +408,39 @@ describe("cleanupWorktree — failure path", () => {
     const result = await cleanupWorktree(pi, repoDir, wt, "agent that vanished");
 
     expect(result.hasChanges).toBe(false);
-    expect(result.branch).toBeUndefined();
+    expect(result.workspace).toBeUndefined();
   });
 
-  it("swallows a git failure inside a still-present worktree and reports no changes", async () => {
-    // The outer catch. The directory exists — so the existsSync guard above
-    // does not fire — but git cannot operate in it, which is what a corrupted
-    // or externally-detached worktree looks like. The agent's work is lost
-    // either way; what matters is that cleanup does not reject out of the
-    // manager's settle path and take the whole record down with it.
-    const wt = (await createWorktree(pi, repoDir, "corrupt"))!;
-    writeFileSync(join(wt.path, "work.txt"), "agent output");
-    // Break the worktree's link back to the repo.
-    writeFileSync(join(wt.path, ".git"), "gitdir: /nonexistent/path/that/is/not/a/repo");
-
-    const result = await cleanupWorktree(pi, repoDir, wt, "corrupted agent");
-
-    expect(result.hasChanges).toBe(false);
-    expect(result.branch).toBeUndefined();
-  });
-
-  it("reports no changes when the preservation commit fails", async () => {
-    // `git commit` failing resolves with a non-zero code rather than throwing,
-    // so the outer catch is only reached if the result is inspected.
+  it("surfaces a failed commit and leaves the copy", async () => {
+    // `git commit` failing resolves with a non-zero code rather than throwing. The work is still
+    // in the copy, so teardown must not continue into the removal.
     const wt = (await createWorktree(pi, repoDir, "commit-fails"))!;
     writeFileSync(join(wt.path, "work.txt"), "agent output");
 
-    const result = await cleanupWorktree(
-      failingPi(args => args[0] === "commit", { code: 1, killed: false }),
-      repoDir,
-      wt,
-      "commit fails",
-    );
+    await expect(
+      cleanupWorktree(
+        failingPi(args => args.includes("commit"), { code: 1, killed: false }),
+        repoDir,
+        wt,
+        "commit fails",
+      ),
+    ).rejects.toBeInstanceOf(VcsError);
 
-    expect(result.hasChanges).toBe(false);
-    expect(result.branch).toBeUndefined();
+    expect(existsSync(join(wt.path, "work.txt"))).toBe(true);
+    try { execFileSync("git", ["worktree", "remove", "--force", wt.path], { cwd: repoDir, stdio: "pipe" }); } catch { /* ignore */ }
   });
 
-  it("creates the branch BEFORE removing the worktree, so a removal failure cannot lose commits", async () => {
-    // Ordering is the actual safety property. If a refactor moved
-    // removeWorktree above the `git branch` call, the commits would be
-    // unreachable the moment removal succeeded and branching failed.
-    const wt = (await createWorktree(pi, repoDir, "ordered"))!;
+  it("surfaces a copy it cannot read instead of reporting no changes", async () => {
+    // The directory exists — so the existsSync guard above does not fire — but nothing can read
+    // it, which is what a corrupted or externally-detached copy looks like. Reporting success
+    // here is how an agent's work disappears without a trace.
+    const wt = (await createWorktree(pi, repoDir, "corrupt"))!;
     writeFileSync(join(wt.path, "work.txt"), "agent output");
+    // Break the copy's link back to the repository.
+    writeFileSync(join(wt.path, ".git"), "gitdir: /nonexistent/path/that/is/not/a/repo");
 
-    const result = await cleanupWorktree(pi, repoDir, wt, "ordered agent");
-
-    expect(result.hasChanges).toBe(true);
-    expect(result.branch).toBeDefined();
-    // The branch must exist in the MAIN repo after the worktree is gone —
-    // that is what makes the agent's work recoverable.
-    const branches = execFileSync("git", ["branch", "--list", result.branch!], {
-      cwd: repoDir, stdio: "pipe",
-    }).toString();
-    expect(branches).toContain(result.branch!);
-    expect(existsSync(wt.path)).toBe(false);
-    // And the commit is reachable from that branch.
-    const files = execFileSync("git", ["ls-tree", "--name-only", result.branch!], {
-      cwd: repoDir, stdio: "pipe",
-    }).toString();
-    expect(files).toContain("work.txt");
+    await expect(cleanupWorktree(pi, repoDir, wt, "corrupted agent")).rejects.toBeInstanceOf(VcsError);
+    expect(existsSync(join(wt.path, "work.txt"))).toBe(true);
   });
 });
 
@@ -485,16 +467,17 @@ describe("worktree isolation switch", () => {
 
   // The switch gates callers; it deliberately does not disarm createWorktree
   // itself, so a caller that has already decided (agent-manager checks first)
-  // still gets a real worktree rather than a silent no-op.
-  it("does not disable createWorktree directly", () => {
+  // still gets a real copy rather than a silent no-op.
+  it("does not disable createWorktree directly", async () => {
     const repoDir = initGitRepo();
+    const pi = mockPi();
     try {
       setWorktreeIsolationEnabled(false);
-      const wt = createWorktree(repoDir, "switch-test");
+      const wt = await createWorktree(pi, repoDir, "switch-test");
       expect(wt).toBeDefined();
-      cleanupWorktree(repoDir, wt!, "switch test");
+      await cleanupWorktree(pi, repoDir, wt!, "switch test");
     } finally {
-      pruneWorktrees(repoDir);
+      await pruneWorktrees(pi, repoDir);
       rmSync(repoDir, { recursive: true, force: true });
     }
   });

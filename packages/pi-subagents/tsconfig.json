@@ -3,6 +3,18 @@
     "target": "ES2022",
     "module": "ES2022",
     "moduleResolution": "bundler",
+    // pi-vcs is a `file:` dependency whose sources are `.ts`, imported with their extensions (that
+    // package is loaded by node's type stripping and is never compiled). Typechecking pi-subagents
+    // resolves into those sources, so this program has to accept the same spelling. `typecheck` is
+    // `tsc --noEmit`, which is what permits the option.
+    //
+    // Consequence, deliberate and not part of any gate: the emitting `tsc` build does not accept
+    // this option, and it would in any case fail on `rootDir: "src"` because pi-vcs's sources live
+    // outside it. Making `npm run build` emit again needs the build-layout change the design pins
+    // as its second option (`rootDir: "."` plus pi-vcs's sources in `include`) — see
+    // docs/superpowers/specs/2026-12-02-vcs-agnostic-pi-rex-design.md, "How pi-subagents reaches
+    // pi-vcs".
+    "allowImportingTsExtensions": true,
     "strict": true,
     "esModuleInterop": true,
     "skipLibCheck": true,

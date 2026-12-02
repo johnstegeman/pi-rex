@@ -33,13 +33,14 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { TIMEOUT_EXIT, VcsError, workspaceNew, workspaceRm } from "../src/index.ts";
+import { TIMEOUT_EXIT, VcsError, prune, workspaceNew, workspaceRm } from "../src/index.ts";
 import { fakeExec, lines } from "./helpers/fake-exec.mjs";
 
 const JJ_ROOT = "jj workspace root";
 const GIT_TOPLEVEL = "git --no-optional-locks rev-parse --show-toplevel";
 const GIT_WORKTREES = "git --no-optional-locks worktree list --porcelain";
 const GIT_STATUS = "git --no-optional-locks status --porcelain";
+const GIT_PRUNE = "git --no-optional-locks worktree prune";
 const JJ_DIFF = "jj diff --from @- --to @ --name-only";
 // The template text reaches jj with the backslash escapes intact (there is no shell in the way),
 // so jj's own template parser is what turns "\t" into a tab.
@@ -617,4 +618,33 @@ test("teardown stops when jj cannot name the workspace", async () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// ---------------------------------------------------------------------------------------------
+// prune — crash recovery, and the one verb whose answer differs by VCS
+// ---------------------------------------------------------------------------------------------
+
+test("prune drops stale git metadata and is a no-op on jj", async () => {
+  // A crashed creation leaves a registration with no directory behind it. git keeps that as an
+  // entry in its own administrative directory, so `worktree prune` is the remedy. jj has no such
+  // metadata (a stale registration is removed by name with `workspace forget`), and a mutating git
+  // command in a jj checkout is the one thing this module never runs — so the jj answer is to do
+  // nothing at all, without even asking git.
+  const git = fakeExec({ ...gitCheckout("/r"), [GIT_PRUNE]: { code: 0 } });
+  await prune(git.exec, "/r");
+  assert.deepEqual(lines(git.calls), [JJ_ROOT, GIT_TOPLEVEL, GIT_PRUNE]);
+  assert.equal(call(git.calls, GIT_PRUNE).cwd, "/r");
+
+  const jj = fakeExec(jjCheckout("/r"));
+  await prune(jj.exec, "/r");
+  assert.deepEqual(lines(jj.calls), [JJ_ROOT, GIT_TOPLEVEL]);
+});
+
+test("a prune that git refused is an error naming the command, not a silent success", async () => {
+  // Best-effort callers swallow this; the verb itself must not pretend it pruned anything.
+  const { exec } = fakeExec({ ...gitCheckout("/r"), [GIT_PRUNE]: { code: 128, stderr: "fatal: nope" } });
+  await assert.rejects(
+    () => prune(exec, "/r"),
+    (error) => error instanceof VcsError && error.verb === "prune" && /fatal: nope/.test(error.message),
+  );
 });

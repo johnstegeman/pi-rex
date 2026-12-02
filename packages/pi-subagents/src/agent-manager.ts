@@ -1176,15 +1176,15 @@ export class AgentManager {
           }
           const wtResult = await cleanupWorktree(pi, baseCwd, record.worktree, options.description);
           record.worktreeResult = wtResult;
-          if (wtResult.hasChanges && wtResult.branch) {
-            // With a caller-supplied cwd the branch lives in THAT repo, not the
+          if (wtResult.hasChanges && wtResult.workspace) {
+            // With a caller-supplied cwd the workspace lives in THAT repo, not the
             // parent session's — say so, or the orchestrator merges in the wrong repo.
             const repoNote = customCwd !== undefined ? ` in \`${baseCwd}\`` : "";
             // Appended to the prose only. A structured child's caller parses
             // `structuredJson`, which stays untouched — but `result` is also
             // what a human reads, so the note still belongs on it.
             record.result = (record.result ?? "") +
-              `\n\n---\nChanges saved to branch \`${wtResult.branch}\`${repoNote}. Merge with: \`git merge ${wtResult.branch}\`${customCwd !== undefined ? ` (run in \`${baseCwd}\`)` : ""}`;
+              `\n\n---\nChanges saved to branch \`${wtResult.workspace}\`${repoNote}. Merge with: \`git merge ${wtResult.workspace}\`${customCwd !== undefined ? ` (run in \`${baseCwd}\`)` : ""}`;
           }
         }
 

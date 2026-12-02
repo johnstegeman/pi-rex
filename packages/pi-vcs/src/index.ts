@@ -5,9 +5,10 @@
  *
  * One code path whether the developer's checkout is git or jj (Jujutsu). This module ships
  * detection, status, the three reads every range needs — `changed`, `head`, `mergeBase` — the
- * workspace lifecycle (`workspaceNew`, `workspaceRm`), provisioning a fresh workspace copy from its
- * lockfiles, and `commit`; the `land` verb lands in the task that follows, on the same injected `Exec`
- * so its unit tests need no real checkout.
+ * workspace lifecycle (`workspaceNew`, `workspaceRm`, and `prune` for the registrations a crashed
+ * creation leaves behind), provisioning a fresh workspace copy from its lockfiles, and `commit`; the
+ * `land` verb lands in the task that follows, on the same injected `Exec` so its unit tests need no
+ * real checkout.
  *
  * `status` returns `detect`'s notices alongside the five contract fields, so a consumer that needs
  * to know a checkout is covered by a parent `.jj` (or was converted just now) learns it from the
@@ -41,7 +42,7 @@ export { mergeBase } from "./mergeBase.ts";
 export { provisionWorkspace } from "./provision.ts";
 export { commit } from "./commit.ts";
 export type { CommitOptions } from "./commit.ts";
-export { workspaceNew, workspaceRm } from "./workspace.ts";
+export { prune, workspaceNew, workspaceRm } from "./workspace.ts";
 export type { WorkspaceInfo, WorkspaceNewOptions } from "./workspace.ts";
 export { VCS_VERBS, registerVcsTool } from "./tool.ts";
 export type { VcsVerb } from "./tool.ts";

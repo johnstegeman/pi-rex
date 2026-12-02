@@ -1,0 +1,148 @@
+/**
+ * worktree-jj.test.ts — the same isolation seam, in a real jj checkout.
+ *
+ * Every other test in this package that exercises isolation builds a git repository, which is
+ * exactly the shape the seam used to hard-code. This is the one test that proves the other half:
+ * `createWorktree`/`cleanupWorktree` reach pi-vcs, pi-vcs chooses jj for a jj checkout, and the
+ * whole cycle leaves what a jj user needs — the agent's work named by a **bookmark** and the
+ * workspace registration gone.
+ *
+ * Deliberately real: a table-driven double would prove the command lines, and pi-vcs's own suite
+ * already pins those. What can only be observed here is that jj accepts them, in the order this
+ * seam issues them, in a repository jj itself created.
+ *
+ * jj is not on every machine, and a silently skipped test reads as a pass. When the binary is
+ * absent the suite prints `SKIP: jj not installed` and the test reports as skipped; CI pins jj, so
+ * the skip is a local convenience, never the norm.
+ */
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanupWorktree, createWorktree } from "../src/worktree.js";
+
+vi.setConfig({ testTimeout: 30_000 });
+
+/** jj's own name for itself, when it can be run at all. */
+function jjBinary(): string | undefined {
+  try {
+    execFileSync("jj", ["--version"], { stdio: "pipe", timeout: 10_000 });
+    return "jj";
+  } catch {
+    return undefined;
+  }
+}
+
+const JJ = jjBinary();
+
+/**
+ * The visible half of the skip. A skipped test in this suite would otherwise be one quiet line in
+ * the count, indistinguishable from "this passed"; here the reason is printed and named. It runs
+ * only when jj is missing — with jj installed there is nothing to report.
+ */
+it.skipIf(JJ !== undefined)("SKIP: jj not installed — the real-jj isolation test did not run", () => {
+  console.log("SKIP: jj not installed — the real-jj isolation test did not run");
+});
+
+/**
+ * A pi whose exec runs the command for real. Only the commands matter here, not their argv — that
+ * is `worktree.test.ts`'s job — so this stays the smallest double that keeps jj real.
+ */
+function realPi(): ExtensionAPI {
+  return {
+    exec: async (command: string, args: string[], options?: { cwd?: string; timeout?: number }) => {
+      try {
+        const stdout = execFileSync(command, args, {
+          cwd: options?.cwd,
+          encoding: "utf-8",
+          stdio: ["pipe", "pipe", "pipe"],
+          timeout: options?.timeout,
+        });
+        return { stdout, stderr: "", code: 0, killed: false };
+      } catch (err: any) {
+        return { stdout: err.stdout ?? "", stderr: err.stderr ?? "", code: err.status ?? 1, killed: false };
+      }
+    },
+  } as unknown as ExtensionAPI;
+}
+
+/** jj in `cwd`, with the identity jj needs to record a commit. */
+function jj(cwd: string, ...args: string[]): string {
+  return execFileSync(JJ ?? "jj", args, {
+    cwd,
+    stdio: "pipe",
+    timeout: 20_000,
+    env: { ...process.env, JJ_USER: "Test", JJ_EMAIL: "test@test.com" },
+  })
+    .toString()
+    .trim();
+}
+
+/** A colocated jj repo with one commit, so `@-` names something a workspace can start from. */
+function initJjRepo(): string {
+  const dir = mkdtempSync(join(tmpdir(), "pi-wt-jj-"));
+  jj(dir, "git", "init", "--colocate");
+  writeFileSync(join(dir, "README.md"), "# Test repo");
+  jj(dir, "commit", "-m", "initial");
+  return dir;
+}
+
+/** The names `jj workspace list` reports, one per line. */
+function workspaceNames(cwd: string): string[] {
+  return jj(cwd, "workspace", "list", "-T", 'name ++ "\\n"')
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "");
+}
+
+describe.skipIf(JJ === undefined)("worktree isolation in a real jj checkout", () => {
+  let repoDir: string;
+  let pi: ExtensionAPI;
+
+  beforeEach(() => {
+    repoDir = initJjRepo();
+    pi = realPi();
+  });
+
+  afterEach(() => {
+    rmSync(repoDir, { recursive: true, force: true });
+  });
+
+  it("creates, works in, and cleans up a workspace, leaving a bookmark", async () => {
+    const wt = await createWorktree(pi, repoDir, "jj-1");
+    expect(wt).toBeDefined();
+    expect(wt!.workspace).toBe("pi-agent-jj-1");
+    // jj made a real directory AND registered it — the copy is a checkout, not an empty path.
+    expect(existsSync(join(wt!.path, "README.md"))).toBe(true);
+    expect(workspaceNames(repoDir)).toContain("pi-agent-jj-1");
+
+    // The agent works in the copy.
+    writeFileSync(join(wt!.workPath, "agent-work.txt"), "written in the isolated copy");
+
+    const result = await cleanupWorktree(pi, repoDir, wt!, "jj agent work");
+    expect(result.hasChanges).toBe(true);
+    expect(result.workspace).toBe("pi-agent-jj-1");
+
+    // The work survives as a bookmark: `jj workspace forget` alone would have dropped the only
+    // handle on it, and the directory is gone by the end of the teardown.
+    const bookmarks = jj(repoDir, "bookmark", "list");
+    expect(bookmarks).toContain("pi-agent-jj-1");
+    expect(jj(repoDir, "log", "--no-graph", "-r", "pi-agent-jj-1", "-T", "description"))
+      .toContain("pi-agent: jj agent work");
+
+    // And the registration is gone — no stale workspace left behind.
+    expect(workspaceNames(repoDir)).not.toContain("pi-agent-jj-1");
+    expect(existsSync(wt!.path)).toBe(false);
+  });
+
+  it("refuses a dirty source checkout the same way it does on git", async () => {
+    // jj's `@` is a commit, so a dirty source is the ordinary state of a jj developer rather than
+    // an exception. The refusal has to come from the module, before anything is created.
+    writeFileSync(join(repoDir, "uncommitted.txt"), "work in progress");
+
+    await expect(createWorktree(pi, repoDir, "jj-dirty")).rejects.toThrow(/dirty tree/);
+    expect(workspaceNames(repoDir)).not.toContain("pi-agent-jj-dirty");
+  });
+});

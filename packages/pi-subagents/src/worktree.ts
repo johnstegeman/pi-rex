@@ -1,33 +1,55 @@
 /**
- * worktree.ts — Git worktree isolation for agents.
+ * worktree.ts — the agent-isolation seam, and the only place pi-subagents talks to a VCS.
  *
- * Creates a temporary git worktree so the agent works on an isolated copy of the repo.
- * On completion, if no changes were made, the worktree is cleaned up.
- * If changes exist, a branch is created and returned in the result.
+ * An isolated agent works in a temporary copy of the caller's checkout: the copy is created
+ * before the run, and torn down after it. This file does not know how any of that is done — every
+ * operation goes through `pi-vcs`, which picks the VCS the checkout actually has. So a developer in
+ * a jj checkout gets a jj workspace and a developer in a git checkout gets a detached git worktree,
+ * with no configuration and no second code path here to keep aligned. Nothing in this file may
+ * spell a VCS command: a local `git` or `jj` invocation would be exactly the second path this
+ * arrangement exists to avoid.
  *
- * Every git call goes through `pi.exec` (async) rather than `execFileSync`: a
- * worktree copy can take seconds, and a session that spawns several isolated
- * agents at once would otherwise serialize them all on the TUI's event loop.
+ * Three properties the seam promises, each of which was once missing:
+ *
+ *   - **A copy starts from a commit.** pi-vcs refuses to create one from a checkout holding
+ *     uncommitted work, and that refusal reaches the caller intact. The previous implementation
+ *     answered `undefined` on every failure, so a repository with uncommitted work — or none at
+ *     all — produced either a silently degraded run in the main checkout or an error that named
+ *     none of the reasons. The error now names what to do (`commit` first, or pass a revision).
+ *   - **Teardown commits before it removes.** A copy holding work is committed through the module
+ *     and named by its workspace, so the work outlives the directory; an unchanged copy is removed
+ *     without a commit. The order is the safety property, and a failure in either step surfaces
+ *     rather than being swallowed — a swallowed failure used to remove the copy and report "no
+ *     changes", which loses the agent's work while telling the caller there was none.
+ *   - **Teardown is idempotent.** Cleanup runs from more than one place (the settle path and
+ *     dispose), so a copy that is already gone answers "no changes" instead of failing.
+ *
+ * `pi.exec` is adapted to pi-vcs's `Exec` once, per call, rather than blocking the event loop: a
+ * copy can take seconds, and a session that spawns several isolated agents at once would otherwise
+ * serialize them all.
  */
-
 import { randomUUID } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { changed, commit, detect, head, piExec, prune, workspaceNew, workspaceRm } from "pi-vcs";
 
 export interface WorktreeInfo {
-  /** Absolute path to the worktree directory (the copied repo's root). */
+  /** Absolute path to the copy's directory (the copied checkout's root). */
   path: string;
-  /** Branch name created for this worktree (if changes exist). */
-  branch: string;
-  /** Commit SHA that the worktree was created from. */
+  /**
+   * The name the copy has in its VCS — jj's workspace name, and the bookmark teardown points at
+   * the work. This replaces the branch name the seam used to invent: on a jj checkout there is no
+   * branch, and on git the name is still what identifies the work afterwards.
+   */
+  workspace: string;
+  /** The commit the copy was created from. */
   baseSha: string;
   /**
-   * Where the agent should work inside the worktree: the equivalent of the
-   * cwd the worktree was created from. Equals `path` when that cwd was the
-   * repo root; points at the copied subdirectory when it was deeper (e.g. a
-   * monorepo package), so the requested scoping survives isolation.
+   * Where the agent should work *inside* the copy: the equivalent of the cwd the copy was created
+   * from. Equals `path` when that cwd was the checkout root; points at the copied subdirectory
+   * when it was deeper (e.g. a monorepo package), so the requested scoping survives isolation.
    */
   workPath: string;
 }
@@ -36,11 +58,10 @@ export interface WorktreeInfo {
  * Project-wide switch for worktree isolation (`worktreeIsolation` in
  * subagents.json). Default `true` — unchanged behaviour.
  *
- * The `"off"` isolation value gives a model a legal way to decline a worktree,
+ * The `"off"` isolation value gives a model a legal way to decline an isolated copy,
  * but it still depends on the model choosing it. This is the deterministic half
- * of the same fix: on a large repo where every worktree costs real time and
- * disk (#184), turning it off means no caller can create one, whatever it
- * passes.
+ * of the same fix: on a large repo where every copy costs real time and disk (#184), turning it
+ * off means no caller can create one, whatever it passes.
  */
 let worktreeIsolationEnabled = true;
 
@@ -53,153 +74,120 @@ export function isWorktreeIsolationEnabled(): boolean {
 }
 
 export interface WorktreeCleanupResult {
-  /** Whether changes were found in the worktree. */
+  /** Whether the copy held work. */
   hasChanges: boolean;
-  /** Branch name if changes were committed. */
-  branch?: string;
-  /** Worktree path if it was kept. */
+  /** The workspace that names that work, when there was any — `path` is gone by then. */
+  workspace?: string;
+  /** The copy's path, when it held work. The directory itself does not survive. */
   path?: string;
 }
 
 /**
- * Run git and return its trimmed stdout, throwing on failure so callers keep
- * the try/catch control flow `execFileSync` gave them.
+ * Create an isolated copy for an agent, and describe it.
  *
- * `pi.exec` never rejects — it reports failure in the result — and a command
- * killed by its timeout comes back as `killed` with an exit code of 0, so both
- * have to be checked to reproduce `execFileSync`'s "throws on anything but a
- * clean exit".
- */
-async function git(pi: ExtensionAPI, cwd: string, args: string[], timeout: number): Promise<string> {
-  const result = await pi.exec("git", args, { cwd, timeout });
-  if (result.killed || result.code !== 0) {
-    throw new Error(result.stderr.trim() || `git ${args.join(" ")} failed (exit ${result.code})`);
-  }
-  return result.stdout.trim();
-}
-
-/**
- * Create a temporary git worktree for an agent.
- * Returns the worktree path, or undefined if not in a git repo.
+ * The path is built here rather than by the VCS: a unique directory under `tmpdir()` keeps the copy
+ * off the developer's disk layout, and the agent id in the name is what makes a stray copy
+ * attributable to the run that made it.
+ *
+ * Every failure propagates. There is no `undefined` return on the error path any more: "not a
+ * checkout", "no commits yet" and "the source is dirty" are three different things with three
+ * different remedies, and pi-vcs names them. The declared `undefined` is kept for the caller's
+ * guard (and for callers that disable the switch), not as a failure report.
  */
 export async function createWorktree(
   pi: ExtensionAPI,
   cwd: string,
   agentId: string,
 ): Promise<WorktreeInfo | undefined> {
-  // Verify we're in a git repo with at least one commit (HEAD must exist)
-  let baseSha: string;
-  let subdir: string;
-  try {
-    await git(pi, cwd, ["rev-parse", "--is-inside-work-tree"], 5000);
-    baseSha = await git(pi, cwd, ["rev-parse", "HEAD"], 5000);
-    // Where cwd sits inside the repo ("" at the root): the agent must work at
-    // the same subdirectory inside the copy, or a monorepo-package cwd would
-    // silently widen to the whole repo. realpath both sides — git emits
-    // resolved paths while cwd may arrive through a symlink (macOS /tmp).
-    const topLevel = await git(pi, cwd, ["rev-parse", "--show-toplevel"], 5000);
-    subdir = relative(realpathSync(topLevel), realpathSync(cwd));
-  } catch {
-    return undefined;
-  }
+  const exec = piExec(pi);
 
-  const branch = `pi-agent-${agentId}`;
+  // Where the caller stands inside its checkout ("" at the root): the agent must work at the same
+  // subdirectory inside the copy, or a monorepo-package cwd would silently widen to the whole
+  // checkout. Both sides are realpath'd — the VCS reports resolved paths while a cwd may arrive
+  // through a symlink (macOS /tmp).
+  // `detect`, not `status`: the one thing needed here is where the checkout root is, and detection
+  // is the read that answers it without also paying for a base resolution and a dirty scan that
+  // the module is about to run anyway.
+  const { root } = await detect(exec, cwd);
+  const subdir = relative(realpathSync(root), realpathSync(cwd));
+
   const suffix = randomUUID().slice(0, 8);
   const worktreePath = join(tmpdir(), `pi-agent-${agentId}-${suffix}`);
+  const workspace = await workspaceNew(exec, {
+    cwd,
+    dir: worktreePath,
+    name: `pi-agent-${agentId}`,
+  });
 
-  try {
-    // Create detached worktree at HEAD
-    await git(pi, cwd, ["worktree", "add", "--detach", worktreePath, "HEAD"], 30000);
-    return { path: worktreePath, branch, baseSha, workPath: subdir ? join(worktreePath, subdir) : worktreePath };
-  } catch {
-    // If worktree creation fails, return undefined (agent runs in normal cwd)
-    return undefined;
-  }
+  // Read in the copy rather than in the source: both VCSs answer for the workspace they just made,
+  // and teardown compares later tips against exactly this commit.
+  const baseSha = (await head(exec, worktreePath)).id;
+
+  return {
+    path: worktreePath,
+    workspace: workspace.name,
+    baseSha,
+    workPath: subdir ? join(worktreePath, subdir) : worktreePath,
+  };
 }
 
 /**
- * Clean up a worktree after agent completion.
- * - If no changes: remove worktree entirely.
- * - If changes exist: create a branch, commit changes, return branch info.
+ * Clean up a copy after the agent is done.
+ *
+ * - Untouched copy: removed, `{ hasChanges: false }`.
+ * - Copy holding work: committed through the module (the message carries the agent's
+ *   description, truncated), then removed, `{ hasChanges: true, workspace, path }`.
+ * - Copy whose tip already moved but which is otherwise clean: the agent committed its own work, so
+ *   there is nothing left to record — asking the module to commit a clean checkout fails on one VCS
+ *   and records an empty commit on the other — and it is removed the same way.
+ *
+ * The second parameter is the checkout the copy was made from, kept for the call sites and
+ * deliberately unused (hence `_cwd`): teardown acts on the copy, and the module resolves the
+ * repository from it. A future teardown that has to reach the source checkout takes it from here
+ * rather than re-deriving it.
  */
 export async function cleanupWorktree(
   pi: ExtensionAPI,
-  cwd: string,
+  _cwd: string,
   worktree: WorktreeInfo,
   agentDescription: string,
 ): Promise<WorktreeCleanupResult> {
   if (!existsSync(worktree.path)) {
+    // Idempotent by design: cleanup runs from the settle path and from dispose.
     return { hasChanges: false };
   }
 
-  try {
-    // Check for uncommitted changes in the worktree
-    const status = await git(pi, worktree.path, ["status", "--porcelain"], 10000);
+  const exec = piExec(pi);
+  const dirty = await changed(exec, worktree.path);
 
-    if (status) {
-      // Changes exist — stage, commit, and create a branch
-      await git(pi, worktree.path, ["add", "-A"], 10000);
-      // Truncate description for commit message (no shell sanitization needed — pi.exec uses argv)
-      const safeDesc = agentDescription.slice(0, 200);
-      const commitMsg = `pi-agent: ${safeDesc}`;
-      await git(pi, worktree.path, ["commit", "--no-verify", "-m", commitMsg], 10000);
-    } else {
-      const currentSha = await git(pi, worktree.path, ["rev-parse", "HEAD"], 5000);
-
-      if (currentSha === worktree.baseSha) {
-        // No changes — remove worktree
-        await removeWorktree(pi, cwd, worktree.path);
-        return { hasChanges: false };
-      }
-    }
-
-    // Create a branch pointing to the worktree's HEAD.
-    // If the branch already exists, append a suffix to avoid overwriting previous work.
-    let branchName = worktree.branch;
-    try {
-      await git(pi, worktree.path, ["branch", branchName], 5000);
-    } catch {
-      // Branch already exists — use a unique suffix
-      branchName = `${worktree.branch}-${Date.now()}`;
-      await git(pi, worktree.path, ["branch", branchName], 5000);
-    }
-    // Update branch name in worktree info for the caller
-    worktree.branch = branchName;
-
-    // Remove the worktree (branch persists in main repo)
-    await removeWorktree(pi, cwd, worktree.path);
-
-    return {
-      hasChanges: true,
-      branch: worktree.branch,
-      path: worktree.path,
-    };
-  } catch {
-    // Best effort cleanup on error
-    try { await removeWorktree(pi, cwd, worktree.path); } catch { /* ignore */ }
+  if (dirty.length > 0) {
+    // Truncated for the commit message; the description is model-written prose, so no shell
+    // sanitization is needed — pi-vcs passes argv, never a command line.
+    await commit(exec, {
+      where: worktree.path,
+      message: `pi-agent: ${agentDescription.slice(0, 200)}`,
+      bookmark: worktree.workspace,
+    });
+  } else if ((await head(exec, worktree.path)).id === worktree.baseSha) {
+    await workspaceRm(exec, worktree.path);
     return { hasChanges: false };
   }
+
+  await workspaceRm(exec, worktree.path);
+  return { hasChanges: true, workspace: worktree.workspace, path: worktree.path };
 }
 
 /**
- * Force-remove a worktree.
- */
-async function removeWorktree(pi: ExtensionAPI, cwd: string, worktreePath: string): Promise<void> {
-  try {
-    await git(pi, cwd, ["worktree", "remove", "--force", worktreePath], 10000);
-  } catch {
-    // If git worktree remove fails, try pruning
-    try {
-      await git(pi, cwd, ["worktree", "prune"], 5000);
-    } catch { /* ignore */ }
-  }
-}
-
-/**
- * Prune any orphaned worktrees (crash recovery).
+ * Prune any orphaned workspace registrations (crash recovery).
+ *
+ * Best effort on purpose: this runs wherever a session happened to be, including directories that
+ * are not checkouts at all, and a recovery pass must never take a session down. The module's verb
+ * reports a refusal; this caller deliberately does not.
  */
 export async function pruneWorktrees(pi: ExtensionAPI, cwd: string): Promise<void> {
   try {
-    await git(pi, cwd, ["worktree", "prune"], 5000);
-  } catch { /* ignore */ }
+    await prune(piExec(pi), cwd);
+  } catch {
+    /* ignore — a stale registration is not worth failing a session over */
+  }
 }
