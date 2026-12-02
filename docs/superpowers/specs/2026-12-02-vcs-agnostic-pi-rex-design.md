@@ -121,8 +121,7 @@ Two probes, no config read, no prose parsing:
 | yes | — | `jj` (non-colocated) | run `jj git colocation enable` once with a one-line notice, then re-probe |
 
 `jj git colocation enable` is idempotent ("Workspace is already colocated with Git." on a second
-run) and verified non-destructive on a repo with commits **and** a dirty `@`. `jj git init
-
+run) and verified non-destructive on a repo with commits **and** a dirty `@`.
 `jj git init --colocate` in an existing repo fails ("The target repo already exists") — which is
 why the `colocation` subcommand is the one used.
 
@@ -133,9 +132,28 @@ that is really git. Found in implementation: `/Users/jstegeman/Projects/_ai/.jj`
 - **Roots equal** — the table above applies unchanged. This is every legitimate shape: a colocated
   repo has `jjRoot == gitRoot`, and a jj workspace's own root carries both `.jj` and `.git`.
 - **One root contains the other** — **the deeper root is the checkout**, and the mismatch is an
-  anomaly carried as a notice (`a parent <vcs> repo at <path> covers this checkout; using <vcs>
-  for <root>`). A git checkout nested inside a jj-covered tree is used as **git**, never as jj:
-  writing through the parent's jj would mutate a repo the user is not standing in.
+  anomaly carried as a notice. A git checkout nested inside a jj-covered tree is used as **git**,
+  never as jj: writing through the parent's jj would mutate a repo the user is not standing in. The
+  notice names the parent and the decision (`a parent jj repo at <path> covers this checkout; using
+  git for <root>`). The mirror image — jj deeper than git — is used as **jj**, with the notice
+  `the git repo at <path> above this checkout; using jj for <root>`: that git repo is not
+  necessarily unrelated (for a linked jj workspace whose primary is colocated, git answers with the
+  primary's root, which is the same jj repo), so the notice says where it is, not what it is. No
+  conversion runs in either direction.
+- **Neither root contains the other** — both probes answered for the same directory, so one of them
+  is talking about a different repository (a symlink, a bind mount, a `cwd` that no longer exists).
+  Detection throws a `VcsError` naming both roots and the directory: there is nothing to choose
+  between them, and guessing would point every later verb at the wrong repository.
+
+**Before any conversion**, three things must hold, or `jj git colocation enable` would mutate a
+repo the caller is not standing in — the failure mode the stray parent `.jj` above produces:
+- git must not report `rev-parse --is-bare-repository` = `true` for the directory: a bare
+  repository has no work tree, which is why `--show-toplevel` failed — the enclosing jj repo is not
+  the caller's checkout (this repo's own main worktree is exactly this shape);
+- no directory between the jj root and the directory may hold a `.git`: the checkout below belongs
+  to that git repository, and git's failure to answer is its own problem;
+- otherwise the jj repo owns the directory, and the conversion runs once, with a notice.
+All three refusals are loud `VcsError`s, all before anything mutates.
 
 Workspace creation does not depend on the user's `git.colocate` setting: `jj workspace add
 --colocate` forces a git worktree and was verified to produce a git-visible workspace even when the
@@ -183,7 +201,7 @@ registering a codemode tool, following pi-beads' shape: `main`/`exports` = `./sr
 
 | verb | plain git | jj | consumers |
 |---|---|---|---|
-| `status` → `{vcs, root, base, dirty, worktree, branch?}` | `rev-parse --git-dir/--git-common-dir/--show-toplevel` (+ `--no-optional-locks` status, symbolic branch) | `jj workspace root` + `jj workspace list` + `jj diff --from @- --to @` for dirtiness | isolation skill Step 0, widget, pi-beads key, subagent env, guard test fixtures |
+| `status` → `{vcs, root, base, dirty, worktree, branch?, notices}` | `rev-parse --show-toplevel` + `--no-optional-locks worktree list --porcelain` (base), `--no-optional-locks status --porcelain` (dirty), `symbolic-ref --short HEAD` (branch) | `jj workspace root` + `jj workspace list` (base, workspace name) + `jj diff --from @- --to @ --name-only` (dirty) + `jj log -r @ -T bookmarks` (branch) | isolation skill Step 0, widget, pi-beads key, subagent env, guard test fixtures |
 | `workspace.new(dir, from?)` | `git worktree add --detach <dir> <from\|HEAD>` | `jj workspace add --colocate --name <n> [-r <from>] <dir>` | isolation skill, pi-subagents `worktree.ts` |
 | `workspace.rm(dir)` | `git worktree remove --force` + `prune` | `jj workspace forget <name>` **then** `rm -rf <dir>` | same |
 | `changed(where)` | `status --porcelain --no-optional-locks` | `jj diff --from @- --to @ --name-only` | teardown lost-work guard, dirty-start check |
@@ -211,6 +229,12 @@ Resolution order is therefore: **the main worktree of the common git dir** (`git
 --porcelain`, the entry flagged main/bare) → `<root>/main` (rex-config's wrapper layout) → `<root>`.
 rex-config's rule is the wrapper case of this one, so the two never disagree on the shapes either
 repo tests.
+
+`status` also carries `notices: string[]`, straight from detection and usually empty: a parent
+`.jj` that covers the checkout, or the one-line colocation notice a conversion just produced. It is
+the only signal of either shape, so it travels with the fields rather than behind a second call.
+It is **not** one of the contract fields shared with rex-config (those are `vcs`, `root`, `base`,
+and the consumers of `dirty`, `worktree`); it is additive and may be empty.
 
 A **revision** for a range never comes from `base`. `mergeBase(where)` resolves it (git:
 `merge-base <base-rev> HEAD`; jj: the module's own revset), and that is what the review path and
@@ -360,8 +384,9 @@ These are calls, not agreements — check them while reading:
    to land at all.
 9. **The guard does not scan tests or fixtures** — `pi-subagents/test` builds real git repos on
    purpose, and rewriting those fixtures is not what this epic is for.
-10. **`status` growing a sixth field is expected** (`dirty`, `worktree`), and the five contract
-    fields shared with rex-config are `vcs`, `root`, `base`, and those two.
+10. **`status` growing more fields is expected** (`dirty`, `worktree`, and later `notices`), and the
+    five contract fields shared with rex-config are `vcs`, `root`, `base`, and those two. `notices`
+    is ours alone: additive, usually empty, and never a substitute for a contract field.
 
 ## What is left to the builder
 

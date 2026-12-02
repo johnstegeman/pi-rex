@@ -13,12 +13,16 @@
 // invariant: in a jj checkout git is read-only, and every git read carries
 // `--no-optional-locks`.
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { SPAWN_FAILED_EXIT, TIMEOUT_EXIT, VcsError, detect } from "../src/index.ts";
 import { fakeExec, lines } from "./helpers/fake-exec.mjs";
 
 const JJ_ROOT = "jj workspace root";
 const GIT_TOPLEVEL = "git --no-optional-locks rev-parse --show-toplevel";
+const GIT_BARE = "git --no-optional-locks rev-parse --is-bare-repository";
 const COLOCATE = "jj git colocation enable";
 
 /** Every git invocation is a read that touches no index. */
@@ -78,13 +82,9 @@ test("a where below the root probes both roots from where the caller stands", as
   // would see a *parent* git repo for a checkout nested below it and call the two roots equal
   // by accident — the comparison the nested-root rule makes only means something if both
   // probes start from the same directory.
-  assert.deepEqual(
-    calls.map((call) => [call.line, call.cwd]),
-    [
-      [JJ_ROOT, "/r/sub"],
-      [GIT_TOPLEVEL, "/r/sub"],
-    ],
-  );
+  for (const line of [JJ_ROOT, GIT_TOPLEVEL]) {
+    assert.equal(calls.find((call) => call.line === line)?.cwd, "/r/sub", `${line} must run at where`);
+  }
   assertGitReadOnly(calls);
 });
 
@@ -117,7 +117,7 @@ test("a jj repo nested inside a git tree is used as jj, without converting", asy
     vcs: "jj",
     root: "/p/repo",
     colocated: false,
-    notices: ["a parent git repo at /p covers this checkout; using jj for /p/repo"],
+    notices: ["the git repo at /p above this checkout; using jj for /p/repo"],
   });
   assert.ok(!lines(calls).includes(COLOCATE), "no conversion while the roots disagree");
 });
@@ -140,6 +140,83 @@ test("two roots that neither equal nor contain each other stop detection", async
       /disagree/.test(error.message),
   );
   assert.ok(!lines(calls).includes(COLOCATE));
+  assertGitReadOnly(calls);
+});
+
+test("a bare git repository is never converted through the enclosing jj repo", async () => {
+  // This workspace's own main checkout is a bare repository: `git rev-parse --show-toplevel` exits
+  // 128 ("must be run in a work tree") while the stray parent .jj happily answers /p. Converting
+  // /p would mutate a repo the caller is not standing in, so it is refused.
+  const { exec, calls } = fakeExec({
+    [JJ_ROOT]: { code: 0, stdout: "/p\n" },
+    [GIT_TOPLEVEL]: { code: 128, stderr: "fatal: this operation must be run in a work tree" },
+    [GIT_BARE]: { code: 0, stdout: "true\n" },
+  });
+  await assert.rejects(
+    () => detect(exec, "/p/bare"),
+    (error) =>
+      error instanceof VcsError &&
+      error.verb === "detect" &&
+      /\/p\/bare/.test(error.message) &&
+      /bare\b/.test(error.message) &&
+      !/not a git or jj checkout/.test(error.message),
+  );
+  assert.ok(!lines(calls).includes(COLOCATE), "a bare repository is never converted");
+  assertGitReadOnly(calls);
+});
+
+test("a git checkout between the jj root and where is never converted", async (t) => {
+  // A real (temp) directory with a .git in the middle: the checkout below belongs to that git repo,
+  // and git's failure to answer there says nothing about the jj repo's colocation.
+  const base = mkdtempSync(join(tmpdir(), "pi-vcs-detect-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const repo = join(base, "repo");
+  mkdirSync(join(repo, "sub"), { recursive: true });
+  mkdirSync(join(repo, ".git"));
+  const { exec, calls } = fakeExec({
+    [JJ_ROOT]: { code: 0, stdout: `${base}\n` },
+    [GIT_TOPLEVEL]: { code: 128, stderr: "fatal: not a git repository" },
+    [GIT_BARE]: { code: 128, stderr: "fatal: not a git repository" },
+  });
+  await assert.rejects(
+    () => detect(exec, join(repo, "sub")),
+    (error) =>
+      error instanceof VcsError &&
+      error.verb === "detect" &&
+      error.message.includes(repo) &&
+      /\.git/.test(error.message),
+  );
+  assert.ok(!lines(calls).includes(COLOCATE), "a git checkout's directory is never converted");
+});
+
+test("an answered root that is not an absolute path stops detection", async () => {
+  // "" would make the containment comparison cover every path on the machine, and a relative path
+  // would compare against the wrong directory. Both are refusals, not roots.
+  const cases = [
+    { jj: { code: 0, stdout: "\n" }, git: { code: 0, stdout: "/r\n" } },
+    { jj: { code: 0, stdout: "/r\n" }, git: { code: 0, stdout: "repo\n" } },
+  ];
+  for (const table of cases) {
+    const { exec, calls } = fakeExec({ [JJ_ROOT]: table.jj, [GIT_TOPLEVEL]: table.git });
+    await assert.rejects(
+      () => detect(exec, "/r"),
+      (error) =>
+        error instanceof VcsError && error.verb === "detect" && /not an absolute path/.test(error.message),
+      `a root of ${JSON.stringify(table)} must be refused`,
+    );
+    assert.ok(!lines(calls).includes(COLOCATE));
+  }
+});
+
+test("a root printed with a trailing slash is still the same directory", async () => {
+  const { exec, calls } = fakeExec({
+    [JJ_ROOT]: { code: 0, stdout: "/p/\n" },
+    [GIT_TOPLEVEL]: { code: 0, stdout: "/p/repo\n" },
+  });
+  const state = await detect(exec, "/p/repo");
+  assert.equal(state.vcs, "git");
+  assert.equal(state.root, "/p/repo");
+  assert.ok(!lines(calls).includes(COLOCATE));
 });
 
 test("non-colocated jj: colocated once, with one notice", async () => {
@@ -152,6 +229,7 @@ test("non-colocated jj: colocated once, with one notice", async () => {
         ? { code: 0, stdout: "/r\n" }
         : { code: 128, stderr: "fatal: not a git repository (or any of the parent directories)" };
     },
+    [GIT_BARE]: { code: 128, stderr: "fatal: not a git repository" },
     get [COLOCATE]() {
       gitSeesIt = true;
       return { code: 0, stdout: "Colocated" };
@@ -174,6 +252,7 @@ test("a failed conversion throws a VcsError naming the remedy", async () => {
   const { exec } = fakeExec({
     [JJ_ROOT]: { code: 0, stdout: "/r\n" },
     [GIT_TOPLEVEL]: { code: 128, stderr: "fatal: not a git repository" },
+    [GIT_BARE]: { code: 128, stderr: "fatal: not a git repository" },
     [COLOCATE]: { code: 1, stderr: "Error: cannot colocate" },
   });
   await assert.rejects(
@@ -193,6 +272,7 @@ test("a failed conversion folds jj's own refusal into the message", async () => 
   const { exec } = fakeExec({
     [JJ_ROOT]: { code: 0, stdout: "/r\n" },
     [GIT_TOPLEVEL]: { code: 128, stderr: "fatal: not a git repository" },
+    [GIT_BARE]: { code: 128, stderr: "fatal: not a git repository" },
     [COLOCATE]: { code: 2, stderr: "error: unrecognized subcommand 'colocation'\n\nUsage: jj git <COMMAND>" },
   });
   await assert.rejects(
@@ -209,6 +289,7 @@ test("a conversion that leaves git blind says so without repeating itself", asyn
   const { exec } = fakeExec({
     [JJ_ROOT]: { code: 0, stdout: "/r\n" },
     [GIT_TOPLEVEL]: { code: 128, stderr: "fatal: not a git repository" },
+    [GIT_BARE]: { code: 128, stderr: "fatal: not a git repository" },
     [COLOCATE]: { code: 0, stdout: "Colocated" },
   });
   await assert.rejects(
@@ -285,6 +366,7 @@ test("a re-probe that times out after a successful conversion throws", async () 
         ? { code: 128, stderr: "fatal: not a git repository" }
         : { code: TIMEOUT_EXIT, stderr: "" };
     },
+    [GIT_BARE]: { code: 128, stderr: "fatal: not a git repository" },
     [COLOCATE]: { code: 0 },
   });
   await assert.rejects(
@@ -300,6 +382,7 @@ test("a conversion that times out says colocation is unconfirmed", async () => {
   const { exec, calls } = fakeExec({
     [JJ_ROOT]: { code: 0, stdout: "/r\n" },
     [GIT_TOPLEVEL]: { code: 128, stderr: "fatal: not a git repository" },
+    [GIT_BARE]: { code: 128, stderr: "fatal: not a git repository" },
     [COLOCATE]: { code: TIMEOUT_EXIT, stderr: "" },
   });
   await assert.rejects(
@@ -311,7 +394,9 @@ test("a conversion that times out says colocation is unconfirmed", async () => {
       /unconfirmed/.test(error.message) &&
       !/Upgrade jj/.test(error.message),
   );
-  assert.deepEqual(lines(calls), [JJ_ROOT, GIT_TOPLEVEL, COLOCATE]);
+  // The bare probe is part of the refusal to convert; the point here is that no *re-probe* follows
+  // a conversion that never finished.
+  assert.deepEqual(lines(calls), [JJ_ROOT, GIT_TOPLEVEL, GIT_BARE, COLOCATE]);
 });
 
 test("a machine with no jj at all still detects git", async () => {

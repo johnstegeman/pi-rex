@@ -8,6 +8,10 @@
  * lifecycle, commit, land) land in the tasks that follow, on the same injected `Exec` so their
  * unit tests need no real checkout.
  *
+ * `status` returns `detect`'s notices alongside the five contract fields, so a consumer that needs
+ * to know a checkout is covered by a parent `.jj` (or was converted just now) learns it from the
+ * same call it makes for everything else.
+ *
  * Two surfaces, one implementation:
  *   - a typed module API (`detect`, `status`, `gitRead`, the `Exec` adapters) for pi-subagents,
  *     the SDD scripts and the guard tests to import;

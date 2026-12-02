@@ -20,10 +20,18 @@
  * the ordinary answer on a machine without jj, where a git checkout is a supported shape, so
  * only a jj *timeout* is fatal there.
  *
+ * Both probes walk upward, so a `.jj` in a parent directory answers for a checkout below it, and
+ * the conversion would then mutate a repo the caller is not standing in. Detection refuses that
+ * three ways, all before anything mutates: the two probe roots must be the same directory (or the
+ * deeper one is the checkout, see `nestedCheckout`), `where` must not be a bare repository, and
+ * no directory between the jj root and `where` may hold a `.git`.
+ *
  * Everything that does fail carries the failing command's own exit code and stderr into the
  * error, so an old jj surfaces its "unrecognized subcommand" instead of a remedy that would
  * not have helped.
  */
+import { existsSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { VcsError } from "./errors.ts";
 import { SPAWN_FAILED_EXIT, TIMEOUT_EXIT, gitRead, type Exec, type ExecResult } from "./exec.ts";
 
@@ -44,6 +52,14 @@ const GIT_TOPLEVEL_ARGV = ["rev-parse", "--show-toplevel"];
 /** The same command as it reaches the process, for error messages. */
 const GIT_READ_ARGV = ["--no-optional-locks", ...GIT_TOPLEVEL_ARGV];
 
+/**
+ * `git rev-parse --is-bare-repository`: exit 0 with `true` or `false`, non-zero outside a git
+ * repository. It is the one question that still gets an answer where `--show-toplevel` cannot —
+ * a bare repository has no work tree.
+ */
+const GIT_BARE_ARGV = ["rev-parse", "--is-bare-repository"];
+const GIT_BARE_READ_ARGV = ["--no-optional-locks", ...GIT_BARE_ARGV];
+
 const JJ_ROOT_ARGV = ["workspace", "root"];
 const COLOCATE_ARGV = ["git", "colocation", "enable"];
 
@@ -58,13 +74,18 @@ export async function detect(exec: Exec, where: string): Promise<VcsState> {
     const git = await gitRead(exec, where, GIT_TOPLEVEL_ARGV);
     if (isNotAnAnswer(git.code)) throw notAnAnswer("git", GIT_READ_ARGV, where, git);
     if (git.code === 0) {
-      return { vcs: "git", root: git.stdout.trim(), colocated: false, notices: [] };
+      return {
+        vcs: "git",
+        root: answeredRoot("git", GIT_READ_ARGV, where, git),
+        colocated: false,
+        notices: [],
+      };
     }
     // Both probes ran and neither said yes: nothing to convert, nothing half-created.
     throw new VcsError(`not a git or jj checkout: ${where}`, "detect");
   }
 
-  const jjRoot = jj.stdout.trim();
+  const jjRoot = answeredRoot("jj", JJ_ROOT_ARGV, where, jj);
   // Both probes walk upward, so a `.jj` in a parent directory (a stray one, or a repo converted
   // higher up the tree) answers for a checkout that is really something else — this repo's own
   // worktree sits under one. So git is asked about the directory the caller stands in, not about
@@ -75,13 +96,18 @@ export async function detect(exec: Exec, where: string): Promise<VcsState> {
   if (isNotAnAnswer(git.code)) throw notAnAnswer("git", GIT_READ_ARGV, where, git);
 
   if (git.code === 0) {
-    const gitRoot = git.stdout.trim();
+    const gitRoot = answeredRoot("git", GIT_READ_ARGV, where, git);
     // Equal roots are the ordinary case — every legitimate shape has jjRoot === gitRoot, because
     // a colocated checkout carries both `.jj` and `.git` at its root. Two different roots are the
     // anomaly, and it is resolved before the three-state table: the deeper root is the checkout.
     if (gitRoot !== jjRoot) return nestedCheckout(jjRoot, gitRoot, where);
     return { vcs: "jj", root: jjRoot, colocated: true, notices: [] };
   }
+
+  // git can see no repository covering `where`. That is the non-colocated jj shape — but it is
+  // also what an unrelated checkout (a bare repository, a git repo nested under the jj tree) looks
+  // like from here, and converting either of those would mutate a repo the caller is not in.
+  await assertJjOwns(exec, jjRoot, where);
 
   // A non-colocated jj checkout: git sees no repository at all, so every git read below would
   // fail. `jj git colocation enable` is idempotent and is jj doing the mutating — the rule
@@ -109,6 +135,81 @@ export async function detect(exec: Exec, where: string): Promise<VcsState> {
 }
 
 /**
+ * Refuse the conversion unless the jj repo at `jjRoot` genuinely owns `where`.
+ *
+ * `jj git colocation enable` mutates `jjRoot`, so it is only justified when that really is the
+ * caller's checkout. "git sees nothing at `where`" is also what two other shapes look like, and
+ * neither of them is a jj repo that needs git:
+ *
+ *   - `where` is inside a **bare** repository (this repo's own main checkout is one): there is no
+ *     work tree there, which is why `--show-toplevel` failed;
+ *   - a directory **between** `jjRoot` and `where` holds a `.git`: `where` belongs to that git
+ *     checkout, and git's failure to answer is its own problem, not evidence about colocation.
+ *
+ * Both are loud errors rather than fallbacks: the alternative is colocating somebody else's repo.
+ */
+async function assertJjOwns(exec: Exec, jjRoot: string, where: string): Promise<void> {
+  const bare = await gitRead(exec, where, GIT_BARE_ARGV);
+  if (isNotAnAnswer(bare.code)) throw notAnAnswer("git", GIT_BARE_READ_ARGV, where, bare);
+  if (bare.code === 0 && bare.stdout.trim() === "true") {
+    throw new VcsError(
+      `${where} is inside a bare git repository — it has no work tree, so there is nothing here to ` +
+        `convert, and the jj repo at ${jjRoot} is not the checkout this directory belongs to. ` +
+        "Run this from a work tree, or remove the enclosing .jj",
+      "detect",
+    );
+  }
+
+  const nested = nestedGitCheckout(jjRoot, where);
+  if (nested !== undefined) {
+    throw new VcsError(
+      `${nested} holds a .git and sits between ${jjRoot} and ${where}, so this directory belongs to ` +
+        `that checkout, not to the jj repo at ${jjRoot}; detection stopped instead of converting ` +
+        "a repository you are not standing in",
+      "detect",
+    );
+  }
+}
+
+/**
+ * The nearest directory at or below `jjRoot` — `where` itself included — that holds a `.git`, or
+ * `undefined` when there is none. A `.git` at `where` is only reachable here when git's own
+ * `--show-toplevel` failed for some other reason, which is exactly when a guess is least welcome.
+ */
+function nestedGitCheckout(jjRoot: string, where: string): string | undefined {
+  const root = resolve(jjRoot);
+  let dir = resolve(where);
+  while (dir !== root && covers(root, dir)) {
+    if (existsSync(join(dir, ".git"))) return dir;
+    const parent = dirname(dir);
+    if (parent === dir) return undefined;
+    dir = parent;
+  }
+  return undefined;
+}
+
+/**
+ * The root a probe answered. An answered probe that prints nothing, or something that is not an
+ * absolute path, has not named a checkout: an empty string would make the containment test below
+ * cover every path on the machine, and a relative one would compare against the wrong directory.
+ */
+function answeredRoot(
+  command: string,
+  argv: readonly string[],
+  dir: string,
+  result: ExecResult,
+): string {
+  const root = result.stdout.trim();
+  if (isAbsolute(root)) return root;
+  throw new VcsError(
+    `the ${command} probe (${[command, ...argv].join(" ")}) answered ${JSON.stringify(root)} for ` +
+      `${dir}, which is not an absolute path; detection stopped instead of guessing which ` +
+      "directory is the checkout",
+    "detect",
+  );
+}
+
+/**
  * The two probes named different roots, which means a repository is nested inside another.
  *
  * The **deeper** root is the checkout: it is the repository the caller is actually standing in,
@@ -129,13 +230,15 @@ function nestedCheckout(jjRoot: string, gitRoot: string, where: string): VcsStat
     };
   }
   if (covers(gitRoot, jjRoot)) {
-    // The mirror image: jj is the checkout, and it is not colocated — the git repo it can see is
-    // the parent, not a `.git` of its own. Converting would drag the parent in, so it is not done.
+    // The mirror image: jj is the checkout, and it is not colocated. The git repo above it is not
+    // necessarily *unrelated* — for a linked jj workspace whose primary is colocated, git answers
+    // with the primary's root, which is the same jj repo — so the notice says where it is, not what
+    // it is. Converting is still refused: it would run in the primary.
     return {
       vcs: "jj",
       root: jjRoot,
       colocated: false,
-      notices: [`a parent git repo at ${gitRoot} covers this checkout; using jj for ${jjRoot}`],
+      notices: [`the git repo at ${gitRoot} above this checkout; using jj for ${jjRoot}`],
     };
   }
   // Neither root is an ancestor of the other, yet both answered for the same directory: one probe
@@ -151,11 +254,14 @@ function nestedCheckout(jjRoot: string, gitRoot: string, where: string): VcsStat
 
 /**
  * True when `parent` is the same directory as `child` or an ancestor of it, compared segment by
- * segment so that `/p` does not cover `/px`.
+ * segment so that `/p` does not cover `/px`. A trailing slash is not a segment boundary — probes
+ * that print one would otherwise turn `/p/repo` into an unrelated path — so both sides are
+ * trimmed first ("/" becoming "", which still covers every absolute path).
  */
 function covers(parent: string, child: string): boolean {
-  const prefix = parent.endsWith("/") ? parent : `${parent}/`;
-  return child === parent || child.startsWith(prefix);
+  const outer = parent.replace(/\/+$/, "");
+  const inner = child.replace(/\/+$/, "");
+  return inner === outer || inner.startsWith(`${outer}/`);
 }
 
 /**

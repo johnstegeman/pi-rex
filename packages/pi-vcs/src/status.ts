@@ -16,7 +16,9 @@
  *   - `worktree` is the workspace name on jj (what `jj workspace forget` takes) and the root path
  *     on git (what `git worktree remove` takes);
  *   - `branch` is optional on purpose: a detached git HEAD and a jj checkout with no bookmark at
- *     `@` resolve to nothing, and a made-up name would be printed to a model as fact.
+ *     `@` resolve to nothing, and a made-up name would be printed to a model as fact;
+ *   - `notices` are `detect`'s, carried through unchanged: a parent `.jj` that covers this checkout
+ *     is the only signal of that shape, and dropping it here would hide it from every consumer.
  *
  * The one rule that shapes this file: a probe that never answered (a timeout, a command that could
  * not be started) is not an empty answer. Reading a timed-out `git status` as "no output" would
@@ -39,6 +41,8 @@ export interface VcsStatus {
   worktree: string;
   /** The checked-out branch (git) or the bookmark at `@` (jj); absent when nothing resolves. */
   branch?: string;
+  /** `detect`'s notices for this checkout — empty when it found nothing worth saying. */
+  notices: string[];
 }
 
 /** One entry of a workspace/worktree list: git has no name for one, jj has no `bare` flag. */
@@ -57,7 +61,7 @@ const JJ_DIFF_ARGV = ["diff", "--from", "@-", "--to", "@", "--name-only"];
 const JJ_BOOKMARK_ARGV = ["log", "--no-graph", "-r", "@", "-T", 'bookmarks ++ "\\n"'];
 
 export async function status(exec: Exec, where: string = process.cwd()): Promise<VcsStatus> {
-  const { vcs, root } = await detect(exec, where);
+  const { vcs, root, notices } = await detect(exec, where);
 
   const listed = vcs === "git" ? await gitWorktrees(exec, root) : await jjWorkspaces(exec, root);
   const dirty = await isDirty(exec, vcs, root);
@@ -66,7 +70,7 @@ export async function status(exec: Exec, where: string = process.cwd()): Promise
   const base = resolveBase(root, listed, vcs === "git" ? mainWorktreeOf(listed) : undefined);
   const worktree = vcs === "git" ? root : workspaceName(root, listed);
 
-  return { vcs, root, base, dirty, worktree, ...(branch === undefined ? {} : { branch }) };
+  return { vcs, root, base, dirty, worktree, notices, ...(branch === undefined ? {} : { branch }) };
 }
 
 /**
@@ -122,12 +126,11 @@ async function isDirty(exec: Exec, vcs: Vcs, root: string): Promise<boolean> {
 
 async function branchOf(exec: Exec, vcs: Vcs, root: string): Promise<string | undefined> {
   if (vcs === "git") {
-    // A detached HEAD exits 1 ("ref HEAD is not a symbolic ref"); 128 is git's other answer to
-    // "no branch here" (a bare or unborn repository). Both are answers to the question — but only
-    // these two: any other failure is a repository that could not be read, and calling that "no
-    // branch" would print a merge recipe for a branch that exists. Only the never-answered case
-    // is fatal, as above.
-    const result = await read(exec, vcs, root, GIT_BRANCH_ARGV, { answerExits: [1, 128] });
+    // Exactly one non-zero exit is the answer "there is no branch": 1, "ref HEAD is not a symbolic
+    // ref" (a detached HEAD). A bare repository and an unborn branch are not that — both print a
+    // branch name and exit 0 — so 128 here means git could not read the repository, and calling
+    // that "no branch" would print a merge recipe for a branch that exists.
+    const result = await read(exec, vcs, root, GIT_BRANCH_ARGV, { answerExits: [1] });
     const name = result.stdout.trim();
     return name === "" ? undefined : name;
   }

@@ -65,9 +65,31 @@ test("plain git: base is the root, worktree is the root path, branch is HEAD's",
     base: "/r",
     dirty: false,
     worktree: "/r",
+    notices: [],
     branch: "main",
   });
   assertGitReadOnly(calls);
+});
+
+test("status carries the notice when a parent jj repo covers this checkout", async () => {
+  // The nested-root signal is the only hint that a parent `.jj` exists; a caller of status must not
+  // have to call detect as well to see it.
+  const { exec } = fakeExec({
+    [JJ_ROOT]: { code: 0, stdout: "/p\n" },
+    [GIT_TOPLEVEL]: { code: 0, stdout: "/p/repo\n" },
+    [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/p/repo" }]) },
+    [GIT_STATUS]: { code: 0, stdout: "" },
+    [GIT_BRANCH]: { code: 0, stdout: "main\n" },
+  });
+  assert.deepEqual(await status(exec, "/p/repo"), {
+    vcs: "git",
+    root: "/p/repo",
+    base: "/p/repo",
+    dirty: false,
+    worktree: "/p/repo",
+    notices: ["a parent jj repo at /p covers this checkout; using git for /p/repo"],
+    branch: "main",
+  });
 });
 
 test("probed from a subdirectory, every status read runs at the root", async () => {
@@ -156,6 +178,7 @@ test("a linked worktree is based on the main checkout, never on itself", async (
     base: "/w",
     dirty: false,
     worktree: "/w/feat",
+    notices: [],
     branch: "feat",
   });
 });
@@ -191,6 +214,7 @@ test("jj: the workspace named main is the base, and worktree is this workspace's
     base: "/r/main",
     dirty: false,
     worktree: "default",
+    notices: [],
   });
   assert.equal("branch" in result, false, "no bookmark at @ means no branch, not an empty one");
   assertGitReadOnly(calls);
@@ -210,6 +234,7 @@ test("jj with only a default workspace: base is the root", async () => {
     base: "/r",
     dirty: false,
     worktree: "default",
+    notices: [],
     branch: "work",
   });
 });
@@ -248,7 +273,7 @@ test("a detached git HEAD omits the branch", async () => {
   assert.equal("branch" in result, false, "an unresolved branch is omitted, not set to undefined");
 });
 
-test("symbolic-ref: only a detached or unborn HEAD means \"no branch\"", async () => {
+test("symbolic-ref: only \"not a symbolic ref\" means no branch", async () => {
   const table = (branch) => ({
     [JJ_ROOT]: JJ_ABSENT,
     [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
@@ -256,22 +281,28 @@ test("symbolic-ref: only a detached or unborn HEAD means \"no branch\"", async (
     [GIT_STATUS]: { code: 0, stdout: "" },
     [GIT_BRANCH]: branch,
   });
-  // 1 (not a symbolic ref) and 128 (bare or unborn) are answers to "is there a branch?".
-  for (const code of [1, 128]) {
-    const { exec } = fakeExec(table({ code, stderr: "fatal: ref HEAD is not a symbolic ref" }));
-    assert.equal("branch" in (await status(exec, "/r")), false, `exit ${code} means no branch`);
+  // Exit 1, "ref HEAD is not a symbolic ref", is a detached HEAD — the one honest way to say
+  // "there is no branch". A bare repository and an unborn branch are not that: both print a branch
+  // name and exit 0.
+  const detached = fakeExec(table({ code: 1, stderr: "fatal: ref HEAD is not a symbolic ref" }));
+  assert.equal("branch" in (await status(detached.exec, "/r")), false);
+  // 128 means git could not read the repository. Calling that "no branch" would print a merge
+  // recipe for a branch that exists, so it is a failed read like any other failure.
+  for (const failure of [
+    { code: 128, stderr: "fatal: not a git repository (or any of the parent directories)" },
+    { code: 2, stderr: "fatal: bad config line 1" },
+  ]) {
+    const { exec } = fakeExec(table(failure));
+    await assert.rejects(
+      () => status(exec, "/r"),
+      (error) =>
+        error instanceof VcsError &&
+        error.verb === "status" &&
+        new RegExp(`exited ${failure.code}`).test(error.message) &&
+        error.message.includes(failure.stderr),
+      `exit ${failure.code} is a failed read, not "no branch"`,
+    );
   }
-  // Anything else is a repository that could not be read: calling that "no branch" would print a
-  // merge recipe for a branch that exists.
-  const { exec } = fakeExec(table({ code: 2, stderr: "fatal: bad config line 1" }));
-  await assert.rejects(
-    () => status(exec, "/r"),
-    (error) =>
-      error instanceof VcsError &&
-      error.verb === "status" &&
-      /exited 2/.test(error.message) &&
-      /bad config line 1/.test(error.message),
-  );
 });
 
 test("dirty is true when git status --porcelain has anything in it", async () => {
