@@ -12,7 +12,7 @@
   "dependencies": {
     "croner": "^10.0.1",
     "nanoid": "^5.1.16",
-    "pi-vcs": "file:../pi-vcs"
+    "pi-vcs": "file:./packages/pi-vcs"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",

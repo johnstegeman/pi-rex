@@ -253,6 +253,31 @@ for (const c of PASS_CASES) {
   });
 }
 
+test('every mutating git verb found missing in review is a FAIL, with its remedy', () => {
+  // The header's claim is that nothing outside packages/pi-vcs may write VCS state. A review found
+  // six real writers passing: each is now in GIT_WRITES with a remedy, and each has a case here so
+  // the list cannot lose one again without a red test.
+  for (const verb of ['revert', 'commit-tree', 'hash-object', 'checkout-index', 'update-server-info', 'hook']) {
+    const { code, out } = runInScratch({ 'packages/x/skills/alpha/SKILL.md': `git ${verb} HEAD\n` });
+    assert.equal(code, 1, `git ${verb} must fail the guard: ${out}`);
+    assert.match(
+      out,
+      new RegExp(`SKILL\\.md:1: git ${verb} — no vcs verb does this; nothing outside packages/pi-vcs may write VCS state`),
+      out,
+    );
+  }
+});
+
+test('the reviewed verbs fail in argv form too', () => {
+  // The shape the repo's own TypeScript uses — a verb added to the text list and not to the argv
+  // path would be half a guard.
+  const { code, out } = runInScratch({
+    'packages/x/src/write.ts': "await pi.exec('git', ['hash-object', '-w', 'a.ts']);\n",
+  });
+  assert.equal(code, 1, out);
+  assert.match(out, /write\.ts:1: git hash-object/);
+});
+
 test('every jj command on a line chain is reported, not just the first', () => {
   // The exact line that exited 0 before the list was regenerated from `jj help`.
   const { code, out } = runInScratch({ 'scripts/delta.sh': 'jj next && jj prev && jj restore .\n' });

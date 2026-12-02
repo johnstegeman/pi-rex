@@ -47,6 +47,30 @@ jobs:
         env:
           NODE_PATH: /tmp/depsmirror/node_modules
         run: node --test scripts/ci/check-deps-mirror.test.mjs
+      # The manifest check above compares declarations; this proves the one that installs. A
+      # `file:` entry can be misspelled into a path outside the repository, and `npm install` does
+      # not complain — it creates the dependency as a symlink to nothing, and every `import` of the
+      # name fails later, on the documented install path, naming no manifest. pi-vcs has no
+      # dependencies of its own, so a throwaway package that installs the root's declared spec and
+      # resolves it costs seconds and no registry tree.
+      - name: Prove the root's pi-vcs entry installs and resolves
+        run: |
+          set -euo pipefail
+          target="$(node -e "
+            const path = require('node:path');
+            const spec = require('./package.json').dependencies['pi-vcs'];
+            if (!spec.startsWith('file:')) { throw new Error('pi-vcs is not a file: dependency: ' + spec); }
+            process.stdout.write(path.resolve(process.cwd(), spec.slice('file:'.length)));
+          ")"
+          test -d "$target" || { echo "::error::the root's pi-vcs entry resolves to $target, which is not a directory"; exit 1; }
+          probe="$(mktemp -d)"
+          cd "$probe" || exit 1
+          printf '{"name":"pi-vcs-probe","private":true}' > package.json
+          npm install --ignore-scripts --no-audit --no-fund --no-package-lock --silent "pi-vcs@file:$target"
+          # `require.resolve` of the package itself, not of a subpath: pi-vcs's `exports` maps the
+          # package to its `.ts` entry, so only the entry is resolvable — and the entry resolving is
+          # exactly the claim (a symlink to a directory that is not there resolves to nothing).
+          node -e "console.log('resolved pi-vcs to', require.resolve('pi-vcs'))"
 
   vcs-neutrality:
     name: No VCS writes outside pi-vcs
