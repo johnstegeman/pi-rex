@@ -80,17 +80,25 @@ Where the intersection fails, and what this design does about it:
 - **A silent degraded mode.** An old jj, or a colocation that fails, is a loud error naming the
   remedy — never "carry on as if git".
 - **A config knob.** No `.pi` setting, no env var, no README step whose absence breaks a jj user.
-- **A hook as a prerequisite.** mise is lazy: gates go through `mise run`, and mise installs.
+- **No setup a repo has to declare.** Dependencies in a fresh workspace come from the lockfiles
+  already in it, never from a hook file or a task runner the repo must adopt (§ Provisioning).
 - **"Works in jj" that quietly rewrote the developer's history.** `jj git colocation enable` is
   verified non-destructive (history identical, dirty `@` intact); nothing else converts anything.
 
 ## Constraints
 
 - **jj ≥ 0.47** — the version with `jj git colocation` and colocate-by-default.
-- **Start from a commit, never a dirty tree.** `jj workspace add` branches off the primary's `@-`;
-  `git worktree add HEAD` branches off HEAD. Both drop uncommitted work, so `status` reports
-  `dirty` and the isolation flow refuses to start on a dirty tree unless the caller passes an
-  explicit revision.
+- **Start from a commit, never a dirty tree — and refuse, do not warn.** `jj workspace add`
+  branches off the primary's `@-`; `git worktree add HEAD` branches off HEAD. Both silently drop
+  uncommitted work, so any caller that creates a workspace (an automatic subagent spawn, the
+  isolation skill, a wave item) is refused when `changed()` is non-empty, unless it passes an
+  explicit revision. Ignored files never count, so the rule is identical in both VCSs.
+
+  The remedy is one command, and the error names it (`vcs.commit`, or pass a revision), because a
+  jj checkout has a non-empty `@` most of the time — that is jj's model, not a dirty developer —
+  so this refusal fires far more often in jj than in git. It is deliberate: refusal costs one
+  command, and the alternative is an agent editing a workspace that quietly lacks the work it was
+  asked to continue from.
 - **Commit through the module.** After `jj commit -m`, `git rev-parse HEAD` in that workspace equals
   the task commit and `git status` is clean (verified). That single fact keeps `review-package`,
   `sdd-workspace`, `git log A..B` and `git diff A..B` unchanged.
@@ -238,6 +246,34 @@ rewrites history or pushes it, and the human chooses the outcome in the finishin
 prints the four outcomes, the human picks, and the flow calls `land` with that outcome already
 decided. An agent that could call `land` could push a branch a human never approved.
 
+## Provisioning a fresh workspace
+
+worktrunk ran a repo's setup hooks on create. That hook file (`.config/wt.toml`) is being deleted,
+and what replaces it must not be a new file every repo has to write. Two policies were on the
+table; one is rejected:
+
+- **Rejected — "gates go through `mise run`, mise installs".** It makes a mise task a prerequisite
+  for a hook file's deletion, which is the same prerequisite wearing a new name; this repo's own
+  `mise.toml` declares only `[tools]` and has no `[tasks]`, so today the policy has nothing to run,
+  and `mise` is not even on the PATH here.
+- **Chosen — derive dependencies from the lockfiles already present.** When `workspace.new`
+  creates a checkout, pi-vcs provisions it: for every directory in the new workspace holding a
+  `package.json` **and** a lockfile, run the matching frozen install (`npm ci`,
+  `pnpm install --frozen-lockfile`, `yarn install --immutable`, `bun install --frozen-lockfile`),
+  plus `uv sync` where a `uv.lock` exists. The presence of a lockfile is the entire configuration;
+  a workspace whose files match no known lockfile is created with no installs and **says so** in
+  the creation result rather than failing silently.
+
+This is the moment worktrunk's post-start hooks fired, so a repo keeps the behaviour it had and
+loses only the file it had to write. It runs at creation, not at first gate, so a gate never
+fails for a reason that has nothing to do with the change under test. Installs touch `node_modules`
+and `.venv`, which are ignored, so provisioning leaves `changed()` empty — if it ever does not, the
+workspace reads as dirty and the teardown guard refuses, which is the loud answer we want.
+
+It is not VCS work; it is workspace lifecycle, and it lives in pi-vcs only because pi-vcs is the
+module both `pi-subagents` and the wave runner can reach.
+`workspace.new(dir, from, { provision: false })` skips it.
+
 ## Change map
 
 | surface | today | after |
@@ -254,7 +290,7 @@ decided. An agent that could call `land` could push a branch a human never appro
 | `writing-plans/reference/task-template.md` (2), `verification-before-completion` (1) | `git add`/`git commit` steps | `vcs.commit` |
 | `extensions/beads-molecule-widget.ts`, `pi-beads/src/index.ts:281`, `extensions/formula-seed.ts` | `git rev-parse` probes | rewire to `vcs.status` so a non-colocated repo works too |
 | `agent-templates/explore.md`, `default-agents.ts:54` | "use git status/log/diff" | "inspect history with the vcs tool" |
-| `.config/wt.toml`, `.worktreeinclude` | worktrunk-only (copy-ignored, `.env*`) | deleted; setup is lazy (mise) |
+| `.config/wt.toml`, `.worktreeinclude` | worktrunk-only (copy-ignored, `.env*`) | deleted; dependencies come from the lockfiles already in the workspace (§ Provisioning) |
 | new `scripts/ci/` guard test | none | fail on a mutating `git` subcommand or any `jj` subcommand outside `packages/pi-vcs` (read-only git allowed), plus a prose lint; report file, line, verb |
 | `.github/workflows/ci.yml` | no jj | install a pinned jj so the pi-vcs e2e runs rather than skips |
 
@@ -267,9 +303,9 @@ decided. An agent that could call `land` could push a branch a human never appro
   `jj workspace forget` leaves the directory. Teardown is both, in that order, after the dirty check.
 - `jj workspace add` from a linked git worktree must never happen (two repos over one store). The
   module creates jj workspaces only from a jj checkout, and git worktrees only from a git checkout.
-- A fresh workspace has no `node_modules`: an implementer's `npm test` gate fails there. Setup is
-  lazy (mise), never a post-start hook; the shared policy is **gates go through `mise run`, and
-  mise installs** — a repo adopts mise before its hook file is deleted.
+- A fresh workspace has no `node_modules`, and an implementer's gate fails there. The fix is not a
+  repo-owned hook: `workspace.new` provisions from the lockfiles the workspace already has
+  (§ Provisioning), which is what lets `.config/wt.toml` go with nothing replacing it.
 
 ## Prior art in this repo's history
 
@@ -291,9 +327,9 @@ These are calls, not agreements — check them while reading:
    what makes it work; nothing is published.
 2. **`status` carries `base`**, adopting rex-config's `<root>/main`-else-`<root>` convention instead
    of the bead's bare `root`.
-3. **The mise gate policy is written down here** ("gates go through `mise run`, mise installs") and
-   is the answer to a fresh workspace having no `node_modules` — it is a documentation change to the
-   plan/task templates rather than a new mechanism.
+3. **Provisioning is derived from lockfiles, at creation** — not from `mise run`, not from a hook
+   file. The rejected alternative made a mise task the price of deleting a hook file, and this
+   repo's own `mise.toml` declares no tasks at all.
 4. **Fixtures are recipes, not trees**, because the shapes only exist after git and jj build them.
 5. **The guard's fail set is split by intent**, resolving the bead's "fails on any `git`
    subcommand" (which would fail the SDD ranges the bead keeps as git): mutating git and any `jj`
@@ -335,6 +371,11 @@ These are calls, not agreements — check them while reading:
   from the module.
 - Subagent prompts describe the checkout from `vcs.status` and never assert "Git repository: yes"
   with an empty branch.
+- Any workspace creation — automatic subagent spawn, the isolation skill, a wave item — refuses
+  when `changed()` is non-empty, and the error names `vcs.commit` or an explicit revision.
+- A fresh workspace has its dependencies provisioned from the lockfiles it contains, with no file
+  the repo must add and no task runner it must adopt; a workspace with no known lockfile is
+  created with no installs and says so.
 - `review-package`, `sdd-workspace` and the fix-loop ranges need no VCS branching: after
   `vcs.commit`, `git rev-parse HEAD` names the task commit in both.
 - No skill, agent template, prompt string or script tells an agent to choose a VCS: the guard test
@@ -356,8 +397,8 @@ One plan carries all eight, in this order. Each is a plan task, not a separate e
 
 1. `packages/pi-vcs`: detection (+ self-colocation), `status`/`changed`/`head`, the fixtures
    artifact and its prose contract, fake-exec unit tests, real-jj e2e, registry edits.
-2. `workspace.new`/`workspace.rm` with the dirty guard; `pi-subagents/src/worktree.ts` delegates;
-   model-facing prose de-gitted.
+2. `workspace.new`/`workspace.rm` with the dirty refusal and lockfile provisioning;
+   `pi-subagents/src/worktree.ts` delegates; model-facing prose de-gitted.
 3. `commit` verb + SDD implementer prompts; verify `review-package`/fix-loop unchanged.
 4. `using-git-worktrees` → `using-isolated-workspaces`, its refs, README and cross-skill "Related
    skills" lines.
