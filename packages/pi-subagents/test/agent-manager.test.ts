@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { VcsError } from "pi-vcs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentManager, type ManagerRunner } from "../src/agent-manager.js";
 import type { AgentRecord } from "../src/types.js";
@@ -26,6 +27,18 @@ const mockPi = {} as any;
 const mockCtx = { cwd: "/tmp" } as any;
 
 const mockSession = () => ({ dispose: vi.fn() } as any);
+
+/**
+ * The refusal pi-vcs throws when the source checkout holds uncommitted work — the one failure that
+ * used to be flattened into `undefined` here. Real class, real message: what these tests pin is
+ * that the caller reads pi-vcs's remedy ("commit first"), not a canned "not a git repo".
+ */
+const dirtySourceRefusal = () =>
+  new VcsError(
+    "refusing to create a workspace from a dirty tree: uncommitted work is not copied. " +
+      "Commit first with the vcs commit verb, or pass an explicit revision in from.",
+    "workspace.new",
+  );
 
 const resolvedRun = () =>
   vi.mocked(runAgent).mockResolvedValue({
@@ -830,12 +843,14 @@ describe("AgentManager — isolation: worktree fails loud, no silent fallback", 
     manager?.dispose();
   });
 
-  it("awaitStartup rejects when createWorktree returns undefined; no orphan record left behind", async () => {
-    // The failure is async now — the repo copy is an awaited git call — so it
-    // arrives through awaitStartup instead of a throw out of spawn(). Everything
-    // observable about it is unchanged: same message, nothing runs, no record.
+  it("awaitStartup rejects with the module's refusal; no orphan record left behind", async () => {
+    // The failure is async now — the copy is an awaited creation — so it
+    // arrives through awaitStartup instead of a throw out of spawn(). The
+    // message is pi-vcs's own: it names the reason (a dirty source) and the
+    // remedy (commit first), which is exactly what the old flatten-to-undefined
+    // seam threw away.
     const { createWorktree } = await import("../src/worktree.js");
-    vi.mocked(createWorktree).mockResolvedValueOnce(undefined);
+    vi.mocked(createWorktree).mockRejectedValueOnce(dirtySourceRefusal());
     vi.mocked(runAgent).mockClear();
 
     manager = new AgentManager();
@@ -843,7 +858,15 @@ describe("AgentManager — isolation: worktree fails loud, no silent fallback", 
       description: "test",
       isolation: "worktree",
     });
-    await expect(manager.awaitStartup(id)).rejects.toThrow(/isolation: "worktree"/);
+    const failure = await manager.awaitStartup(id).then(
+      () => undefined,
+      (error: Error) => error,
+    );
+    expect(failure?.message).toMatch(/dirty tree/);
+    // …and the remedy travels with it: "commit first". That is the whole point
+    // of letting the throw through instead of reporting a shape ("not a git
+    // repo") the caller cannot act on.
+    expect(failure?.message).toMatch(/commit/);
 
     // Cleaned up — no orphan in listAgents()
     expect(manager.listAgents()).toEqual([]);
@@ -855,27 +878,27 @@ describe("AgentManager — isolation: worktree fails loud, no silent fallback", 
     // The other half of the strict contract: the top-level Agent tool awaits
     // this call, and pi only marks a tool result failed when execute throws.
     const { createWorktree } = await import("../src/worktree.js");
-    vi.mocked(createWorktree).mockResolvedValueOnce(undefined);
+    vi.mocked(createWorktree).mockRejectedValueOnce(dirtySourceRefusal());
     vi.mocked(runAgent).mockClear();
 
     manager = new AgentManager();
     await expect(manager.spawnAndWait(mockPi, mockCtx, "general-purpose", "test", {
       description: "test",
       isolation: "worktree",
-    })).rejects.toThrow(/isolation: "worktree"/);
+    })).rejects.toThrow(/dirty tree/);
 
     expect(manager.listAgents()).toEqual([]);
     expect(runAgent).not.toHaveBeenCalled();
   });
 
-  it("keeps the concurrency slot accounting straight while the worktree is being created", async () => {
+  it("hands the slot back when the copy is refused, so the queued agent still runs", async () => {
     // The slot is claimed before the awaited copy, so drainQueue can't read a
     // stale runningBackground and start every queued agent at once — and it is
     // given back if the copy fails, or the queue would be stuck forever.
     const { createWorktree } = await import("../src/worktree.js");
-    let releaseCopy!: () => void;
+    let failCopy!: (error: Error) => void;
     vi.mocked(createWorktree).mockImplementationOnce(
-      () => new Promise(resolve => { releaseCopy = () => resolve(undefined); }),
+      () => new Promise<never>((_resolve, reject) => { failCopy = reject; }),
     );
     vi.mocked(runAgent).mockClear();
     resolvedRun();
@@ -892,11 +915,14 @@ describe("AgentManager — isolation: worktree fails loud, no silent fallback", 
     expect(manager.getRecord(queuedId)!.status).toBe("queued");
     expect(runAgent).not.toHaveBeenCalled();
 
-    releaseCopy();
-    await expect(manager.awaitStartup(slowId)).rejects.toThrow(/isolation: "worktree"/);
+    failCopy(dirtySourceRefusal());
+    await expect(manager.awaitStartup(slowId)).rejects.toThrow(/dirty tree/);
     await manager.getRecord(queuedId)!.promise;
 
-    // Slot released on failure — the queued agent got to run.
+    // THE regression this covers: a refused copy exits before `settleRun`, so
+    // the slot has to be handed back on the throw. Leaked, `maxConcurrentForeground`
+    // would stay consumed and this queued agent would never run — a silent hang
+    // for every later `agent()` call, caused by the very refusal this test is about.
     expect(runAgent).toHaveBeenCalledTimes(1);
     expect(manager.getRecord(queuedId)!.status).toBe("completed");
   });
@@ -1155,18 +1181,18 @@ describe("AgentManager — worktreeIsolation: false refuses worktrees", () => {
 
   it("does not mask a genuine worktree failure while enabled", async () => {
     const { createWorktree } = await import("../src/worktree.js");
-    vi.mocked(createWorktree).mockResolvedValueOnce(undefined);
+    vi.mocked(createWorktree).mockRejectedValueOnce(dirtySourceRefusal());
     vi.mocked(isWorktreeIsolationEnabled).mockReturnValue(true);
 
     manager = new AgentManager();
     // The refusal above is silent, but a real failure still surfaces — through
-    // awaitStartup rather than a throw out of spawn(), since the repo copy is
-    // an awaited git call.
+    // awaitStartup rather than a throw out of spawn(), since the copy is an
+    // awaited creation.
     const id = manager.spawn(mockPi, mockCtx, "general-purpose", "test", {
       description: "test",
       isolation: "worktree",
     });
-    await expect(manager.awaitStartup(id)).rejects.toThrow(/isolation: "worktree"/);
+    await expect(manager.awaitStartup(id)).rejects.toThrow(/dirty tree/);
   });
 });
 
@@ -1867,7 +1893,7 @@ describe("AgentManager — drainQueue failure handling", () => {
         });
       }),
     );
-    vi.mocked(createWorktree).mockResolvedValueOnce(undefined); // "not a git repo"
+    vi.mocked(createWorktree).mockRejectedValueOnce(dirtySourceRefusal()); // dirty source
 
     const firstId = manager.spawn(mockPi, mockCtx, "X", "first", { description: "first", isBackground: true });
     const boomId = manager.spawn(mockPi, mockCtx, "X", "boom", {
@@ -1881,7 +1907,7 @@ describe("AgentManager — drainQueue failure handling", () => {
 
     const boom = manager.getRecord(boomId)!;
     expect(boom.status).toBe("error");
-    expect(boom.error).toContain('isolation: "worktree"');
+    expect(boom.error).toContain("dirty tree");
     expect(boom.completedAt).toBeGreaterThan(0);
     expect(completed.map(r => r.id)).toContain(boomId);
     // ...and the drain continued past the failure rather than stopping there.

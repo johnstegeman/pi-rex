@@ -76,7 +76,7 @@ export interface AgentConfig {
   /** Persistent memory scope — agents with memory get a persistent directory and MEMORY.md */
   memory?: MemoryScope;
   /**
-   * Isolation mode — "worktree" runs the agent in a temporary git worktree,
+   * Isolation mode — "worktree" runs the agent in a temporary isolated workspace copy,
    * "off" refuses one even when the caller asks (frontmatter outranks params).
    */
   isolation?: IsolationMode;

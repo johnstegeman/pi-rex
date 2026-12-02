@@ -72,7 +72,7 @@ Platform: ${env.platform}`;
   // works in the shared tree (#187), so resolve the contradiction explicitly.
   const worktreeBlock = extras?.worktreeBase
     ? `\n\n<worktree_isolation>
-Your working directory is an isolated git worktree copy of ${extras.worktreeBase}.
+Your working directory is an isolated workspace copy of ${extras.worktreeBase}.
 Work only inside it — never in ${extras.worktreeBase}, even if other instructions name that path as your working directory.
 </worktree_isolation>`
     : "";

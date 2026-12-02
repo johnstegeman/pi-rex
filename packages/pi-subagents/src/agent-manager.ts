@@ -34,7 +34,7 @@ import { describeModel, resolveRunInvocation } from "./model-resolver.js";
 import type { AgentInvocation, AgentRecord, AgentTombstone, IsolationMode, MentionResolution, RunHandle, SubagentType, ThinkingLevel } from "./types.js";
 import { addUsage, type LifetimeUsage } from "./usage.js";
 import type { CompiledSchema } from "./workflow/json-schema.js";
-import { cleanupWorktree, createWorktree, isWorktreeIsolationEnabled, pruneWorktrees, } from "./worktree.js";
+import { cleanupWorktree, createWorktree, isWorktreeIsolationEnabled, pruneWorktrees, type WorktreeInfo, } from "./worktree.js";
 
 export type OnAgentComplete = (record: AgentRecord) => void;
 export type OnAgentStart = (record: AgentRecord) => void;
@@ -342,7 +342,7 @@ interface SpawnOptions {
    * compiled schema. Set only by the workflow host, for `agent({ schema })`.
    */
   structuredOutput?: CompiledSchema;
-  /** Isolation mode — "worktree" creates a temp git worktree for the agent. */
+  /** Isolation mode — "worktree" gives the agent its own isolated workspace copy. */
   isolation?: IsolationMode;
   /**
    * Working directory for the agent (absolute path). Default: parent session
@@ -355,7 +355,7 @@ interface SpawnOptions {
   cwd?: string;
   /**
    * Last chance to look at an isolated agent's worktree, awaited immediately
-   * before it is committed to a branch and removed.
+   * before its work is committed and the copy removed.
    *
    * Exists because that removal happens inside the settle path, before
    * `spawnAndWait` resolves: by the time a caller has the finished record, the
@@ -947,21 +947,31 @@ export class AgentManager {
     if (pool === "background") this.runningBackground++;
     else if (pool === "foreground") this.runningForeground++;
 
-    // Worktree isolation: try to create a temporary git worktree. Strict —
-    // fail loud if not possible (no silent fallback to main tree). Done BEFORE
-    // the run is kicked off so a failure doesn't leave a half-running agent.
-    // The project switch is enforced here as well as at the tool boundary
-    // because cross-extension RPC forwards its options unvalidated — a schema
-    // that omits the field can't stop a caller that never saw the schema.
+    // Worktree isolation: make the agent an isolated workspace copy. Strict —
+    // fail loud if that is not possible (no silent fallback to the main tree).
+    // Done BEFORE the run is kicked off so a failure doesn't leave a
+    // half-running agent. The project switch is enforced here as well as at the
+    // tool boundary because cross-extension RPC forwards its options unvalidated
+    // — a schema that omits the field can't stop a caller that never saw the
+    // schema.
     let worktreeCwd: string | undefined;
     if (options.isolation === "worktree" && isWorktreeIsolationEnabled()) {
-      const wt = await createWorktree(pi, baseCwd, id);
-      if (!wt) {
+      let wt: WorktreeInfo;
+      try {
+        wt = await createWorktree(pi, baseCwd, id);
+      } catch (error) {
+        // The slot is already charged (above) and this exit never reaches
+        // `settleRun`, so it has to be handed back HERE. Not decoration: a
+        // refusal — a dirty source checkout, a directory that is not a
+        // checkout, no commits yet — would otherwise leak a slot on every
+        // attempt, and once `maxConcurrentForeground` is reached every later
+        // agent queues forever, silently. `launch()`'s rejection handler
+        // trusts this (it only drains the queue), so the release cannot move
+        // there. The error itself is rethrown untouched: pi-vcs's message IS
+        // the remedy (commit first, or run from a checkout), and the caller
+        // reads it through `awaitStartup`/`spawnAndWait`.
         releaseSlot();
-        throw new Error(
-          'Cannot run with isolation: "worktree" — not a git repo, no commits yet, or `git worktree add` failed. ' +
-          'Initialize git and commit at least once, or omit `isolation`.',
-        );
+        throw error;
       }
       record.worktree = wt;
       // workPath preserves subdirectory scoping for caller-supplied cwds: a
@@ -1938,7 +1948,7 @@ export class AgentManager {
   }
 
   /**
-   * @param pi - Needed to run `git worktree prune`, which is async now and so
+   * @param pi - Needed to run the workspace prune, which is async now and so
    *   cannot be reached through a stored spawn argument at shutdown. Omitting
    *   it (tests, teardown of a manager that never spawned) skips the prune.
    */
@@ -1951,9 +1961,9 @@ export class AgentManager {
     this.agents.clear();
     this.startups.clear();
     if (pi) {
-      // Prune any orphaned git worktrees (crash recovery). Detached: dispose runs
-      // on the shutdown path, which cannot wait for git. Started before the awaited
-      // shutdown below rather than after it, so the git calls have that window to
+      // Prune any orphaned workspace registrations (crash recovery). Detached: dispose runs
+      // on the shutdown path, which cannot wait for it. Started before the awaited
+      // shutdown below rather than after it, so the calls have that window to
       // finish in instead of racing the process exit that follows.
       const prune = (repo: string) => { pruneWorktrees(pi, repo).catch(() => {}); };
       prune(process.cwd());

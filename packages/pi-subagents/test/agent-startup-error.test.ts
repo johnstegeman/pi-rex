@@ -10,11 +10,26 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { VcsError } from "pi-vcs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../src/worktree.js", async () => {
   const actual = await vi.importActual<typeof import("../src/worktree.js")>("../src/worktree.js");
-  return { ...actual, createWorktree: vi.fn(() => undefined) };
+  // The isolation seam refuses by THROWING (pi-vcs's message is the remedy); it no longer answers
+  // `undefined` for "could not make a copy", so the startup failure this file is about has to be
+  // produced the way the real seam produces it.
+  return {
+    ...actual,
+    createWorktree: vi.fn(() =>
+      Promise.reject(
+        new VcsError(
+          "refusing to create a workspace from a dirty tree: uncommitted work is not copied. " +
+            "Commit first with the vcs commit verb, or pass an explicit revision in from.",
+          "workspace.new",
+        ),
+      ),
+    ),
+  };
 });
 
 import subagentsExtension from "../src/index.js";
@@ -91,7 +106,7 @@ describe("Agent startup failures fail the tool call (#179)", () => {
           },
           undefined, undefined, ctx(),
         ),
-      ).rejects.toThrow('Cannot run with isolation: "worktree"');
+      ).rejects.toThrow(/dirty tree/);
     });
   }
 });

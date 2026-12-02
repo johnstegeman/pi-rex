@@ -1675,13 +1675,13 @@ export default function (pi: ExtensionAPI) {
   // parameter that isn't declared — accepted (TypeBox sets no
   // `additionalProperties: false`) and then silently dropped by the resolver.
   // With no per-result note by design, the model would have every reason to go
-  // on reporting a `pi-agent-*` branch that was never created.
+  // on reporting an isolated copy that was never created.
   const isolationGuideline = isWorktreeIsolationEnabled()
-    ? `\n- Use isolation: "worktree" to give the agent its own git worktree (safe parallel file modifications); leave it unset, or pass "off", for none. The worktree is removed when the agent finishes; if it made changes, they are committed to a branch and the branch is named in the result.`
+    ? `\n- Use isolation: "worktree" to give the agent its own isolated workspace copy (safe parallel file modifications); leave it unset, or pass "off", for none. The copy is removed when the agent finishes; if it made changes, the work is preserved under a name the result states.`
     : "";
 
   const isolationCompactGuideline = isWorktreeIsolationEnabled()
-    ? `\n- isolation: "worktree" gives the agent its own git worktree (removed on completion); changes land on a branch named in the result.`
+    ? `\n- isolation: "worktree" gives the agent its own isolated workspace copy (removed on completion); changes are preserved under a name the result states.`
     : "";
 
   // Compact Agent tool description (#91, `toolDescriptionMode: "compact"`) —
@@ -3880,7 +3880,7 @@ memory: <"user" (global), "project" (per-project), or "local" (gitignored per-pr
       // session — the #231 pathology (models fill the fields they are shown)
       // one layer up. Built per invocation, so this read is live.
       isWorktreeIsolationEnabled()
-        ? `\nisolation: <"worktree" to run in isolated git worktree; "off" to refuse one even when the caller asks. Omit for normal>`
+        ? `\nisolation: <"worktree" to run in its own isolated workspace copy; "off" to refuse one even when the caller asks. Omit for normal>`
         : ""
     }
 ---

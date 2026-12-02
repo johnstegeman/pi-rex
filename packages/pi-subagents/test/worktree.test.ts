@@ -284,6 +284,46 @@ describe("worktree", () => {
       expect(existsSync(wt.path)).toBe(false);
     });
 
+    it("does not clobber a name an earlier run already used — and reports the one it got", async () => {
+      // A second run of the same agent id must not move a ref the first run's work is reachable
+      // through. The module suffixes the name instead, and the copy's result names the ref that
+      // actually exists — a caller told the wrong name merges nothing.
+      const wt1 = (await createWorktree(pi, repoDir, "conflict-1"))!;
+      writeFileSync(join(wt1.path, "file1.txt"), "first run");
+      const first = await cleanupWorktree(pi, repoDir, wt1, "first");
+      expect(first.workspace).toBe("pi-agent-conflict-1");
+
+      const wt2 = (await createWorktree(pi, repoDir, "conflict-1"))!;
+      writeFileSync(join(wt2.path, "file2.txt"), "second run");
+      const second = await cleanupWorktree(pi, repoDir, wt2, "second");
+
+      expect(second.hasChanges).toBe(true);
+      expect(second.workspace).toMatch(/^pi-agent-conflict-1-\d+$/);
+
+      const listed = execFileSync("git", ["branch", "--list", "pi-agent-conflict-1*"], {
+        cwd: repoDir,
+        encoding: "utf-8",
+      });
+      expect(listed).toContain("pi-agent-conflict-1");
+      expect(listed).toContain(second.workspace!);
+
+      // Each name carries its own run's work: the first branch was not force-moved.
+      const firstFiles = execFileSync("git", ["show", "--name-only", "--format=", "pi-agent-conflict-1"], {
+        cwd: repoDir,
+        encoding: "utf-8",
+      });
+      expect(firstFiles).toContain("file1.txt");
+      expect(firstFiles).not.toContain("file2.txt");
+      const secondFiles = execFileSync("git", ["show", "--name-only", "--format=", second.workspace!], {
+        cwd: repoDir,
+        encoding: "utf-8",
+      });
+      expect(secondFiles).toContain("file2.txt");
+      // Each copy started from the checkout's HEAD, so the second run's branch carries the second
+      // run's file and not the first's — the two names are independent, which is the point.
+      expect(secondFiles).not.toContain("file1.txt");
+    });
+
     it("commits the work even when a pre-commit hook rejects (--no-verify)", async () => {
       // A failing pre-commit hook in the main repo also applies to its
       // copies — without --no-verify it would abort the preservation commit.

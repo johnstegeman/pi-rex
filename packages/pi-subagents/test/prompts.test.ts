@@ -419,7 +419,7 @@ describe("buildAgentPrompt", () => {
         const prompt = buildAgentPrompt(worktreeConfig(promptMode), "/wt/copy", env, "Parent.", {
           worktreeBase: "/repo",
         });
-        expect(prompt).toContain("isolated git worktree copy of /repo");
+        expect(prompt).toContain("isolated workspace copy of /repo");
         expect(prompt).toContain("never in /repo, even if other instructions name that path");
         expect(prompt.indexOf("<worktree_isolation>")).toBeGreaterThan(prompt.indexOf("Working directory: /wt/copy"));
       }

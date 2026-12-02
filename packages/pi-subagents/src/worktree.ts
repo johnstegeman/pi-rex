@@ -4,8 +4,8 @@
  * An isolated agent works in a temporary copy of the caller's checkout: the copy is created
  * before the run, and torn down after it. This file does not know how any of that is done — every
  * operation goes through `pi-vcs`, which picks the VCS the checkout actually has. So a developer in
- * a jj checkout gets a jj workspace and a developer in a git checkout gets a detached git worktree,
- * with no configuration and no second code path here to keep aligned. Nothing in this file may
+ * a jj checkout gets a jj workspace and a developer in a git checkout gets a detached copy, with no
+ * configuration and no second code path here to keep aligned. Nothing in this file may
  * spell a VCS command: a local `git` or `jj` invocation would be exactly the second path this
  * arrangement exists to avoid.
  *
@@ -76,7 +76,10 @@ export function isWorktreeIsolationEnabled(): boolean {
 export interface WorktreeCleanupResult {
   /** Whether the copy held work. */
   hasChanges: boolean;
-  /** The workspace that names that work, when there was any — `path` is gone by then. */
+  /**
+   * The name the work exists under, when there was any — `path` is gone by then. The requested
+   * name, unless the VCS had to move it (a taken git branch name gets a suffix).
+   */
   workspace?: string;
   /** The copy's path, when it held work. The directory itself does not survive. */
   path?: string;
@@ -89,16 +92,16 @@ export interface WorktreeCleanupResult {
  * off the developer's disk layout, and the agent id in the name is what makes a stray copy
  * attributable to the run that made it.
  *
- * Every failure propagates. There is no `undefined` return on the error path any more: "not a
- * checkout", "no commits yet" and "the source is dirty" are three different things with three
- * different remedies, and pi-vcs names them. The declared `undefined` is kept for the caller's
- * guard (and for callers that disable the switch), not as a failure report.
+ * It never resolves `undefined`: "not a checkout", "no commits yet" and "the source is dirty" are
+ * three different things with three different remedies, and pi-vcs names each one in a thrown
+ * `VcsError`. A caller that cannot proceed rethrows that error — its message is the remedy, which
+ * is why flattening it into a bare `undefined` (as this seam once did) would be a regression.
  */
 export async function createWorktree(
   pi: ExtensionAPI,
   cwd: string,
   agentId: string,
-): Promise<WorktreeInfo | undefined> {
+): Promise<WorktreeInfo> {
   const exec = piExec(pi);
 
   // Where the caller stands inside its checkout ("" at the root): the agent must work at the same
@@ -136,7 +139,9 @@ export async function createWorktree(
  *
  * - Untouched copy: removed, `{ hasChanges: false }`.
  * - Copy holding work: committed through the module (the message carries the agent's
- *   description, truncated), then removed, `{ hasChanges: true, workspace, path }`.
+ *   description, truncated) under the copy's workspace name, then removed,
+ *   `{ hasChanges: true, workspace, path }` — `workspace` being the name that actually exists,
+ *   which the module may have had to suffix.
  * - Copy whose tip already moved but which is otherwise clean: the agent committed its own work, so
  *   there is nothing left to record — asking the module to commit a clean checkout fails on one VCS
  *   and records an empty commit on the other — and it is removed the same way.
@@ -159,22 +164,27 @@ export async function cleanupWorktree(
 
   const exec = piExec(pi);
   const dirty = await changed(exec, worktree.path);
+  // The name that exists afterwards. It is the requested one unless the module had to move it: a
+  // git branch whose name was already taken gets a suffix, and a caller told the wrong name would
+  // merge nothing.
+  let workspace = worktree.workspace;
 
   if (dirty.length > 0) {
     // Truncated for the commit message; the description is model-written prose, so no shell
     // sanitization is needed — pi-vcs passes argv, never a command line.
-    await commit(exec, {
+    const made = await commit(exec, {
       where: worktree.path,
       message: `pi-agent: ${agentDescription.slice(0, 200)}`,
       bookmark: worktree.workspace,
     });
+    workspace = made.ref ?? workspace;
   } else if ((await head(exec, worktree.path)).id === worktree.baseSha) {
     await workspaceRm(exec, worktree.path);
     return { hasChanges: false };
   }
 
   await workspaceRm(exec, worktree.path);
-  return { hasChanges: true, workspace: worktree.workspace, path: worktree.path };
+  return { hasChanges: true, workspace, path: worktree.path };
 }
 
 /**

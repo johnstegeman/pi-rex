@@ -112,28 +112,9 @@ function initRepo(): string {
   return dir;
 }
 
-/**
- * The sha of an unreachable (dangling) commit whose tree carries `file` — i.e. work the repository
- * still holds but no ref points at. See the known-gap note in the last test.
- */
-function unreachableCommitCarrying(repo: string, file: string): string | undefined {
-  const listed = execFileSync("git", ["fsck", "--unreachable", "--no-progress"], {
-    cwd: repo,
-    encoding: "utf-8",
-  });
-  const ids = listed
-    .split("\n")
-    .map((line) => /^(?:unreachable|dangling) commit ([0-9a-f]+)$/.exec(line.trim())?.[1])
-    .filter((id): id is string => id !== undefined);
-  return ids.find((id) => {
-    try {
-      return execFileSync("git", ["show", "--name-only", "--format=", id], { cwd: repo, encoding: "utf-8" })
-        .split("\n")
-        .includes(file);
-    } catch {
-      return false;
-    }
-  });
+/** `git branch --list <name>` in the main repository: the branch the teardown reported, if it exists. */
+function gitBranch(repo: string, name: string): string {
+  return execFileSync("git", ["branch", "--list", name], { cwd: repo, encoding: "utf-8" }).trim();
 }
 
 /**
@@ -370,16 +351,17 @@ describe("an isolated child with no gate", () => {
     expect(result.ok).toBe(true);
     const record = manager.listAgents()[0];
     expect(record.worktreeResult?.hasChanges).toBe(true);
-    // Teardown names the work by the workspace it committed to.
-    expect(record.worktreeResult?.workspace).toBe(record.worktree!.workspace);
 
-    // The child's file survives the copy's removal — as the commit teardown made *before* removing
-    // it. KNOWN GAP (raised in the Task 9 report): pi-vcs's `commit` ignores `bookmark` on git, so
-    // in a git checkout that commit carries no ref and is found among the unreachable commits
-    // rather than on a branch. Written as "the work is in the object database" so it still fails
-    // the moment teardown stops committing at all; it must be tightened back to a name lookup
-    // (`git show <workspace>`) once the module gives a git commit a ref to survive removal.
-    expect(unreachableCommitCarrying(repo, CHILD_FILE)).toBeDefined();
+    // The child's file survives the copy's removal, on the ref teardown reported — looked up BY
+    // NAME, which is the whole point: a name is what a caller can merge, and what keeps the commit
+    // reachable after the checkout that recorded it is gone.
+    const saved = record.worktreeResult!.workspace!;
+    expect(gitBranch(repo, saved)).toContain(saved);
+    const files = execFileSync("git", ["show", "--name-only", "--format=", saved], {
+      cwd: repo,
+      encoding: "utf-8",
+    });
+    expect(files).toContain(CHILD_FILE);
     expect(existsSync(record.worktree!.path)).toBe(false);
   });
 });
