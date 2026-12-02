@@ -10,7 +10,23 @@ disable-model-invocation: true
 
 ## Overview
 
-**Core principle:** Verify tests → Detect environment → Present options → Execute choice → Clean up.
+**Core principle:** Verify tests → Read the checkout → Ask which outcome → Land the answer → Clear up.
+
+Landing is a decision, not a recipe. You ask your human partner which of four **outcomes** they want,
+and the `vcs` tool carries the one they chose out in whichever version-control system owns the
+checkout:
+
+| Outcome | What it does |
+|---------|--------------|
+| `merge` | folds the work into the checkout `main` lives in |
+| `push` | publishes the work so a pull request can be opened |
+| `keep` | changes nothing, and says where the work is |
+| `discard` | removes the isolated workspace copy — only on an explicit request |
+
+`vcs` has `codemode` exposure, like the `beads_*` tools, so it is not in your tool list: call it from
+a script (`await tools.vcs({ verb: "status" })`). It works out from the directory itself which
+version-control system owns the checkout, so you never choose one, and nothing in this skill depends
+on which one is there.
 
 **Announce at start:** "I'm using the finishing-a-development-branch skill to complete this work."
 
@@ -20,7 +36,7 @@ disable-model-invocation: true
 
 Run the project's full test suite (`npm test` / `cargo test` / `pytest` / `go test ./...`).
 
-**If tests fail**, report the failures and stop — the menu comes after a green suite:
+**If tests fail**, report the failures and stop — the outcomes come after a green suite:
 
 ```
 Tests failing (<N> failures). Must fix before completing:
@@ -30,205 +46,191 @@ Tests failing (<N> failures). Must fix before completing:
 
 **If tests pass:** continue to Step 2.
 
-## Step 2: Detect Environment
+## Step 2: Read the Checkout
 
-```bash
-GIT_DIR=$(cd "$(git rev-parse --git-dir)" 2>/dev/null && pwd -P)
-GIT_COMMON=$(cd "$(git rev-parse --git-common-dir)" 2>/dev/null && pwd -P)
-# Capture now, while still inside the workspace — Step 5 changes directory
-# before cleanup (Step 6) needs this value
-WORKTREE_PATH=$(git rev-parse --show-toplevel)
+```js
+const { status, error } = await tools.vcs({ verb: "status" })
 ```
 
-This determines which menu to show and how cleanup works:
+**If the result carries `error` rather than `status`, report that message verbatim and stop.**
+`vcs` returns its refusals as results, not rejections. Nothing has been landed at this point.
 
-| State | Menu | Cleanup |
-|-------|------|---------|
-| `GIT_DIR == GIT_COMMON` (normal repo) | Standard 3 options | No worktree to clean up |
-| `GIT_DIR != GIT_COMMON`, named branch | Standard 3 options | Provenance-based (see Step 6) |
-| `GIT_DIR != GIT_COMMON`, detached HEAD | Reduced 2 options (no merge) | Externally managed — leave in place |
+Read these four fields; do not infer them from the shape of the directory:
 
-## Step 3: Determine Base Branch
+| Field | What it tells you |
+|-------|-------------------|
+| `root` | the checkout the work is in |
+| `base` | the directory `main` lives in — where a `merge` lands |
+| `branch` | the name the work carries (absent when nothing names it) |
+| `dirty` | `true` when the checkout holds uncommitted work |
 
-The base branch is whatever this work forked from — usually named in the
-plan, the conversation, or the branch's upstream. If it is not already
-known, ask: "This branch split from <your best guess> - is that correct?"
-Confirm before merging: merging into the wrong base is expensive to undo.
+**`root` differs from `base`:** you are in an isolated workspace copy of `base`. Step 7 removes it
+after a merge; `push` and `keep` leave it in place.
 
-## Step 4: Present Options
+**`root` equals `base`:** this is the checkout `main` lives in. There is no copy to remove, and a
+`discard` will refuse rather than delete the checkout you are standing in.
 
-**Normal repo and named-branch worktree — present exactly these 3 options:**
+**`branch` absent:** nothing names the work. Present the reduced menu in Step 4 — `merge` and `push`
+both need a name, and neither will guess one. The remedy is to record and name the work first:
+
+```js
+const { commit } = await tools.vcs({
+  verb: "commit",
+  where: "<root>",
+  message: "<one message for the work>",
+  bookmark: "<name for this work>",
+})
+```
+
+`commit.bookmark` is the name to pass as `ref` below; a name already in use comes back with a
+suffix, so take the name that exists.
+
+## Step 3: Confirm the Base
+
+`status.base` is where a `merge` lands, and it is the module's answer — the directory `main` lives
+in, not a guess from the path. Say which directory that is out loud before you ask for a decision:
+
+> "This work is based on `<base>` — is that where it should land?"
+
+If it is not, stop and let your human partner tell you where the work belongs. A merge into the
+wrong checkout is expensive to undo.
+
+## Step 4: Present the Outcomes
+
+**Named work (`branch` present) — present exactly these three outcomes:**
 
 ```
 Implementation complete. What would you like to do?
 
-1. Merge back to <base-branch> locally
-2. Push and create a Pull Request
-3. Keep the branch as-is (I'll handle it later)
+1. Merge it into <base> locally
+2. Push it and open a pull request
+3. Keep it as it is (I'll handle it later)
 
-Which option?
+Which outcome?
 ```
 
-**Detached HEAD — present exactly these 2 options:**
+**No name (`branch` absent) — present exactly these two:**
 
 ```
-Implementation complete. You're on a detached HEAD (externally managed workspace).
+Implementation complete. Nothing names this work yet.
 
-1. Push as new branch and create a Pull Request
-2. Keep as-is (I'll handle it later)
+1. Name it and push it, then open a pull request
+2. Keep it as it is (I'll handle it later)
 
-Which option?
+Which outcome?
 ```
 
-Present the menu exactly as written — concise, with every option coming
-from the list above. Discarding the work happens only in response to your
-human partner explicitly asking for it (see "If your human partner asks to
-discard the work" below). Wait for their answer; the integration decision
-is theirs.
+Present the list exactly as written. Wait for the answer: the outcome is your human partner's
+decision, and the value you pass on is the one they gave you — never one you picked for them.
+Discarding the work happens only in response to an explicit request (see "If your human partner
+asks to discard the work" below).
 
-## Step 5: Execute Choice
+## Step 5: Land the Outcome
 
-### Option 1: Merge Locally
+One call, with the answer you were just given and `confirm: true`:
 
-```bash
-# Get main repo root for CWD safety
-MAIN_ROOT=$(git -C "$(git rev-parse --git-common-dir)/.." rev-parse --show-toplevel)
-cd "$MAIN_ROOT"
-
-# Merge first — verify success before removing anything
-git checkout <base-branch>
-git pull
-git merge <feature-branch>
-
-# Verify tests on merged result
-<test command>
+```js
+const { land, error } = await tools.vcs({
+  verb: "land",
+  outcome: "merge",              // the human's answer: merge, push, keep or discard
+  // ref: "<name>",              // the branch/bookmark from Step 2 (`status.branch` or `commit.bookmark`)
+  confirm: true,                 // confirms the mutating outcomes; never pre-fill it
+})
 ```
 
-If tests fail on the merged result: stop, leave the worktree and branch in
-place, and investigate — nothing has been pushed, so the merge is local
-and recoverable.
+- `ref` is the name of the work. Without it the tool uses the name the checkout is on, and refuses
+  rather than guess when nothing names it.
+- `confirm: true` is the confirmation, and every `merge`, `push` and `discard` is refused without it,
+  by name. `keep` changes nothing and needs none.
+- A refusal comes back as `error`, naming what it would not do. Report it verbatim; do not retry the
+  same call hoping for a different answer.
 
-Once the merged result is green: clean up the worktree (Step 6), then
-delete the branch:
+### Merge
 
-```bash
-git branch -d <feature-branch>
-```
+The work is folded into the checkout `main` lives in. Then:
 
-### Option 2: Push and Create PR
+1. Run the project's test suite **in the base checkout**. If it fails, stop, leave the copy and the
+   name in place, and investigate — nothing has been pushed, so the merge is local and recoverable.
+2. Once the merged result is green, remove the copy (Step 7).
+3. Tell your human partner what landed and where.
 
-If there are any CI checks set up in Github, (eg in .github/workflows), you must execute those checks locally before proceeding. If any of the steps fails, fix
-them and re-run the checks before continuing. Do not create a PR until the checks succeed. If you
-cannot get the steps to succeed, stop and ask the user for advice.
+### Push
 
-**PR shape — ask before pushing** (this applies to the detached-HEAD PR path
-too):
+If the repository has CI checks (for example under `.github/workflows`), run those checks locally
+before pushing. If a step fails, fix it and re-run before continuing — do not push until they pass.
+If you cannot get them to pass, stop and ask your human partner for advice.
 
-```
-Which PR shape?
+**Compose the pull request's title and body and show them before the PR is created.** The message is
+what the change will be read as, so it is your human partner's to approve: subject from the plan or
+the spec, body for the why and the notable pieces. No heredoc.
 
-1. All commits — the PR shows the branch's full history
-2. Squashed — the PR shows one clean commit for the whole change
-```
+The push publishes the commits the copy recorded, exactly as recorded. There is no local squash
+step: when the work needs one commit, the forge squashes it on merge. Do not rewrite the copy's
+history to shape the PR — that step is not one of the four outcomes.
 
-For **all commits**, push the branch as-is. For **squashed**, collapse the
-branch to a single commit first — this rewrites the branch, so it must happen
-before the push and PR creation, never on an already-open PR:
+Then open the pull request against the base with the forge's tooling — its CLI if one is available,
+or the creation URL most forges print when you push — following the repository's PR template and
+conventions, and report the URL to your human partner.
 
-```bash
-BASE=$(git merge-base <base-branch> HEAD)
-git reset --soft "$BASE"
-git commit -m "<one message for the whole change>"
-```
+**Keep the copy.** Your human partner iterates on PR feedback there; Step 7 skips `push`.
 
-- Compose the single message from the whole change — subject from the
-  plan/spec or the branch's purpose, body for the why and the notable pieces —
-  and show it to your human partner before committing.
-- Only squash a branch no one else has based work on. The original commits
-  remain recoverable via the reflog.
-- If the branch was already pushed, the squashed push needs
-  `--force-with-lease` (never a bare `--force`).
+### Keep
 
-Then push:
-
-```bash
-git push -u origin <feature-branch>
-# From a detached HEAD, name the new branch on the remote:
-# git push origin HEAD:refs/heads/<new-branch>
-# A previously-pushed branch that was just squashed needs --force-with-lease.
-```
-
-Then create the pull/merge request against <base-branch> with the forge's
-tooling — its CLI if one is available, or the creation URL most forges
-print when you push — following the repo's PR template and conventions if
-present, and report the URL to your human partner. Do not use a heredoc
-for the PR body.
-
-Keep the worktree — your human partner iterates on PR feedback there.
-
-### Option 3: Keep As-Is
-
-Report: "Keeping branch <name>. Worktree preserved at <path>."
+Report: "Keeping `<name>`. The copy is at `<root>`." Nothing is merged, pushed or removed.
 
 ### If your human partner asks to discard the work
 
-This path exists only as a response to an explicit request to throw the
-work away. Confirm first:
+This path exists only as a response to an explicit request to throw the work away. Confirm first:
 
 ```
 This will permanently delete:
-- Branch <name>
-- All commits: <commit-list>
-- Worktree at <path>
+- <name>
+- All commits it holds: <commit-list>
+- The workspace copy at <root>
 
 Type 'discard' to confirm.
 ```
 
-Wait for that exact confirmation. When it arrives:
+Wait for that exact confirmation. When it arrives, land the outcome:
 
-```bash
-MAIN_ROOT=$(git -C "$(git rev-parse --git-common-dir)/.." rev-parse --show-toplevel)
-cd "$MAIN_ROOT"
+```js
+await tools.vcs({ verb: "land", outcome: "discard", confirm: true })
 ```
 
-Then clean up the worktree (Step 6) and force-delete the branch:
-
-```bash
-git branch -D <feature-branch>
-```
+The copy is removed once it holds no uncommitted work, and never when it is the checkout `main`
+lives in. A refusal names which of those it is — report it rather than working around it.
 
 ## Step 6: Clear the phase
 
  call `set_phase({ phase: "" })`
 
-## Step 7: Cleanup Workspace
+## Step 7: Remove the Copy
 
-**Runs for Option 1 and confirmed discards.** Options 2 and 3 always
-preserve the worktree. Both callers have already changed directory to the
-main repo root — worktree removal must run from outside the worktree —
-and use the `GIT_DIR`/`GIT_COMMON`/`WORKTREE_PATH` values captured in
-Step 2, from before that directory change.
+**Runs after a `merge` only.** `push` and `keep` always preserve the copy, and `discard` has already
+removed it. Run this from outside the copy — a shell sitting inside it is left in a directory that
+no longer exists.
 
-**If `GIT_DIR == GIT_COMMON`:** Normal repo, no worktree to clean up. Done.
+**If Step 2's `root` equals `base`:** there is no copy to remove. Done.
 
-**If `WORKTREE_PATH` is under `.worktrees/` or `worktrees/`:** Superpowers
-created this worktree — we own cleanup:
+**Otherwise** the work landed in `base`, and the copy is the thing to take down:
 
-```bash
-git worktree remove "$WORKTREE_PATH"
-git worktree prune  # Self-healing: clean up any stale registrations
+```js
+await tools.vcs({ verb: "workspace.rm", dir: "<root>" })
 ```
 
-**Otherwise:** The host environment owns this workspace — leave it in
-place. If your platform provides a workspace-exit tool, use it.
+- `dir` is the copy's **root**, as `status` reported it. A path inside it is refused, because the
+  teardown removes the whole copy, not the directory you happened to name.
+- It refuses a copy that holds uncommitted work. That refusal is information, not an obstacle: the
+  work is not committed, so it is not in the merge either — commit it and land again, or discard it
+  deliberately.
 
 ## Integration
 
 - **`/skill:subagent-driven-development`** - After all tasks complete, this skill finishes the work
 - **`/skill:executing-plans`** - After all batches complete, this skill finishes the work
-- **`/skill:using-isolated-workspaces`** - Cleans up the workspace copy created by that skill
+- **`/skill:using-isolated-workspaces`** - Removes the workspace copy that skill created
 
 ## Reference material
 
-- [reference/rationalizations.md](reference/rationalizations.md) — the common excuses that lead to skipping tests, merging without consent, or over-cleaning worktrees, and the reality that counters each.
-- [reference/quick-reference.md](reference/quick-reference.md) — the option-by-option summary of merge, push, worktree, and branch-cleanup behavior.
+- [reference/rationalizations.md](reference/rationalizations.md) — the common excuses that lead to skipping tests, landing an outcome nobody chose, or over-cleaning workspace copies, and the reality that counters each.
+- [reference/quick-reference.md](reference/quick-reference.md) — the outcome-by-outcome summary of what each one changes, and which of them need confirmation.

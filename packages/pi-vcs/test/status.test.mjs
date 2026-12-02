@@ -124,7 +124,11 @@ test("the two list parsers read their own text, blank lines or not", async () =>
   // exactly, and a blank line is not the only thing that can separate them.
   const { parseGitWorktreeList, parseJjWorkspaceList } = await import("../src/status.ts");
   assert.deepEqual(parseGitWorktreeList("worktree /w\nbare\n"), [{ path: "/w", bare: true }]);
-  assert.deepEqual(parseGitWorktreeList("worktree /w\nHEAD 1\nbranch refs/heads/main\nlocked\n"), [{ path: "/w" }]);
+  // `branch <ref>` is kept: `land` merges where `main` is checked out, which is a fact only this
+  // line carries — a bare repository has no work tree for a merge to run in.
+  assert.deepEqual(parseGitWorktreeList("worktree /w\nHEAD 1\nbranch refs/heads/main\nlocked\n"), [
+    { path: "/w", branch: "refs/heads/main" },
+  ]);
   assert.deepEqual(parseGitWorktreeList("worktree /w\nbare\nworktree /w/feat\nHEAD 2\n"), [
     { path: "/w", bare: true },
     { path: "/w/feat" },

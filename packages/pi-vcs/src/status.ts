@@ -57,6 +57,12 @@ export interface Listed {
   name?: string;
   path: string;
   bare?: boolean;
+  /**
+   * git's `branch <ref>` line: the branch this worktree has checked out, as `refs/heads/<name>`.
+   * Absent on a detached HEAD and on a bare entry, which is why `land` asks for it by value rather
+   * than assuming the first entry has one.
+   */
+  branch?: string;
 }
 
 // Exported for `workspace`, which asks git the same "which worktree is the main one" question (is
@@ -203,9 +209,10 @@ function read(
 
 /**
  * `git worktree list --porcelain`: one entry per worktree, fields as `key value` lines, entries
- * separated by a blank line. Only two keys matter here — `worktree <path>`, and the `bare` flag,
- * which is how git marks the main worktree of a bare repository (this repo's shape). Blank lines
- * are not load-bearing: a new `worktree` line starts the next entry.
+ * separated by a blank line. Three keys matter here — `worktree <path>`, the `bare` flag (how git
+ * marks the main worktree of a bare repository, this repo's shape), and `branch <ref>` (which
+ * checkout has a branch checked out; `land` merges where `main` is). Blank lines are not
+ * load-bearing: a new `worktree` line starts the next entry.
  */
 export function parseGitWorktreeList(stdout: string): Listed[] {
   const listed: Listed[] = [];
@@ -218,6 +225,10 @@ export function parseGitWorktreeList(stdout: string): Listed[] {
     if (line.startsWith("worktree ")) {
       push();
       current = { path: line.slice("worktree ".length).trim() };
+      continue;
+    }
+    if (line.startsWith("branch ") && current !== undefined) {
+      current.branch = line.slice("branch ".length).trim();
       continue;
     }
     if (line === "bare" && current !== undefined) current.bare = true;

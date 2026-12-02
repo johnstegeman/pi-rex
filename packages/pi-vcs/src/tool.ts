@@ -35,6 +35,7 @@ import type { VcsState } from "./detect.ts";
 import { VcsError } from "./errors.ts";
 import { piExec } from "./exec.ts";
 import { head, type VcsHead } from "./head.ts";
+import { LAND_OUTCOMES, land, type LandOutcome } from "./land.ts";
 import { mergeBase } from "./mergeBase.ts";
 import { status } from "./status.ts";
 import type { VcsStatus } from "./status.ts";
@@ -42,9 +43,12 @@ import { workspaceNew, workspaceRm } from "./workspace.ts";
 import type { WorkspaceInfo } from "./workspace.ts";
 
 /**
- * Every verb the tool accepts, in the order the schema lists them. `land` is added here by the task
- * that implements it; it requires an explicit outcome and confirmation, which is why it is not a
- * plain member of this list today.
+ * Every verb the tool accepts, in the order the schema lists them.
+ *
+ * `land` is the last one and the only one that mutates on the model's word, so it carries the gate:
+ * an `outcome` a human chose plus `confirm: true`, both refused by the module when they are missing.
+ * It is listed here because nothing else can execute a landing — hiding it would leave the finishing
+ * flow with no way to finish except printing commands at a human.
  */
 export const VCS_VERBS = [
   "detect",
@@ -55,6 +59,7 @@ export const VCS_VERBS = [
   "workspace.new",
   "workspace.rm",
   "commit",
+  "land",
 ] as const;
 
 export type VcsVerb = (typeof VCS_VERBS)[number];
@@ -155,6 +160,33 @@ function describeWorkspace(info: WorkspaceInfo): string {
 }
 
 /**
+ * The shape of `structuredContent`, one key per verb plus `error`.
+ *
+ * A codemode script receives this object *instead of* the text, so the keys are a contract: a
+ * script that reads `(await tools.vcs({ verb: "land", … })).land` gets the sentence the model
+ * read, and one that reads `.error` gets the refusal. Declaring the keys here (rather than leaving
+ * the object opaque) is what lets a host validate a result and a reader see the surface at a
+ * glance — a verb added to `VCS_VERBS` without a key here is a script that reads `undefined`, which
+ * `tool.test.mjs` pins against.
+ */
+const OUTPUT_SCHEMA = {
+  type: "object",
+  properties: {
+    error: { type: "string" },
+    detect: { type: "object" },
+    status: { type: "object" },
+    changed: { type: "array", items: { type: "string" } },
+    head: { type: "object" },
+    mergeBase: { type: "string" },
+    "workspace.new": { type: "object" },
+    "workspace.rm": { type: "object" },
+    commit: { type: "object" },
+    land: { type: "string" },
+  },
+  additionalProperties: true,
+};
+
+/**
  * Register the `vcs` tool.
  *
  * `pi` is structural (`any`) at this boundary, following pi-beads: the package loads under hosts
@@ -165,14 +197,16 @@ export function registerVcsTool(pi: any): void {
   pi.registerTool({
     name: "vcs",
     exposure: "codemode",
-    outputSchema: { type: "object", additionalProperties: true },
+    outputSchema: OUTPUT_SCHEMA,
     label: "VCS",
     description:
       "Every version-control question about a checkout, in one tool: which VCS owns a directory " +
       "(git or jj) and where its root is (`detect`), the checkout in one call including whether it " +
       "holds uncommitted work (`status`), the changed paths (`changed`), the current commit " +
       "(`head`), the base commit a range should start from (`mergeBase`), creating and removing an " +
-      "isolated workspace copy (`workspace.new`, `workspace.rm`), and committing (`commit`). No " +
+      "isolated workspace copy (`workspace.new`, `workspace.rm`), committing (`commit`), and " +
+      "landing the outcome a human chose (`land`: merge, push, keep or discard — every mutating " +
+      "one requires `confirm: true`). No " +
       "configuration is needed and no VCS has to be chosen: detection comes from the checkout " +
       "itself, and a jj checkout that is not yet colocated with git is converted once, with the " +
       "result saying so. The structured result is keyed by the verb that produced it — " +
@@ -224,6 +258,29 @@ export function registerVcsTool(pi: any): void {
             "commit: the name the new commit gets — a bookmark on jj, a branch on git. This is how " +
             "the work stays findable after the copy it was made in is gone; a name already in use " +
             "gets a suffix, and the name that exists comes back in the result.",
+        },
+        outcome: {
+          type: "string",
+          enum: [...LAND_OUTCOMES],
+          description:
+            "land: the outcome the human chose — `merge` folds the work into the checkout main " +
+            "lives in, `push` publishes it, `keep` leaves everything as it is, `discard` removes " +
+            "the isolated workspace copy. Required, and never chosen by the agent: it is the " +
+            "answer the human just gave.",
+        },
+        ref: {
+          type: "string",
+          description:
+            "land: the name of the work — the branch/bookmark the commit report gave as `ref`, " +
+            "which may carry a suffix. `merge` folds that tip and `push` publishes it; without it " +
+            "the name the checkout is on is used, and a checkout with no name is refused rather " +
+            "than guessed.",
+        },
+        confirm: {
+          type: "boolean",
+          description:
+            "land: `true` confirms the mutating outcomes (`merge`, `push`, `discard`). Without it " +
+            "they are refused by name, and nothing is run; `keep` needs no confirmation.",
         },
       },
       required: ["verb"],
@@ -287,6 +344,27 @@ export function registerVcsTool(pi: any): void {
               ...(made.ref === undefined ? [] : [`named: ${made.ref}`]),
             ].join("\n");
             return jsonResult(text, { commit: made });
+          }
+          case "land": {
+            const where = whereOf(params);
+            const outcome = required(
+              params?.outcome,
+              "land",
+              "outcome",
+              "the outcome the human chose: merge, push, keep or discard",
+            );
+            const ref = usable(params?.ref);
+            const summary = await land(piExec(pi), {
+              where,
+              // The value is passed through as the caller sent it: `land` refuses anything that is
+              // not one of the four by name, which is a better answer than a schema mismatch.
+              outcome: outcome as LandOutcome,
+              ...(ref === undefined ? {} : { ref }),
+              // Only a boolean `true` confirms. A model that sends `"true"` has not confirmed
+              // anything a human said, and the refusal says so.
+              confirm: params?.confirm === true,
+            });
+            return jsonResult(summary, { land: summary });
           }
           default:
             // Unreachable through the schema; a codemode script can still call it, and any other

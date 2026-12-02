@@ -559,8 +559,11 @@ async function provision(
  * compare unequal to itself and a teardown of its own root would be refused as "a path inside it"
  * (measured). Both sides are realpath'd, and left resolved-only when the directory does not exist,
  * which is the only case where the question is about a path that is about to be created.
+ *
+ * Exported for `land`, which asks the same question of `status`'s `root` and `base` before any
+ * teardown — whether the checkout it was handed is the one `main` lives in.
  */
-function samePath(a: string, b: string): boolean {
+export function samePath(a: string, b: string): boolean {
   return realpathOr(a) === realpathOr(b);
 }
 

@@ -98,28 +98,53 @@ test("the tool is named vcs, is codemode, and its verb enum is exactly VCS_VERBS
   assert.equal(tool.exposure, "codemode");
   assert.deepEqual(
     VCS_VERBS,
-    ["detect", "status", "changed", "head", "mergeBase", "workspace.new", "workspace.rm", "commit"],
+    [
+      "detect",
+      "status",
+      "changed",
+      "head",
+      "mergeBase",
+      "workspace.new",
+      "workspace.rm",
+      "commit",
+      "land",
+    ],
     "VCS_VERBS is the list every prompt and skill names, so it is pinned here rather than trusted",
   );
   assert.deepEqual(tool.parameters.properties.verb.enum, [...VCS_VERBS]);
   // Only the verb is required: every other argument belongs to some verbs and not others, and a
-  // schema that required one of them would make the tool unusable for the rest.
+  // schema that required one of them would make the tool unusable for the rest. (`land`'s own
+  // `outcome` is required by the verb, and refused there — see the routing tests below.)
   assert.deepEqual(tool.parameters.required, ["verb"]);
   assert.deepEqual(Object.keys(tool.parameters.properties).sort(), [
     "bookmark",
+    "confirm",
     "dir",
     "from",
     "message",
     "name",
+    "outcome",
+    "ref",
     "verb",
     "where",
   ]);
   for (const [name, schema] of Object.entries(tool.parameters.properties)) {
-    assert.equal(schema.type, "string", `${name} must be a string in the schema`);
+    const expected = name === "confirm" ? "boolean" : "string";
+    assert.equal(schema.type, expected, `${name} must be a ${expected} in the schema`);
   }
+  // `land` is the one verb with a closed set of answers, and the set is the module's own.
+  assert.deepEqual(tool.parameters.properties.outcome.enum, ["merge", "push", "keep", "discard"]);
   // Without this declaration pi hands a codemode script the *text* and discards the structured
   // half, so a script reading `structuredContent` would silently get `undefined` for every verb.
-  assert.deepEqual(tool.outputSchema, { type: "object", additionalProperties: true });
+  // With it, every verb needs a key of its own — a script reads the key it already knows.
+  assert.equal(tool.outputSchema.type, "object");
+  assert.deepEqual(
+    Object.keys(tool.outputSchema.properties).sort(),
+    ["error", ...VCS_VERBS].sort(),
+    "every verb, plus error, must have a key in the output schema",
+  );
+  assert.deepEqual(tool.outputSchema.properties.land, { type: "string" });
+  assert.deepEqual(tool.outputSchema.properties.error, { type: "string" });
 });
 
 test("the package's default export registers the tool from tool.ts", async () => {
@@ -348,6 +373,47 @@ test("workspace.rm reports the workspace it removed", async () => {
   );
   assert.deepEqual(details, { "workspace.rm": { removed: "/w" } });
   assert.ok(text.includes("/w"), `the removed workspace must be named in the text: ${text}`);
+});
+
+test("land routes where, outcome, ref and confirm to the verb", async () => {
+  const { text, details, calls } = await run(
+    gitCheckout({
+      [GIT_WORKTREES]: { code: 0, stdout: "worktree /main\nHEAD 1111\nbranch refs/heads/main\n" },
+      [GIT_STATUS]: { code: 0, stdout: "" },
+      [GIT_BRANCH]: { code: 0, stdout: "feat-x\n" },
+      "git --no-optional-locks merge --no-edit pi-agent-abc": { code: 0 },
+    }),
+    { verb: "land", where: "/r", outcome: "merge", ref: "pi-agent-abc", confirm: true },
+  );
+  assert.ok(lines(calls).includes("git --no-optional-locks merge --no-edit pi-agent-abc"));
+  // A script reads the sentence under the verb's own key, exactly as it reads `{ status: … }`.
+  assert.equal(typeof details.land, "string");
+  assert.equal(details.land, text);
+  assert.match(text, /pi-agent-abc/);
+});
+
+test("land refuses a mutating outcome without confirm, and runs nothing", async () => {
+  // The gate is the module's, and it runs before any probe — so a model that sends `"true"` (a
+  // string, which no human typed) is refused exactly like one that sends nothing.
+  for (const confirm of [undefined, false, "true"]) {
+    const { text, details, calls } = await run(gitCheckout(), {
+      verb: "land",
+      where: "/r",
+      outcome: "push",
+      confirm,
+    });
+    assert.match(details.error, /confirm/);
+    assert.match(details.error, /push/, "the refusal must name the outcome it was asked for");
+    assert.equal(text, details.error);
+    assert.deepEqual(lines(calls), []);
+  }
+});
+
+test("land without an outcome is refused before any command runs", async () => {
+  const { text, calls } = await run(gitCheckout(), { verb: "land", where: "/r", confirm: true });
+  assert.match(text, /land/);
+  assert.match(text, /outcome/);
+  assert.deepEqual(lines(calls), []);
 });
 
 // ---------------------------------------------------------------------------------------------
