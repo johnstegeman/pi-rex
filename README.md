@@ -50,7 +50,7 @@ converted once, with the result saying so.
 |---|---|---|
 | isolated workspace copy | a detached checkout | a colocated jj workspace |
 | what names the work | a branch | a bookmark |
-| folding it back | `merge` / `push` | rebase the bookmark onto `@`, then `push` |
+| folding it back | `merge` / `push` | rebase the item onto the commit the base checkout is on, advance that checkout's bookmark, `push` |
 
 The model reaches all of it through one codemode tool, `vcs`, whose verbs are `detect`, `status`,
 `changed`, `head`, `mergeBase`, `workspace.new`, `workspace.rm`, `commit` and `land`. `land` is the
@@ -60,7 +60,11 @@ outcomes require `confirm: true` on top.
 An isolated copy starts from a commit: `workspace.new` refuses a source checkout holding
 uncommitted work — uncommitted work is not copied — and `workspace.rm` refuses to remove a copy
 that holds some. Both refusals carry the remedy: commit through `vcs commit` first, or name the
-revision to start from. Nothing outside `packages/pi-vcs` writes VCS state, and
+revision to start from. `land merge` never rewrites the base checkout's own history: on git it is a
+merge, on jj the item is rebased onto the commit that checkout is on and the bookmark that was on
+its head moves onto the item — the same outcome a git branch advancing gives — so a second fold
+lands on top of the first instead of replacing it. `land discard` is the one place the
+uncommitted-work refusal is lifted, because the human's confirmation is the authorization. Nothing outside `packages/pi-vcs` writes VCS state, and
 `node scripts/ci/no-vcs-writes.mjs` (run by `npm test`) fails the build when a skill, prompt,
 AGENTS.md rule, script or formula names a git write or any jj command.
 
