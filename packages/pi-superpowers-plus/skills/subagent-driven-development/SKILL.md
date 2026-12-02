@@ -243,7 +243,7 @@ Template: [implementer-prompt.md](implementer-prompt.md)
 
 Implementer subagents report one of four statuses. Handle each appropriately:
 
-**DONE:** Generate the review package (`scripts/review-package <implement-step-id> BASE HEAD`, from this skill's directory — it prints the unique file path it wrote; BASE is the commit you recorded before dispatching the implementer — never `HEAD~1`, which silently drops all but the last commit of a multi-commit task), then dispatch the task reviewer with the printed path.
+**DONE:** Generate the review package (`scripts/review-package <implement-step-id> <BASE_SHA> <HEAD_SHA>`, from this skill's directory — it prints the unique file path it wrote; BASE_SHA is the commit you recorded before dispatching the implementer and HEAD_SHA is the head `await tools.vcs({ verb: "head" })` reports once the implementer has finished — never `HEAD~1`, which silently drops all but the last commit of a multi-commit task), then dispatch the task reviewer with the printed path.
 
 **DONE_WITH_CONCERNS:** The implementer completed the work but flagged doubts. Read the concerns before proceeding. If the concerns are about correctness or scope, address them before review. If they're observations (e.g., "this file is getting large"), record them on the ledger's `wrap-up` list ([reference/disposition.md](reference/disposition.md) § "Where the list lives") and proceed to review.
 
@@ -274,14 +274,15 @@ disposition policy, recorded on the ledger's `wrap-up` list the same way
 ([reference/disposition.md](reference/disposition.md) § "Where the list lives").
 
 - Hand the reviewer its diff as a file: run this skill's
-  `scripts/review-package <implement-step-id> BASE HEAD` and pass the reviewer the file path
-  it prints (or, without bash: `git log --oneline`, `git diff --stat`,
+  `scripts/review-package <implement-step-id> <BASE_SHA> <HEAD_SHA>` and pass the reviewer the
+  file path it prints (or, without bash: `git log --oneline`, `git diff --stat`,
   and `git diff -U10` for the range, redirected to one uniquely named
   file). The output never enters your own context, and the reviewer works
   from that file — the commit list, the stat summary, then the diff in
   ~400-line slices (the prompts bound it; a 700 KB package must never
-  arrive as one Read result). Use the BASE you recorded before dispatching
-  the implementer —
+  arrive as one Read result). Use the BASE_SHA you recorded before
+  dispatching the implementer, and the HEAD_SHA reported by
+  `await tools.vcs({ verb: "head" })` once the implementer has finished —
   never `HEAD~1`, which silently truncates multi-commit tasks. Never
   dispatch a task reviewer without a diff file.
 > **Read now:** [reference/task-review.md](reference/task-review.md) — reviewer inputs, the Global Constraints lens, anti-pre-judging directives, and the cannot-verify rule. Read before dispatching a task reviewer.
