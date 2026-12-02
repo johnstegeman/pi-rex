@@ -254,20 +254,42 @@ for (const c of PASS_CASES) {
 }
 
 test('every mutating git verb found missing in review is a FAIL, with its remedy', () => {
-  // The header's claim is that nothing outside packages/pi-vcs may write VCS state. Two reviews
-  // found eleven real writers passing — six in the first, five more (`commit-graph`,
+  // The header's claim is that nothing outside packages/pi-vcs may write VCS state. Three reviews
+  // found seventeen real writers passing — six in the first, five more (`commit-graph`,
   // `multi-pack-index`, `mktag`, `mktree`, `remote`) in the re-review that asked whether "every
-  // command in `git help -a`" was true. Each is in GIT_WRITES with a remedy and a case here, so the
-  // list cannot lose one again without a red test.
-  for (const verb of [
-    'revert', 'commit-tree', 'hash-object', 'checkout-index', 'update-server-info', 'hook',
-    'commit-graph', 'multi-pack-index', 'mktag', 'mktree', 'remote',
-  ]) {
+  // command in `git help -a`" was true, and six more (`config`, `fast-import`, `index-pack`,
+  // `pack-objects`, `unpack-objects`, `diff-index`) in the audit that called that completeness claim
+  // false in the same file. Each is in GIT_WRITES with a remedy and a case here, so the list cannot
+  // lose one again without a red test.
+  const GENERIC = 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state';
+  const missing = new Map([
+    ['revert', GENERIC],
+    ['commit-tree', GENERIC],
+    ['hash-object', GENERIC],
+    ['checkout-index', GENERIC],
+    ['update-server-info', GENERIC],
+    ['hook', GENERIC],
+    ['commit-graph', GENERIC],
+    ['multi-pack-index', GENERIC],
+    ['mktag', GENERIC],
+    ['mktree', GENERIC],
+    ['remote', GENERIC],
+    ['config', GENERIC],
+    ['fast-import', GENERIC],
+    ['index-pack', GENERIC],
+    ['pack-objects', GENERIC],
+    ['unpack-objects', GENERIC],
+    // The one with a read that supersedes it: this verb refreshes the index it compares against.
+    ['diff-index', 'use vcs changed for the read — diff-index refreshes the index it compares against'],
+  ]);
+  assert.equal(missing.size, 17, 'three audit passes found seventeen verbs; the header says so');
+  for (const [verb, remedy] of missing) {
     const { code, out } = runInScratch({ 'packages/x/skills/alpha/SKILL.md': `git ${verb} HEAD\n` });
     assert.equal(code, 1, `git ${verb} must fail the guard: ${out}`);
+    const escaped = remedy.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     assert.match(
       out,
-      new RegExp(`SKILL\\.md:1: git ${verb} — no vcs verb does this; nothing outside packages/pi-vcs may write VCS state`),
+      new RegExp(`SKILL\\.md:1: git ${verb} — ${escaped}`),
       out,
     );
   }
