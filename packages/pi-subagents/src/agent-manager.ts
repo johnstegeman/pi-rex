@@ -1268,16 +1268,19 @@ export class AgentManager {
                   : closure;
                 // And the pointer goes in the error as well: this path settles as `error`, and the
                 // Agent result renders `Error:` — not `result` — for a failed run, so a sentence
-                // that only reached `result` would be a note nobody reads. "The run failed" is only
-                // written when the status says so: a stop the caller chose leaves `stopped` (the
-                // guard above), and calling that a failure is a sentence nobody asked for.
+                // that only reached `result` would be a note nobody reads. The pointer always
+                // stands alone as a sentence, so it carries its own case and verb: rendered under
+                // `Error:` a bare "its work was saved as `pi-agent-a`" reads as a lowercase
+                // fragment of something. "The run failed" is only written when the status says so
+                // — a stop the caller chose leaves `stopped` (the guard above), and calling that a
+                // failure is a sentence nobody asked for — so that status gets its own wording.
                 const saved = `its work was saved as \`${wtResult.workspace}\``;
                 record.error =
                   record.error !== undefined
                     ? `${record.error}; ${saved}`
                     : record.status === "error"
                       ? `the run failed; ${saved}`
-                      : saved;
+                      : `the run stopped; ${saved}`;
               }
             } catch { /* ignore cleanup errors */ }
           }

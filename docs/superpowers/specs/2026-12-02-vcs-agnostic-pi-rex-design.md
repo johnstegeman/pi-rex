@@ -49,7 +49,7 @@ Where the intersection fails, and what this design does about it:
 |---|---|---|
 | `git rev-parse HEAD` | returns `@-` in a colocated jj checkout, always | recording BASE as HEAD silently drops the working-copy commit → BASE comes from `vcs.head` |
 | `git worktree add --detach <dir> HEAD` inside a jj repo | succeeds, produces a checkout with **no `.jj`**, at `@-` | the isolated agent sits in a non-jj checkout and the developer's in-flight change is not in the copy → workspaces are created by the module, jj creates jj workspaces |
-| landing / merging | git: checkout base + merge + push -u; jj: bookmark set + `jj git push -b` + rebase/squash | no shared command sequence → the `land` verb owns the four outcomes |
+| landing / merging | git: checkout base + merge + push -u; jj: a **merge commit** (`jj new <base-head> <ref>`), then move the base's bookmarks onto it, then `jj new`; push with `jj git push -b` | no shared command sequence → the `land` verb owns the four outcomes |
 | committing | raw `git commit` in a jj workspace leaves a duplicate change in the log | commits go through `vcs.commit` |
 
 ## Goals
@@ -208,7 +208,19 @@ registering a codemode tool, following pi-beads' shape: `main`/`exports` = `./sr
 | `commit(message, where)` | `add -A` + `commit --no-verify` | `jj commit -m` | implementer prompts, wave-parallel |
 | `head(where)` → `{vcs, id, changeId?}` | `rev-parse HEAD` | `jj log -r @- -T commit_id` + change id | SDD ledger / BASE |
 | `mergeBase(where)` → revision | `merge-base <base-rev> HEAD` (`origin/main`, else `main`) | `jj log -r 'heads(::@- & bookmarks("main") | trunk())'` — one revision, resolved by the module | review path ranges, `land`'s merge target, wave N+1 base |
-| `land(outcome, …)` | merge / push+PR / squash recipes | bookmark set + `jj git push -b` / rebase / squash | finishing skill |
+| `land(outcome, …)` | merge / push+PR / squash recipes | merge commit (`jj new <destination> <ref>`) + bookmark advance + settle / `jj git push -b` / squash | finishing skill |
+
+> **Amended (2026-12-02, after measuring on jj 0.47.1).** jj's `land` recipe is a **merge commit**,
+> not a rebase and not a squash: `jj new <the commit the base checkout is on> <ref>`, then
+> `jj bookmark set <the base's bookmarks> -r @`, then `jj new` to leave the checkout empty above the
+> landed work. A rebase rewrites the folded item's commit — so the id its implementer reported goes
+> stale — and leaves the item's bookmark on the head the base then names, so the next fold cannot
+> tell the base's names from the item's. The measurement and every guard it needs (which commit the
+> checkout is on, an empty-vs-uncommitted `@`, a merge that records a conflict) live in
+> `packages/pi-vcs/src/land.ts`'s header, `foldBase` and `assertFoldClean`. The `land` verb is still
+> the only place a jj developer's landing sequence is spelled: the `describeClosure` note in
+> pi-subagents points at it (`vcs land merge` with the reported ref) and its manual fallback spells
+> the same merge.
 
 `land`'s four outcomes, each with a git recipe and a jj recipe: **merge locally**, **push + PR**
 (all commits, and squashed), **keep the workspace**, **discard with confirmation**.
