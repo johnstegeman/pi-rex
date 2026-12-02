@@ -62,7 +62,7 @@ uncommitted work — uncommitted work is not copied — and `workspace.rm` refus
 that holds some. Both refusals carry the remedy: commit through `vcs commit` first, or name the
 revision to start from. Nothing outside `packages/pi-vcs` writes VCS state, and
 `node scripts/ci/no-vcs-writes.mjs` (run by `npm test`) fails the build when a skill, prompt,
-script or formula names a VCS write.
+AGENTS.md rule, script or formula names a git write or any jj command.
 
 ## Install
 

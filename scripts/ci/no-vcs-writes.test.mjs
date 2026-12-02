@@ -150,6 +150,26 @@ const FAIL_CASES = [
     files: { 'packages/x/AGENTS.md': '## Git\n\n- Never run `git commit --amend` on a pushed branch.\n' },
     match: /packages\/x\/AGENTS\.md:3: git commit — use vcs commit instead/,
   },
+  {
+    // The repo-root rules file is the same kind of text as a package's, and it has its own root.
+    name: 'a mutating git form in the repo-root AGENTS.md fails',
+    files: { 'AGENTS.md': '# Rules\n\n- Commit with `git commit -m x` when asked.\n' },
+    match: /^AGENTS\.md:3: git commit — use vcs commit instead/m,
+  },
+  {
+    // The shape a rules file is written in: a command at the end of an English sentence.
+    name: 'a command ending an English sentence is still a command',
+    files: { 'packages/x/skills/delta/SKILL.md': 'Never run git push.\nNever run git push!\nDo not run [git push]\n' },
+    match: /packages\/x\/skills\/delta\/SKILL\.md:1: git push — use vcs land instead/,
+  },
+  {
+    // pi-vcs writes jj commands in exactly this shape, so a copy of them is the likeliest leak.
+    name: 'an argv-form jj command in a source file fails',
+    files: {
+      'packages/x/src/jj.ts': "execFileSync('jj', ['commit', '-m', 'x']);\nconst r = await pi.exec(`jj`, [`workspace`, `add`]);\n",
+    },
+    match: /packages\/x\/src\/jj\.ts:1: jj commit — use the vcs tool instead/,
+  },
 ];
 
 for (const c of FAIL_CASES) {

@@ -50,8 +50,10 @@
 //   A hit needs a command form, in either of the two shapes a command is written in here:
 //   - **text** — the token `git`/`jj` in command position (start of line, or after whitespace, a
 //     quote, a backtick, `$(`, `;`, `|`, `&&`, or a path's `/`, so `/usr/bin/git` is caught) followed
-//     by a subcommand from the closed verb lists below. A line ending in `\` is folded with the next
-//     one first, so `git \` + `commit -m x` is one command reported on the line it starts;
+//     by a subcommand from the closed verb lists below, once trailing sentence punctuation is
+//     stripped (`Never run git push.` is a command — that is the shape a rules file is written in).
+//     A line ending in `\` is folded with the next one first, so `git \` + `commit -m x` is one
+//     command reported on the line it starts;
 //   - **argv** — `"git", ["commit", …]` adjacent in a JS/TS body (`argvFormsIn`).
 //   Four deliberate consequences:
 //   - **Bare nouns are words, not commands.** "the commits exist in git", "a jj developer", "re-run
@@ -61,13 +63,13 @@
 //     so the *design notes* that explain this epic — "a `git merge` in a colocated checkout records
 //     the work twice" — do not fail the guard. String literals are not masked, because those are
 //     what a model or a shell receives.
-//   - **An argv *table* is not a command, but an argv *call* is.** `["worktree", "add"]` has no
-//     `git` token, so pi-vcs's tables never match. `execFileSync("git", ["commit", …])` — the shape
-//     this repo's own TypeScript uses, and the likeliest way pi-vcs's tables get copied into another
-//     package — is matched separately in JS/TS-family bodies: the adjacent `"git", [...]` with a
-//     writing verb first (git's global options skipped, `-c`/`-C` values included). Read verbs are
-//     not in `GIT_WRITES`, so a call whose verb is `rev-parse` stays clean, and the array must sit on
-//     one line — a multi-line argv call is the one shape this does not see.
+//   - **An adjacent `"git", [...]` literal is matched, call or table.** The regex cannot tell the
+//     two apart, and the finding is worth more than the distinction: `execFileSync("git", ["commit",
+//     …])` and a bare `"git", ["commit"]` table both fail, in git and in jj alike (a git argv read
+//     stays clean — read verbs are not in `GIT_WRITES`; any jj argv subcommand fails). What is *not*
+//     matched: a flat `["git", "commit"]` (git inside the array, so no adjacent pair), a multi-line
+//     argv call (the verb is past the end of the line), and `["worktree", "add"]` (pi-vcs's own
+//     tables, which have no `git` token at all).
 //   One line yields one finding: the prose rules run only where the verb rules did not fire. For a
 //   non-pi-vcs file that makes the phrase "git worktree" a *verb* finding, which is the same fix
 //   (`git worktree` is a mutating git form, so the verb rule owns it there); the phrase rule earns
@@ -117,6 +119,12 @@ const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
  *
  * `ls-files` is in the write set although it reads: the plan pinned it there (it refreshes the
  * index cache), and nothing in this repo needs it.
+ *
+ * Several verbs are dual-use — `branch`, `stash`, `tag`, `notes`, `worktree`, `reflog`,
+ * `symbolic-ref`, `read-tree` all have read or listing forms. This list judges the *verb*, not the
+ * flags, so any use of one of them fails and an `ALLOW` row is the escape hatch if a legitimate read
+ * form ever appears. Erring that way is deliberate: a guard that under-matches is the one that lets
+ * the epic's invariants rot.
  */
 const GIT_WRITES = new Map([
   ['add', 'use vcs commit instead'],
@@ -124,6 +132,7 @@ const GIT_WRITES = new Map([
   ['apply', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['bisect', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['branch', 'use vcs commit instead — the commit names the work'],
+  ['bundle', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['checkout', 'use the vcs workspace.new and commit verbs instead'],
   ['cherry-pick', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['clean', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
@@ -134,23 +143,33 @@ const GIT_WRITES = new Map([
   ['gc', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['init', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['ls-files', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
+  ['maintenance', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['merge', 'use vcs land instead'],
+  ['mergetool', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['mv', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['notes', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
+  ['pack-refs', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['prune', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['pull', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['push', 'use vcs land instead'],
+  ['read-tree', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['rebase', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
+  ['reflog', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
+  ['repack', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
+  ['replace', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['reset', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['restore', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['rm', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
+  ['sparse-checkout', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['stash', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['submodule', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['switch', 'use the vcs workspace.new and commit verbs instead'],
+  ['symbolic-ref', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['tag', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['update-index', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['update-ref', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['worktree', 'use the vcs workspace.new and workspace.rm verbs instead'],
+  ['write-tree', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
 ]);
 
 /**
@@ -162,15 +181,17 @@ const GIT_WRITES = new Map([
  * **Regenerated from `jj help`, not from memory.** The first version of this list was hand-written
  * and was missing twelve commands that exist on the pinned floor (jj 0.47.1) — `next`, `prev`,
  * `restore`, `revert`, `redo`, `converge`, `diffedit`, `operation`, `unsign`, `gerrit`, `help`,
- * `version` — and all five aliases (`b`, `ci`, `st`, `desc`, `op`, `evolution-log`), so `jj ci -m wip`
- * passed. To regenerate (global options such as `--at-op` are not commands and drop out):
+ * `version` — and aliases (`ci` was not in it at all), so `jj ci -m wip` passed. To regenerate:
  *
  *   node -e 'const h=require("node:child_process").execFileSync("jj",["help"],{encoding:"utf8"});
  *   console.log([...new Set([...h.matchAll(/^  ([a-z][a-z-]*)\s{2,}/gm)].map(m=>m[1]),
- *   ...h.matchAll(/alias: ([a-z-]+)/g).map(m=>m[1])])].sort().join(" "))'
+ *   ...h.matchAll(/alias: (?!-)([a-z-]+)/g).map(m=>m[1])])].sort().join(" "))'
  *
- * and paste the result below, alphabetized. A jj newer than the floor that adds a command has to be
- * added here — that is the cost of not flagging bare nouns.
+ * and paste the result below, alphabetized. The alias group needs the `(?!-)`: jj 0.47.1 prints
+ * `[alias: --at-op]` for a *global option*, and without the guard the recipe emits `--at-op` as if
+ * it were a command. (Aliases are one group for the whole command set — `b`, `ci`, `st`, `desc`,
+ * `op`, `evolution-log`; `op` was already in the hand-written list.) A jj newer than the floor that
+ * adds a command has to be added here — that is the cost of not flagging bare nouns.
  */
 const JJ_COMMANDS = new Set([
   'abandon', 'absorb', 'arrange', 'b', 'bisect', 'bookmark', 'ci', 'commit', 'config', 'converge',
@@ -420,20 +441,31 @@ const commandAt = (name) => new RegExp(`(^|[^A-Za-z0-9_.])${name}\\b`, 'g');
 const GIT_AT = commandAt('git');
 const JJ_AT = commandAt('jj');
 
+/** Options that take the *next* token as their argument, so it is not the subcommand. */
+const GIT_VALUE_FLAGS = new Set(['-c', '-C']);
+const JJ_VALUE_FLAGS = new Set(['-R', '--repository', '--at-op']);
+
 /**
  * The subcommand of a `git …`/`jj …` occurrence: the first bare token, with git's global options
  * skipped (`-c key=value`, `-C <dir>`, `--no-optional-locks`, `--literal-pathspecs`).
+ *
+ * `TRAILING` is why a command at the end of an English sentence is still a command: "Never run git
+ * push." hands the token `push.`, and `[git push]` hands `push]`. No git or jj verb contains any of
+ * those characters, so stripping them can only ever reveal a verb — and a rules file is written in
+ * exactly that shape ("Never run git push."), which is the text this guard exists to read.
  */
-function subcommandOf(rest) {
+const TRAILING = /[`"'),;:.!?\]}>]+$/;
+
+function subcommandOf(rest, valueFlags = GIT_VALUE_FLAGS) {
   const tokens = rest.trim().split(/\s+/).filter(Boolean);
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i];
-    if (token === '-c' || token === '-C') {
+    if (valueFlags.has(token)) {
       i += 1;
       continue;
     }
     if (token.startsWith('-')) continue;
-    return token.replace(/[`"'),;:]+$/, '').toLowerCase();
+    return token.replace(TRAILING, '').toLowerCase();
   }
   return undefined;
 }
@@ -455,14 +487,14 @@ function folded(lines, index) {
 /** Every command-form finding on one line, as [rule id, message]. */
 function commandsIn(line) {
   const found = [];
-  for (const [name, pattern, classify] of [
-    ['git', GIT_AT, gitRule],
-    ['jj', JJ_AT, jjRule],
+  for (const [name, pattern, classify, valueFlags] of [
+    ['git', GIT_AT, gitRule, GIT_VALUE_FLAGS],
+    ['jj', JJ_AT, jjRule, JJ_VALUE_FLAGS],
   ]) {
     pattern.lastIndex = 0;
     for (const match of line.matchAll(pattern)) {
       const at = match.index + match[1].length;
-      const verb = subcommandOf(line.slice(at + name.length));
+      const verb = subcommandOf(line.slice(at + name.length), valueFlags);
       const rule = verb === undefined ? undefined : classify(verb);
       if (rule !== undefined) found.push(rule);
     }
@@ -479,26 +511,33 @@ function gitRule(verb) {
 
 /**
  * The argv form a JS/TS body writes a command in: `execFileSync("git", ["commit", …])`,
- * `pi.exec("git", ["status", …])`, `` exec(`git`, [`push`]) ``.
+ * `pi.exec("jj", ["workspace", "add"])`, `` exec(`jj`, [`commit`]) ``.
  *
  * This is the shape the repo's own TypeScript uses, so it is the likeliest way pi-vcs's command
- * tables reach another package — the regression a text-only lint cannot see. Only the verbs in
- * `GIT_WRITES` fail, so an argv *read* (`["git", ["rev-parse", …]]`) stays clean, and pi-vcs's own
- * argv *tables* are not adjacent literals at all.
+ * tables reach another package — the regression a text-only lint cannot see. Symmetric on purpose:
+ * a git call is judged by `GIT_WRITES` and passes if the verb only reads, while a jj call is judged
+ * by `JJ_COMMANDS` and fails on any subcommand, exactly like the text rules.
+ *
+ * An *adjacent* `"git", [...]` literal is matched whether it is a call or a table: the regex cannot
+ * tell a call from a table, and the finding is worth more than the distinction. A flat
+ * `["git", "commit"]` (git inside the array) and a multi-line argv call are **not** matched — the
+ * first has no adjacent pair, the second puts the verb past the end of the line.
  *
  * git's global options are skipped the same way `subcommandOf` skips them (`-c`/`-C` take a value),
- * so `["--no-optional-locks", "commit"]` is still a commit. The array must be on one line.
+ * and so are jj's (`-R`/`--repository`/`--at-op`).
  */
-const GIT_ARGV = /(['"`])git\1\s*,\s*\[\s*/g;
+const ARGV_AT = /(['"`])(git|jj)\1\s*,\s*\[\s*/g;
 
 function argvFormsIn(line) {
   const found = [];
-  GIT_ARGV.lastIndex = 0;
-  for (const match of line.matchAll(GIT_ARGV)) {
+  ARGV_AT.lastIndex = 0;
+  for (const match of line.matchAll(ARGV_AT)) {
+    const [, , name] = match;
     const rest = line.slice(match.index + match[0].length);
     const close = rest.indexOf(']');
-    const verb = firstVerbLiteral(close === -1 ? rest : rest.slice(0, close));
-    const rule = verb === undefined ? undefined : gitRule(verb);
+    const valueFlags = name === 'git' ? GIT_VALUE_FLAGS : JJ_VALUE_FLAGS;
+    const verb = firstVerbLiteral(close === -1 ? rest : rest.slice(0, close), valueFlags);
+    const rule = verb === undefined ? undefined : (name === 'git' ? gitRule : jjRule)(verb);
     if (rule !== undefined) found.push(rule);
   }
   return found;
@@ -510,12 +549,12 @@ function argvFormsIn(line) {
  * The array body is already bounded, and only the first few literals are read, so a second call
  * later on the same line cannot contribute a verb.
  */
-function firstVerbLiteral(body) {
+function firstVerbLiteral(body, valueFlags) {
   const literals = [...body.matchAll(/(['"`])([^'"`\\]*)\1/g)].slice(0, 8);
   for (let i = 0; i < literals.length; i += 1) {
     const value = literals[i][2];
-    // `-c key=value` / `-C dir` take the next literal as their argument, not as the subcommand.
-    if (value === '-c' || value === '-C') {
+    // `-c key=value` / `-R <dir>` take the next literal as their argument, not as the subcommand.
+    if (valueFlags.has(value)) {
       i += 1;
       continue;
     }

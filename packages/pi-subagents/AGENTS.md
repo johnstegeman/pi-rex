@@ -56,12 +56,12 @@ Read the file that covers a surface before changing its behavior; update it in t
 - `npm run bench` runs the benchmarks in `test/perf/*.bench.ts` (absolute timings, ~1 min). Opt-in: it is not part of the check suite, and `npm run test` never picks bench files up. `npm run bench:ab -- <ref>` benchmarks the working tree against another commit and prints the delta — use it for a PR's `## Performance` section. The `*.perf.test.ts` guards beside them assert operation counts, not time, and DO run in the normal suite.
 - For ad-hoc scripts, write them to a temp file (e.g. `/tmp`), run, edit if needed, remove when done. Don't embed multi-line scripts in `bash` commands.
 
-## Git
+## Version control
 
 - **Never commit.** The user commits manually. At most, suggest a concise commit message as text.
 - **Never push**, tag, or create branches unless the user explicitly asks.
 - Never rewrite or discard VCS state: no hard reset, no checkout of `.`, no clean of untracked files, no stash, no blanket staging (`add -A`, `add .`), no commit that skips the hooks, and no force push.
-- Leave the working tree as the user left it — don't stage, stash, or revert files you didn't change.
+- Leave the checkout as the user left it — never revert, stash, or undo changes you didn't make.
 
 ## Issues and PRs
 
