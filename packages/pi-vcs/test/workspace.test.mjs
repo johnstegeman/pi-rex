@@ -312,7 +312,7 @@ test("a checkout this jj store does not list is refused as two repositories over
       error instanceof VcsError &&
       error.verb === "workspace.new" &&
       /two repositories over one store/.test(error.message) &&
-      error.message.includes("is a git worktree of /w,") &&
+      error.message.includes("is a linked checkout of /w,") &&
       error.message.includes("does not list /w/feat among its workspaces") &&
       error.message.includes("Run workspace.new from /w,"),
     "a jj checkout its store does not own must be refused, naming both paths",

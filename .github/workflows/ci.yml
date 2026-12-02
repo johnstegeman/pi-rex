@@ -48,6 +48,19 @@ jobs:
           NODE_PATH: /tmp/depsmirror/node_modules
         run: node --test scripts/ci/check-deps-mirror.test.mjs
 
+  vcs-neutrality:
+    name: No VCS writes outside pi-vcs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run the VCS-neutrality guard's tests
+        run: node --test scripts/ci/no-vcs-writes.test.mjs
+      - name: Run the VCS-neutrality guard
+        run: node scripts/ci/no-vcs-writes.mjs
+
   gate-selftest:
     name: Package gate self-test
     runs-on: ubuntu-latest

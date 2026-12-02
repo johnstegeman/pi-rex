@@ -262,7 +262,7 @@ export async function workspaceRm(exec: Exec, dir: string): Promise<void> {
     // answer — removing the developer's checkout is not a teardown.
     const primary = await mainWorktreeOfRepo(exec, root, {
       verb: "workspace.rm",
-      question: `the checkout to remove the worktree from`,
+      question: `the checkout to remove the workspace from`,
       stopped: "no workspace was removed",
     });
     await mutate(exec, {
@@ -270,18 +270,20 @@ export async function workspaceRm(exec: Exec, dir: string): Promise<void> {
       root: primary,
       argv: [...GIT_WORKTREE_REMOVE_ARGV, root],
       verb: "workspace.rm",
-      failure: `the worktree at ${root} could not be removed, so it was left in place`,
+      failure: `the workspace at ${root} could not be removed, so it was left in place`,
     });
     await mutate(exec, {
       vcs: "git",
       root: primary,
       argv: GIT_WORKTREE_PRUNE_ARGV,
       verb: "workspace.rm",
-      // The worktree is already gone at this point; saying so keeps the caller from believing the
-      // removal failed and retrying into "not a working tree".
+      // The workspace is already gone at this point, so the removal cannot be retried: what is
+      // left is git's own record of it, which a later prune (the manager's teardown runs one)
+      // clears. Saying so keeps the caller from believing the removal failed and retrying into
+      // "not a working tree".
       failure:
-        `the worktree at ${root} was removed, but git's metadata for it could not be pruned; ` +
-        "retry git worktree prune",
+        `the workspace at ${root} was removed, but git's record of it could not be cleared; ` +
+        "the stale record is harmless and a later prune clears it",
     });
     return;
   }
@@ -323,7 +325,7 @@ export async function prune(exec: Exec, cwd: string = process.cwd()): Promise<vo
     root: state.root,
     argv: GIT_WORKTREE_PRUNE_ARGV,
     verb: "prune",
-    failure: `git's stale worktree metadata in ${state.root} was not pruned; retry git worktree prune`,
+    failure: `git's stale workspace records in ${state.root} were not pruned; retry the prune`,
   });
 }
 
@@ -387,9 +389,9 @@ async function assertJjOwnsCheckout(exec: Exec, state: VcsState): Promise<void> 
   });
   if (workspaces.some((entry) => samePath(entry.path, state.root))) return;
   throw new VcsError(
-    `two repositories over one store: ${state.root} is a git worktree of ${main}, and this jj ` +
+    `two repositories over one store: ${state.root} is a linked checkout of ${main}, and this jj ` +
       `store does not list ${state.root} among its workspaces, so creating a workspace here would ` +
-      "register it in one store and its git worktree in another. " +
+      "register it in one store and its checkout in another. " +
       `Run workspace.new from ${main}, or from a workspace this store lists.`,
     "workspace.new",
   );
@@ -414,13 +416,13 @@ async function mainWorktreeOfRepo(
 ): Promise<string> {
   const result = await readOrFail(exec, "git", root, GIT_WORKTREE_LIST_ARGV, {
     verb: outcome.verb,
-    consequence: `${outcome.question} could not be read (git worktree list in ${root})`,
+    consequence: `${outcome.question} could not be read (git's list of workspaces in ${root})`,
     stopped: outcome.stopped,
   });
   const main = mainWorktreeOf(parseGitWorktreeList(result.stdout));
   if (main !== undefined) return main;
   throw new VcsError(
-    `git worktree list listed no worktree in ${root}, so ${outcome.question} could not be ` +
+    `git listed no workspace in ${root}, so ${outcome.question} could not be ` +
       `determined; ${outcome.stopped}`,
     outcome.verb,
   );

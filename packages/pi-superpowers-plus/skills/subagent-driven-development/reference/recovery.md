@@ -4,5 +4,5 @@
 - **The boundary is the session.** The 100 most recent handles are kept, and all are forgotten on `/new` and session switch — the @handle path is recovery within the live session only. The ledger stays the cross-session recovery map, and now indexes each implementer (`agent:` and `handle:` on dispatch and fix-round lines), so recovery is ledger → handle → query.
 - **`run_in_background` on resume.** A foreground resume of a *live* agent reopens an existing session and never hits the spawn path or the concurrency pool. A resume that has to reopen an **evicted** conversation does spawn, so `run_in_background: false` blocks on that spawn exactly like a foreground dispatch, and it is charged to the foreground pool; a background resume takes a background slot and queues with other background agents. Fix-loop resumes are background by default — dispatch and let the completion notification carry the result, don't block. A finished agent resumes only once its run has finished; `steer_subagent` is the mid-run channel.
 - **Absent-extension caveat.** Naming and @handle require pi-subagents ≥0.19 with `rememberAgents` enabled; without them the ledger remains the sole recovery path and the naming bullet is moot.
-- `git clean -fdx` will destroy the workspace (it's git-ignored scratch); if
-  that happens, recover from `git log`.
+- A clean that also removes ignored files will destroy the workspace (it is ignored scratch);
+  if that happens, recover from `git log`.
