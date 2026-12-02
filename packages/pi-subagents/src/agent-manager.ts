@@ -34,7 +34,7 @@ import { describeModel, resolveRunInvocation } from "./model-resolver.js";
 import type { AgentInvocation, AgentRecord, AgentTombstone, IsolationMode, MentionResolution, RunHandle, SubagentType, ThinkingLevel } from "./types.js";
 import { addUsage, type LifetimeUsage } from "./usage.js";
 import type { CompiledSchema } from "./workflow/json-schema.js";
-import { cleanupWorktree, createWorktree, isWorktreeIsolationEnabled, pruneWorktrees, type WorktreeInfo, } from "./worktree.js";
+import { cleanupWorktree, createWorktree, isWorktreeIsolationEnabled, pruneWorktrees, } from "./worktree.js";
 
 export type OnAgentComplete = (record: AgentRecord) => void;
 export type OnAgentStart = (record: AgentRecord) => void;
@@ -764,8 +764,11 @@ export class AgentManager {
         } else {
           this.agents.delete(id);
         }
-        // The agent never kept its slot (startAgent gives it back on failure),
-        // so anything queued behind it can go now.
+        // The agent never kept its slot: `startAgent` hands it back from its own
+        // catch, which covers every throw before the run is handed off (a refused
+        // copy, and anything the startup path raises in between). So anything
+        // queued behind it can go now — and if that guarantee ever moves, this
+        // handler is the second place a leak would show up.
         this.drainQueue();
         throw err;
       },
@@ -934,10 +937,20 @@ export class AgentManager {
     // `/agents → Settings` mid-run, so recomputing it at settle time would
     // decrement a pool this run never charged (counter underflow, limit
     // silently lifted) or skip the decrement for one it did (leaked slot —
-    // every later blocking spawn queues forever). The two startup exits below
-    // never reach `settleRun`, so they hand the slot back themselves.
+    // every later blocking spawn queues forever). Everything before `record.promise`
+    // that exits this function — the two returns below and the `catch` that wraps
+    // the whole region — hands the slot back itself, because none of it reaches
+    // `settleRun`.
     const pool = this.poolFor(record);
+    // Exactly-once release, from any of the exits this function has before the run is handed off:
+    // the two it returns from (a refused copy, a stop that landed during the copy) and the `catch`
+    // below, which covers everything that can throw in between — `resolveRunInvocation`, `onStart`,
+    // the runner choice. `launch()`'s rejection handler trusts this function to have given the slot
+    // back, and it must be exactly once: a second decrement lifts the limit permanently.
+    let slotHeld = true;
     const releaseSlot = () => {
+      if (!slotHeld) return;
+      slotHeld = false;
       if (pool === "background") this.runningBackground--;
       else if (pool === "foreground") this.runningForeground--;
     };
@@ -946,314 +959,308 @@ export class AgentManager {
     record.startGate = undefined;
     if (pool === "background") this.runningBackground++;
     else if (pool === "foreground") this.runningForeground++;
+    try {
+      // Worktree isolation: make the agent an isolated workspace copy. Strict —
+      // fail loud if that is not possible (no silent fallback to the main tree).
+      // Done BEFORE the run is kicked off so a failure doesn't leave a
+      // half-running agent. The project switch is enforced here as well as at the
+      // tool boundary because cross-extension RPC forwards its options unvalidated
+      // — a schema that omits the field can't stop a caller that never saw the
+      // schema.
+      let worktreeCwd: string | undefined;
+      if (options.isolation === "worktree" && isWorktreeIsolationEnabled()) {
+        // A refusal here (a dirty source checkout, a directory that is not a checkout, no commits
+        // yet) is a throw, and the `catch` around this whole region hands the slot back — the error
+        // is rethrown untouched, because pi-vcs's message IS the remedy.
+        const wt = await createWorktree(pi, baseCwd, id);
+        record.worktree = wt;
+        // workPath preserves subdirectory scoping for caller-supplied cwds: a
+        // cwd deep in a monorepo maps to the same subdir inside the copy, not
+        // the copied repo's root. Plain worktree spawns keep the historical
+        // behavior (agent at the copy's root) — moving them to workPath would
+        // also move .pi config discovery when the parent session sits in a repo
+        // subdirectory, silently dropping extensions/skills.
+        worktreeCwd = customCwd !== undefined ? wt.workPath : wt.path;
+        this.worktreeRepos.add(baseCwd);
 
-    // Worktree isolation: make the agent an isolated workspace copy. Strict —
-    // fail loud if that is not possible (no silent fallback to the main tree).
-    // Done BEFORE the run is kicked off so a failure doesn't leave a
-    // half-running agent. The project switch is enforced here as well as at the
-    // tool boundary because cross-extension RPC forwards its options unvalidated
-    // — a schema that omits the field can't stop a caller that never saw the
-    // schema.
-    let worktreeCwd: string | undefined;
-    if (options.isolation === "worktree" && isWorktreeIsolationEnabled()) {
-      let wt: WorktreeInfo;
-      try {
-        wt = await createWorktree(pi, baseCwd, id);
-      } catch (error) {
-        // The slot is already charged (above) and this exit never reaches
-        // `settleRun`, so it has to be handed back HERE. Not decoration: a
-        // refusal — a dirty source checkout, a directory that is not a
-        // checkout, no commits yet — would otherwise leak a slot on every
-        // attempt, and once `maxConcurrentForeground` is reached every later
-        // agent queues forever, silently. `launch()`'s rejection handler
-        // trusts this (it only drains the queue), so the release cannot move
-        // there. The error itself is rethrown untouched: pi-vcs's message IS
-        // the remedy (commit first, or run from a checkout), and the caller
-        // reads it through `awaitStartup`/`spawnAndWait`.
-        releaseSlot();
-        throw error;
+        // No longer "running" means a stop landed while the copy was being made
+        // (abort(), abortAll()) — a window that did not exist when creation was
+        // synchronous. The record is already terminal, so launching the run would
+        // burn tokens on work nobody is waiting for: discard the fresh (and by
+        // definition unchanged) worktree instead.
+        if (record.status !== "running") {
+          releaseSlot();
+          record.worktreeResult = await cleanupWorktree(pi, baseCwd, wt, options.description);
+          this.drainQueue();
+          return;
+        }
       }
-      record.worktree = wt;
-      // workPath preserves subdirectory scoping for caller-supplied cwds: a
-      // cwd deep in a monorepo maps to the same subdir inside the copy, not
-      // the copied repo's root. Plain worktree spawns keep the historical
-      // behavior (agent at the copy's root) — moving them to workPath would
-      // also move .pi config discovery when the parent session sits in a repo
-      // subdirectory, silently dropping extensions/skills.
-      worktreeCwd = customCwd !== undefined ? wt.workPath : wt.path;
-      this.worktreeRepos.add(baseCwd);
 
-      // No longer "running" means a stop landed while the copy was being made
-      // (abort(), abortAll()) — a window that did not exist when creation was
-      // synchronous. The record is already terminal, so launching the run would
-      // burn tokens on work nobody is waiting for: discard the fresh (and by
-      // definition unchanged) worktree instead.
-      if (record.status !== "running") {
-        releaseSlot();
-        record.worktreeResult = await cleanupWorktree(pi, baseCwd, wt, options.description);
-        this.drainQueue();
-        return;
+      // The model and thinking level this run will use, from the ONE resolver the
+      // in-process runner also calls — explicit option > agent file > parent —
+      // and written to the record BEFORE anything can read it. The record is the
+      // one place every surface reads its labels from, and a pane-backed run has
+      // no session the parent can read them off afterwards — so they cannot wait
+      // for `onSessionCreated`. Resolved here rather than inside the run, so a
+      // context that cannot answer (no registry to resolve the agent file's model
+      // against) still starts the run with the labels it can name instead of
+      // failing the tool call over one.
+      const { model: runModel, thinkingLevel: runThinking } = resolveRunInvocation({
+        options,
+        config: getAgentConfig(type),
+        ctx,
+      });
+      if (runModel || runThinking) {
+        const invocation: AgentInvocation = { ...record.invocation };
+        if (runModel) Object.assign(invocation, describeModel(runModel));
+        if (runThinking) invocation.thinking = runThinking;
+        record.invocation = invocation;
       }
-    }
 
-    // The model and thinking level this run will use, from the ONE resolver the
-    // in-process runner also calls — explicit option > agent file > parent —
-    // and written to the record BEFORE anything can read it. The record is the
-    // one place every surface reads its labels from, and a pane-backed run has
-    // no session the parent can read them off afterwards — so they cannot wait
-    // for `onSessionCreated`. Resolved here rather than inside the run, so a
-    // context that cannot answer (no registry to resolve the agent file's model
-    // against) still starts the run with the labels it can name instead of
-    // failing the tool call over one.
-    const { model: runModel, thinkingLevel: runThinking } = resolveRunInvocation({
-      options,
-      config: getAgentConfig(type),
-      ctx,
-    });
-    if (runModel || runThinking) {
-      const invocation: AgentInvocation = { ...record.invocation };
-      if (runModel) Object.assign(invocation, describeModel(runModel));
-      if (runThinking) invocation.thinking = runThinking;
-      record.invocation = invocation;
-    }
+      this.onStart?.(record);
 
-    this.onStart?.(record);
-
-    // Wire parent abort signal to stop the subagent when the parent is interrupted
-    let detachParentSignal: (() => void) | undefined;
-    if (options.signal) {
-      // A queued spawn can start minutes after the caller handed us its signal,
-      // by which time it may already be aborted — and `addEventListener` would
-      // never fire, leaving a child the parent can no longer reach.
-      if (options.signal.aborted) this.abort(id);
-      else {
-        const onParentAbort = () => this.abort(id);
-        options.signal.addEventListener("abort", onParentAbort, { once: true });
-        detachParentSignal = () => options.signal!.removeEventListener("abort", onParentAbort);
+      // Wire parent abort signal to stop the subagent when the parent is interrupted
+      let detachParentSignal: (() => void) | undefined;
+      if (options.signal) {
+        // A queued spawn can start minutes after the caller handed us its signal,
+        // by which time it may already be aborted — and `addEventListener` would
+        // never fire, leaving a child the parent can no longer reach.
+        if (options.signal.aborted) this.abort(id);
+        else {
+          const onParentAbort = () => this.abort(id);
+          options.signal.addEventListener("abort", onParentAbort, { once: true });
+          detachParentSignal = () => options.signal!.removeEventListener("abort", onParentAbort);
+        }
       }
-    }
-    const detach = () => { detachParentSignal?.(); detachParentSignal = undefined; };
+      const detach = () => { detachParentSignal?.(); detachParentSignal = undefined; };
 
-    // Per-run wiring, captured once so the runner can be chosen below without
-    // rebuilding it — and so `record.promise` is assigned in THIS tick, which
-    // callers such as `get_subagent_result({ wait: true })` rely on.
-    const runOptions: RunOptions = {
-      pi,
-      agentId: id,
-      handle: record.handle,
-      description: record.description,
-      rootSessionId: record.rootSessionId,
-      model: options.model,
-      maxTurns: options.maxTurns,
-      isolated: options.isolated,
-      inheritContext: options.inheritContext,
-      thinkingLevel: options.thinkingLevel,
-      structuredOutput: options.structuredOutput,
-      resumeSessionFile: options.resumeSessionFile,
-      nested: options.parentAgentId !== undefined,
-      workflow: options.workflowId !== undefined,
-      // Worktree wins for the working dir (the agent must run in the copy —
-      // which, with a custom cwd, was created from that target). Config stays
-      // with the parent project when a caller-supplied cwd is in play; it must
-      // stay undefined otherwise so plain worktree runs keep resolving config
-      // (incl. relative extension paths and memory) inside the worktree copy.
-      cwd: worktreeCwd ?? customCwd,
-      // Set iff a worktree was created (see above) — names the directory the
-      // copy came from, so the prompt can tell the agent not to work there.
-      worktreeBase: worktreeCwd ? baseCwd : undefined,
-      configCwd: options.configCwd ?? (customCwd !== undefined ? ctx.cwd : undefined),
-      signal: record.abortController!.signal,
-      onToolActivity: (activity) => {
-        if (activity.type === "end") record.toolUses++;
-        options.onToolActivity?.(activity);
-      },
-      onTurnEnd: options.onTurnEnd,
-      onTextDelta: options.onTextDelta,
-      onAssistantUsage: (usage) => {
-        addUsage(record.lifetimeUsage, usage);
-        this.onUsage?.(record, usage);
-        options.onAssistantUsage?.(usage);
-      },
-      onCompaction: (info) => {
-        record.compactionCount++;
-        this.onCompact?.(record, info);
-        options.onCompaction?.(info);
-      },
-      nestedRuntime: {
-        manager: this,
-        parentAgentId: id,
-        depth: record.depth ?? 1,
-        maxSubagentDepth: record.maxSubagentDepth,
-      },
-      onSessionCreated: (session) => {
-        record.session = session;
-        // Capture now, while the handle exists: after eviction this path is
-        // the only thing that can reopen the conversation, and an in-memory
-        // run reports undefined, which correctly means "nothing to come back
-        // to". A field on the handle rather than a session-manager call, so a
-        // run the parent cannot inspect still reports its transcript.
-        record.sessionFile = session.sessionFile;
-        // Refinement, not the source: `record.invocation` was already filled at
-        // spawn (see `startAgent`), which is all a pane-backed run can offer.
-        // These two members are optional on the handle, and a run that reports
-        // them corrects the snapshot — a live session knows the level pi
-        // clamped to, which the request alone never does.
-        if (session.model) {
-          record.invocation ??= {};
-          // Read the kept request first: a caller's level survives being clamped
-          // AND, one line later, being replaced by the effective one.
-          const requested = record.invocation.requestedThinking ?? record.invocation.thinking;
-          Object.assign(record.invocation, describeModel(session.model));
-          // Guarded for the reason above: a session that reports no level keeps
-          // the request rather than losing it. Overwriting unconditionally would
-          // turn an older or stubbed session into a blank `thinking:` tag, which
-          // is worse than the stale-but-true value it replaced.
-          if (session.thinkingLevel) {
-            record.invocation.thinking = session.thinkingLevel;
-            if (requested && requested !== session.thinkingLevel) {
-              record.invocation.requestedThinking = requested;
+      // Per-run wiring, captured once so the runner can be chosen below without
+      // rebuilding it — and so `record.promise` is assigned in THIS tick, which
+      // callers such as `get_subagent_result({ wait: true })` rely on.
+      const runOptions: RunOptions = {
+        pi,
+        agentId: id,
+        handle: record.handle,
+        description: record.description,
+        rootSessionId: record.rootSessionId,
+        model: options.model,
+        maxTurns: options.maxTurns,
+        isolated: options.isolated,
+        inheritContext: options.inheritContext,
+        thinkingLevel: options.thinkingLevel,
+        structuredOutput: options.structuredOutput,
+        resumeSessionFile: options.resumeSessionFile,
+        nested: options.parentAgentId !== undefined,
+        workflow: options.workflowId !== undefined,
+        // Worktree wins for the working dir (the agent must run in the copy —
+        // which, with a custom cwd, was created from that target). Config stays
+        // with the parent project when a caller-supplied cwd is in play; it must
+        // stay undefined otherwise so plain worktree runs keep resolving config
+        // (incl. relative extension paths and memory) inside the worktree copy.
+        cwd: worktreeCwd ?? customCwd,
+        // Set iff a worktree was created (see above) — names the directory the
+        // copy came from, so the prompt can tell the agent not to work there.
+        worktreeBase: worktreeCwd ? baseCwd : undefined,
+        configCwd: options.configCwd ?? (customCwd !== undefined ? ctx.cwd : undefined),
+        signal: record.abortController!.signal,
+        onToolActivity: (activity) => {
+          if (activity.type === "end") record.toolUses++;
+          options.onToolActivity?.(activity);
+        },
+        onTurnEnd: options.onTurnEnd,
+        onTextDelta: options.onTextDelta,
+        onAssistantUsage: (usage) => {
+          addUsage(record.lifetimeUsage, usage);
+          this.onUsage?.(record, usage);
+          options.onAssistantUsage?.(usage);
+        },
+        onCompaction: (info) => {
+          record.compactionCount++;
+          this.onCompact?.(record, info);
+          options.onCompaction?.(info);
+        },
+        nestedRuntime: {
+          manager: this,
+          parentAgentId: id,
+          depth: record.depth ?? 1,
+          maxSubagentDepth: record.maxSubagentDepth,
+        },
+        onSessionCreated: (session) => {
+          record.session = session;
+          // Capture now, while the handle exists: after eviction this path is
+          // the only thing that can reopen the conversation, and an in-memory
+          // run reports undefined, which correctly means "nothing to come back
+          // to". A field on the handle rather than a session-manager call, so a
+          // run the parent cannot inspect still reports its transcript.
+          record.sessionFile = session.sessionFile;
+          // Refinement, not the source: `record.invocation` was already filled at
+          // spawn (see `startAgent`), which is all a pane-backed run can offer.
+          // These two members are optional on the handle, and a run that reports
+          // them corrects the snapshot — a live session knows the level pi
+          // clamped to, which the request alone never does.
+          if (session.model) {
+            record.invocation ??= {};
+            // Read the kept request first: a caller's level survives being clamped
+            // AND, one line later, being replaced by the effective one.
+            const requested = record.invocation.requestedThinking ?? record.invocation.thinking;
+            Object.assign(record.invocation, describeModel(session.model));
+            // Guarded for the reason above: a session that reports no level keeps
+            // the request rather than losing it. Overwriting unconditionally would
+            // turn an older or stubbed session into a blank `thinking:` tag, which
+            // is worse than the stale-but-true value it replaced.
+            if (session.thinkingLevel) {
+              record.invocation.thinking = session.thinkingLevel;
+              if (requested && requested !== session.thinkingLevel) {
+                record.invocation.requestedThinking = requested;
+              }
             }
           }
-        }
-        // Flush any steers that arrived before the session was ready. A refusal
-        // is reported, never swallowed: a queued steer dropped here would read
-        // as delivered, both to the caller that was told it was queued and to a
-        // user watching the agent never do what they asked.
-        if (record.pendingSteers?.length) {
-          for (const msg of record.pendingSteers) {
-            this.steerSession(record, session, msg);
+          // Flush any steers that arrived before the session was ready. A refusal
+          // is reported, never swallowed: a queued steer dropped here would read
+          // as delivered, both to the caller that was told it was queued and to a
+          // user watching the agent never do what they asked.
+          if (record.pendingSteers?.length) {
+            for (const msg of record.pendingSteers) {
+              this.steerSession(record, session, msg);
+            }
+            record.pendingSteers = undefined;
           }
-          record.pendingSteers = undefined;
-        }
-        options.onSessionCreated?.(session);
-      },
-    };
+          options.onSessionCreated?.(session);
+        },
+      };
 
-    // Which runner serves THIS spawn — an in-process session, or (inside Rex) a
-    // real `pi` in a pane. Chosen here, on the promise chain, so the record gets
-    // its `promise` in this tick whatever the answer turns out to be.
-    const chosen = this.resolveRunner();
-    const started = chosen instanceof Promise
-      ? chosen.then((runner) => this.startWith(record, runner, ctx, type, prompt, runOptions))
-      : this.startWith(record, chosen, ctx, type, prompt, runOptions);
-    const promise = started
-      .then(async ({ responseText, session, aborted, steered, failure, structuredJson, structuredRetried }) => {
-        // Don't overwrite status if externally stopped via abort()
-        if (record.status !== "stopped") {
-          // Precedence: a hard abort keeps "aborted"; then a failed final turn
-          // (provider error that pi resolved instead of rejecting, #144) is an
-          // honest "error" — not a completion with an empty or stale result.
-          if (aborted) {
-            record.status = "aborted";
-          } else if (failure) {
-            record.status = "error";
-            record.error = failure;
-          } else {
-            record.status = steered ? "steered" : "completed";
+      // Which runner serves THIS spawn — an in-process session, or (inside Rex) a
+      // real `pi` in a pane. Chosen here, on the promise chain, so the record gets
+      // its `promise` in this tick whatever the answer turns out to be.
+      const chosen = this.resolveRunner();
+      const started = chosen instanceof Promise
+        ? chosen.then((runner) => this.startWith(record, runner, ctx, type, prompt, runOptions))
+        : this.startWith(record, chosen, ctx, type, prompt, runOptions);
+      const promise = started
+        .then(async ({ responseText, session, aborted, steered, failure, structuredJson, structuredRetried }) => {
+          // Don't overwrite status if externally stopped via abort()
+          if (record.status !== "stopped") {
+            // Precedence: a hard abort keeps "aborted"; then a failed final turn
+            // (provider error that pi resolved instead of rejecting, #144) is an
+            // honest "error" — not a completion with an empty or stale result.
+            if (aborted) {
+              record.status = "aborted";
+            } else if (failure) {
+              record.status = "error";
+              record.error = failure;
+            } else {
+              record.status = steered ? "steered" : "completed";
+            }
           }
-        }
-        record.result = responseText;
-        // Kept beside `result`, never inside it: `result` is prose meant for a
-        // reader — it is previewed, transcribed, and appended to below — while
-        // this is a machine-readable payload one caller asked for by schema.
-        record.structuredJson = structuredJson;
-        record.structuredRetried = structuredRetried;
-        record.session = session;
-        // Refreshed from the settled handle, not trusted from `onSessionCreated`:
-        // a pane child writes its session file lazily, so the announcement may
-        // have carried a predicted path that has since been corrected. Guarded
-        // because a runner may report no handle at all.
-        if (session) record.sessionFile = session.sessionFile ?? record.sessionFile;
-        record.completedAt ??= Date.now();
+          record.result = responseText;
+          // Kept beside `result`, never inside it: `result` is prose meant for a
+          // reader — it is previewed, transcribed, and appended to below — while
+          // this is a machine-readable payload one caller asked for by schema.
+          record.structuredJson = structuredJson;
+          record.structuredRetried = structuredRetried;
+          record.session = session;
+          // Refreshed from the settled handle, not trusted from `onSessionCreated`:
+          // a pane child writes its session file lazily, so the announcement may
+          // have carried a predicted path that has since been corrected. Guarded
+          // because a runner may report no handle at all.
+          if (session) record.sessionFile = session.sessionFile ?? record.sessionFile;
+          record.completedAt ??= Date.now();
 
-        detach();
+          detach();
 
-        // Final flush of streaming output file
-        if (record.outputCleanup) {
-          try { record.outputCleanup(); } catch { /* ignore */ }
-          record.outputCleanup = undefined;
-        }
-
-        // Clean up worktree if used
-        if (record.worktree) {
-          // The one moment the child's tree still exists and the child is done
-          // writing to it. try/catch, not decoration: a hook that throws must
-          // not leave the worktree behind.
-          if (options.onBeforeWorktreeCleanup) {
-            try {
-              await options.onBeforeWorktreeCleanup(record.worktree.path);
-            } catch { /* ignore — never block cleanup */ }
+          // Final flush of streaming output file
+          if (record.outputCleanup) {
+            try { record.outputCleanup(); } catch { /* ignore */ }
+            record.outputCleanup = undefined;
           }
-          const wtResult = await cleanupWorktree(pi, baseCwd, record.worktree, options.description);
-          record.worktreeResult = wtResult;
-          if (wtResult.hasChanges && wtResult.workspace) {
-            // With a caller-supplied cwd the workspace lives in THAT repo, not the
-            // parent session's — say so, or the orchestrator merges in the wrong repo.
-            const repoNote = customCwd !== undefined ? ` in \`${baseCwd}\`` : "";
-            // Appended to the prose only. A structured child's caller parses
-            // `structuredJson`, which stays untouched — but `result` is also
-            // what a human reads, so the note still belongs on it.
-            record.result = (record.result ?? "") +
-              `\n\n---\nChanges saved to branch \`${wtResult.workspace}\`${repoNote}. Merge with: \`git merge ${wtResult.workspace}\`${customCwd !== undefined ? ` (run in \`${baseCwd}\`)` : ""}`;
-          }
-        }
 
-        this.abortOwnedChildren(id);
-
-        this.settleRun(record, true, pool);
-        return responseText;
-      })
-      .catch(async (err) => {
-        // Don't overwrite status if externally stopped via abort()
-        if (record.status !== "stopped") {
-          record.status = "error";
-          // Inside the guard, not just the status: index.ts surfaces `record.error`
-          // (in `get_subagent_result`'s `structuredContent` too), so a stop the user
-          // chose must not show Rex's "no pane" text beside `status: "stopped"`.
-          record.error = err instanceof Error ? err.message : String(err);
-        }
-        // A run that died before it ever had a session has nothing for the caller
-        // to read: a caller holding a tool call gets this back as a rejection
-        // (see `spawnAndWait`) rather than a record that looks like an ordinary
-        // empty result. The guard below is the trigger set: a run that failed
-        // before any session existed — inside Rex: no pane, no model for the
-        // child, or a schema that could not be written. A pane child that dies
-        // early is NOT one of them: `watch()` always announces a handle, so the
-        // session exists by then and its failure settles as an ordinary error.
-        //
-        // "stopped" is excluded on purpose: a caller that aborted during startup
-        // (inside Rex, the probe alone takes up to 1500 ms) gets the terminal
-        // record it asked for. Reporting the abort as a startup failure would
-        // reject the tool call with the run's abort message — or, worse, with
-        // Rex's "no pane" one, blaming Rex for a stop the user chose.
-        if (record.session === undefined && record.status !== "stopped") {
-          record.startupFailure = record.error;
-        }
-        record.completedAt ??= Date.now();
-
-        detach();
-
-        // Final flush of streaming output file on error
-        if (record.outputCleanup) {
-          try { record.outputCleanup(); } catch { /* ignore */ }
-          record.outputCleanup = undefined;
-        }
-
-        // Best-effort worktree cleanup on error
-        if (record.worktree) {
-          try {
+          // Clean up worktree if used
+          if (record.worktree) {
+            // The one moment the child's tree still exists and the child is done
+            // writing to it. try/catch, not decoration: a hook that throws must
+            // not leave the worktree behind.
+            if (options.onBeforeWorktreeCleanup) {
+              try {
+                await options.onBeforeWorktreeCleanup(record.worktree.path);
+              } catch { /* ignore — never block cleanup */ }
+            }
             const wtResult = await cleanupWorktree(pi, baseCwd, record.worktree, options.description);
             record.worktreeResult = wtResult;
-          } catch { /* ignore cleanup errors */ }
-        }
+            if (wtResult.hasChanges && wtResult.workspace) {
+              // With a caller-supplied cwd the workspace lives in THAT repo, not the
+              // parent session's — say so, or the orchestrator merges in the wrong repo.
+              const repoNote = customCwd !== undefined ? ` in \`${baseCwd}\`` : "";
+              // Appended to the prose only. A structured child's caller parses
+              // `structuredJson`, which stays untouched — but `result` is also
+              // what a human reads, so the note still belongs on it.
+              record.result = (record.result ?? "") +
+                `\n\n---\nChanges saved to branch \`${wtResult.workspace}\`${repoNote}. Merge with: \`git merge ${wtResult.workspace}\`${customCwd !== undefined ? ` (run in \`${baseCwd}\`)` : ""}`;
+            }
+          }
 
-        this.abortOwnedChildren(id);
+          this.abortOwnedChildren(id);
 
-        this.settleRun(record, false, pool);
-        return "";
-      });
+          this.settleRun(record, true, pool);
+          return responseText;
+        })
+        .catch(async (err) => {
+          // Don't overwrite status if externally stopped via abort()
+          if (record.status !== "stopped") {
+            record.status = "error";
+            // Inside the guard, not just the status: index.ts surfaces `record.error`
+            // (in `get_subagent_result`'s `structuredContent` too), so a stop the user
+            // chose must not show Rex's "no pane" text beside `status: "stopped"`.
+            record.error = err instanceof Error ? err.message : String(err);
+          }
+          // A run that died before it ever had a session has nothing for the caller
+          // to read: a caller holding a tool call gets this back as a rejection
+          // (see `spawnAndWait`) rather than a record that looks like an ordinary
+          // empty result. The guard below is the trigger set: a run that failed
+          // before any session existed — inside Rex: no pane, no model for the
+          // child, or a schema that could not be written. A pane child that dies
+          // early is NOT one of them: `watch()` always announces a handle, so the
+          // session exists by then and its failure settles as an ordinary error.
+          //
+          // "stopped" is excluded on purpose: a caller that aborted during startup
+          // (inside Rex, the probe alone takes up to 1500 ms) gets the terminal
+          // record it asked for. Reporting the abort as a startup failure would
+          // reject the tool call with the run's abort message — or, worse, with
+          // Rex's "no pane" one, blaming Rex for a stop the user chose.
+          if (record.session === undefined && record.status !== "stopped") {
+            record.startupFailure = record.error;
+          }
+          record.completedAt ??= Date.now();
 
-    record.promise = promise;
+          detach();
+
+          // Final flush of streaming output file on error
+          if (record.outputCleanup) {
+            try { record.outputCleanup(); } catch { /* ignore */ }
+            record.outputCleanup = undefined;
+          }
+
+          // Best-effort worktree cleanup on error
+          if (record.worktree) {
+            try {
+              const wtResult = await cleanupWorktree(pi, baseCwd, record.worktree, options.description);
+              record.worktreeResult = wtResult;
+            } catch { /* ignore cleanup errors */ }
+          }
+
+          this.abortOwnedChildren(id);
+
+          this.settleRun(record, false, pool);
+          return "";
+        });
+
+      record.promise = promise;
+    } catch (error) {
+      // The slot is charged and this throw never reaches `settleRun`, so it is handed back
+      // here — structurally, for every line above, not only the copy. A leak would stall every
+      // later `agent()` call once the cap is reached, silently.
+      releaseSlot();
+      throw error;
+    }
 
     // Notify caller that spawn is complete (record is in the map, promise is set).
     // Called synchronously — onSessionCreated fires asynchronously inside runAgent.

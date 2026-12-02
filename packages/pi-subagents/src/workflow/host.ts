@@ -73,12 +73,12 @@ export interface WorkflowHostOptions {
  * Where the child worked, when that directory still exists.
  *
  * The guard is not defensive padding. `cleanupWorktree` commits the child's
- * changes to a branch and *removes* the copy before `spawnAndWait` resolves, so
- * an isolated child's worktree is normally already gone by the time a result is
+ * changes under a name and *removes* the copy before `spawnAndWait` resolves, so
+ * an isolated child's copy is normally already gone by the time a result is
  * built. That is exactly why a gate cannot wait until here — it runs from
  * `onBeforeWorktreeCleanup` instead — and why this reports nothing rather than
  * a path that no longer exists: handing a stale path to a command would fail
- * every gated worktree agent with a spawn error instead of a test result.
+ * every gated isolated agent with a spawn error instead of a test result.
  */
 function childCwd(record: AgentRecord): string | undefined {
   // `path`, not `workPath`: a workflow spawn never passes a cwd, so the manager

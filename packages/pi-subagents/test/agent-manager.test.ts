@@ -927,6 +927,40 @@ describe("AgentManager — isolation: worktree fails loud, no silent fallback", 
     expect(manager.getRecord(queuedId)!.status).toBe("completed");
   });
 
+  it("hands the slot back when the startup path throws after the copy was made", async () => {
+    // `onStart` is a host callback, and the realistic throwing step between a successful copy and
+    // `record.promise` — the window the first fix's comment claimed did not exist. A throw there
+    // used to escape with the slot charged: the same silent stall as a refused copy, from a line
+    // nobody would think to look at. The guard around that whole region is what this pins.
+    const { createWorktree } = await import("../src/worktree.js");
+    vi.mocked(createWorktree).mockResolvedValue({
+      path: "/wt/copy", workspace: "pi-agent-x", baseSha: "abc", workPath: "/wt/copy",
+    });
+    vi.mocked(runAgent).mockClear();
+    resolvedRun();
+
+    let started = 0;
+    manager = new AgentManager(undefined, 1, () => {
+      started++;
+      if (started === 1) throw new Error("host callback blew up");
+    });
+
+    const doomed = manager.spawn(mockPi, mockCtx, "X", "doomed", {
+      description: "doomed", isBackground: true, isolation: "worktree",
+    });
+    const queued = manager.spawn(mockPi, mockCtx, "X", "queued", {
+      description: "queued", isBackground: true,
+    });
+    expect(manager.getRecord(queued)!.status).toBe("queued");
+
+    await expect(manager.awaitStartup(doomed)).rejects.toThrow(/blew up/);
+    await manager.getRecord(queued)!.promise;
+
+    // The slot came back, so the queued agent ran — with a leak this would still be "queued".
+    expect(manager.getRecord(queued)!.status).toBe("completed");
+    expect(runAgent).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps a structured payload parseable when the worktree note is appended", async () => {
     // `record.result` is prose for a reader and picks up a branch note on the
     // way out. A schema'd payload living in the same field would stop parsing

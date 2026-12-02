@@ -339,10 +339,12 @@ describe("worktree", () => {
       expect(result.workspace).toBe("pi-agent-hooked-1");
     });
 
-    it("reports the work when the agent already committed in the copy", async () => {
-      // The copy is clean but its tip moved. There is nothing left to commit — calling the module
-      // anyway would fail on a checkout with nothing staged — so teardown must recognise the tip
-      // as the work and skip straight to the removal.
+    it("names the agent's own commit so it survives the removal", async () => {
+      // The copy is clean but its tip moved: the agent committed in its own copy, which is exactly
+      // what the task steps tell an implementer to do. There is nothing left to commit — the module
+      // would fail on a checkout with nothing staged — but the removal takes the copy's HEAD and
+      // reflog with it, so the commit needs a NAME or it is unreachable work, and the result would
+      // point at a ref that never existed.
       const { pi: recording, calls } = recordingPi();
       const wt = (await createWorktree(recording, repoDir, "committed-1"))!;
       expect(wt).toBeDefined();
@@ -356,8 +358,25 @@ describe("worktree", () => {
       expect(result.hasChanges).toBe(true);
       expect(result.workspace).toBe("pi-agent-committed-1");
       expect(existsSync(wt.path)).toBe(false);
-      // No second, empty commit was attempted.
+      // No second, empty commit was attempted — only a name for the commit already there.
       expect(callIndex(calls, "commit")).toBe(-1);
+      expect(callIndex(calls, "branch", "pi-agent-committed-1")).toBeGreaterThanOrEqual(0);
+
+      // The name is real, and it carries the agent's work — asserted through git, not through the
+      // string the function returned.
+      const listed = execFileSync("git", ["branch", "--list", result.workspace!], {
+        cwd: repoDir,
+        encoding: "utf-8",
+      });
+      expect(listed).toContain(result.workspace!);
+      const files = execFileSync("git", ["show", "--name-only", "--format=", result.workspace!], {
+        cwd: repoDir,
+        encoding: "utf-8",
+      });
+      expect(files).toContain("committed-file.txt");
+      // And the commit the name points at is the agent's own, not the base it started from.
+      const named = execFileSync("git", ["rev-parse", result.workspace!], { cwd: repoDir, encoding: "utf-8" }).trim();
+      expect(named).not.toBe(wt.baseSha);
     });
 
     it("handles an already-deleted copy gracefully", async () => {

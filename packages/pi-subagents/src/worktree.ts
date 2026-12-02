@@ -33,7 +33,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { changed, commit, detect, head, piExec, prune, workspaceNew, workspaceRm } from "pi-vcs";
+import { changed, commit, detect, head, nameTip, piExec, prune, workspaceNew, workspaceRm } from "pi-vcs";
 
 export interface WorktreeInfo {
   /** Absolute path to the copy's directory (the copied checkout's root). */
@@ -144,7 +144,10 @@ export async function createWorktree(
  *   which the module may have had to suffix.
  * - Copy whose tip already moved but which is otherwise clean: the agent committed its own work, so
  *   there is nothing left to record — asking the module to commit a clean checkout fails on one VCS
- *   and records an empty commit on the other — and it is removed the same way.
+ *   and records an empty commit on the other — but the commit still has to be **named** before the
+ *   copy goes, because the removal takes the copy's HEAD and reflog with it. Without a name that
+ *   work is unreachable and eventually collected, while the result would name a ref that never
+ *   existed. So the tip is named through the module and that name is what the result carries.
  *
  * The second parameter is the checkout the copy was made from, kept for the call sites and
  * deliberately unused (hence `_cwd`): teardown acts on the copy, and the module resolves the
@@ -181,6 +184,12 @@ export async function cleanupWorktree(
   } else if ((await head(exec, worktree.path)).id === worktree.baseSha) {
     await workspaceRm(exec, worktree.path);
     return { hasChanges: false };
+  } else {
+    // The copy is clean but its tip moved: the agent committed in its own copy, which is a thing the
+    // task steps tell implementers to do. Nothing is left to record, but the commit needs a name
+    // before the copy is removed — the removal takes the checkout's HEAD and reflog with it, so an
+    // unnamed commit would be unreachable and the result would name a ref that does not exist.
+    workspace = await nameTip(exec, worktree.path, worktree.workspace);
   }
 
   await workspaceRm(exec, worktree.path);

@@ -137,6 +137,35 @@ describe.skipIf(JJ === undefined)("worktree isolation in a real jj checkout", ()
     expect(existsSync(wt!.path)).toBe(false);
   });
 
+  it("names the jj commit an agent made in its own copy, so it survives the teardown", async () => {
+    // The same moved-tip case as the git sibling, through jj: the agent ran `jj commit` itself, so
+    // the copy is clean and there is nothing left to record — but `jj workspace forget` drops the
+    // registration and the directory goes with it, so the commit needs a bookmark or the teardown
+    // leaves work that only the operation log knows about.
+    const wt = await createWorktree(pi, repoDir, "jj-selfcommit");
+    expect(wt).toBeDefined();
+
+    writeFileSync(join(wt!.workPath, "selfcommitted.txt"), "the agent recorded its own work");
+    jj(wt!.workPath, "commit", "-m", "agent: its own commit");
+
+    const result = await cleanupWorktree(pi, repoDir, wt!, "jj already committed");
+    expect(result.hasChanges).toBe(true);
+    expect(result.workspace).toBe("pi-agent-jj-selfcommit");
+
+    // A bookmark, pointing at the agent's own commit.
+    const bookmarks = jj(repoDir, "bookmark", "list");
+    expect(bookmarks).toContain("pi-agent-jj-selfcommit");
+    expect(jj(repoDir, "log", "--no-graph", "-r", "pi-agent-jj-selfcommit", "-T", "description")).toContain(
+      "agent: its own commit",
+    );
+    expect(jj(repoDir, "log", "--no-graph", "-r", "pi-agent-jj-selfcommit", "-T", "commit_id")).not.toBe(
+      wt!.baseSha,
+    );
+    // And the copy is gone, registration included.
+    expect(workspaceNames(repoDir)).not.toContain("pi-agent-jj-selfcommit");
+    expect(existsSync(wt!.path)).toBe(false);
+  });
+
   it("refuses a dirty source checkout the same way it does on git", async () => {
     // jj's `@` is a commit, so a dirty source is the ordinary state of a jj developer rather than
     // an exception. The refusal has to come from the module, before anything is created.
