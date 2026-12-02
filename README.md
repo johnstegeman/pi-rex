@@ -54,14 +54,15 @@ converted once, with the result saying so.
 
 The model reaches all of it through one codemode tool, `vcs`, whose verbs are `detect`, `status`,
 `changed`, `head`, `mergeBase`, `workspace.new`, `workspace.rm`, `commit` and `land`. `land` is the
-one mutating verb that runs on the model's word, and it takes the outcome a human chose (`merge`,
-`push`, `keep` or `discard`) plus `confirm: true`.
+verb that takes the outcome a human chose (`merge`, `push`, `keep` or `discard`), and the mutating
+outcomes require `confirm: true` on top.
 
 An isolated copy starts from a commit: `workspace.new` refuses a source checkout holding
 uncommitted work — uncommitted work is not copied — and `workspace.rm` refuses to remove a copy
 that holds some. Both refusals carry the remedy: commit through `vcs commit` first, or name the
 revision to start from. Nothing outside `packages/pi-vcs` writes VCS state, and
-`node scripts/ci/no-vcs-writes.mjs` (run by `npm test`) fails the build when anything tries.
+`node scripts/ci/no-vcs-writes.mjs` (run by `npm test`) fails the build when a skill, prompt,
+script or formula names a VCS write.
 
 ## Install
 

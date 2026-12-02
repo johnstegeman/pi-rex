@@ -9,7 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -33,7 +33,8 @@ function run(cwd) {
 
 // `files` maps a repo-relative path to its content. A path whose content is `null` is created as a
 // directory, so a case can make a scan root a file and prove the walk reports it as broken.
-function runInScratch(files, { omitPackagesDir = false, sibling = null, probe = true } = {}) {
+/** `files` whose paths are made unreadable after writing, so a broken scan can be proven. */
+function runInScratch(files, { omitPackagesDir = false, sibling = null, probe = true, lock = [] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'novcswrites-'));
   if (!omitPackagesDir) {
     mkdirSync(join(dir, 'packages'), { recursive: true });
@@ -50,6 +51,7 @@ function runInScratch(files, { omitPackagesDir = false, sibling = null, probe = 
     if (content === null) mkdirSync(join(dir, path), { recursive: true });
     else writeFileSync(join(dir, path), content);
   }
+  for (const path of lock) chmodSync(join(dir, path), 0o000);
   mkdirSync(join(dir, 'scripts/ci'), { recursive: true });
   cpSync(SCRIPT_SRC, join(dir, SCRIPT));
   const result = run(dir);
@@ -112,6 +114,42 @@ const FAIL_CASES = [
     files: { 'packages/x/skills/gamma/SKILL.md': 'Branch:\nnext line\n' },
     match: /packages\/x\/skills\/gamma\/SKILL\.md:1: the "Branch:" stamp is empty/,
   },
+  {
+    // `next`, `prev` and `restore` exist on the pinned floor (jj 0.47.1) and were missing from the
+    // first, hand-written list — the reason the list is regenerated from `jj help` now.
+    name: 'a jj subcommand that only exists on the pinned floor fails',
+    files: { 'scripts/delta.sh': 'jj unsign @-\njj converge\njj diffedit\n' },
+    match: /scripts\/delta\.sh:1: jj unsign — use the vcs tool instead/,
+  },
+  {
+    name: 'a jj alias fails like the command it names',
+    files: { 'scripts/epsilon.sh': 'jj ci -m wip\n' },
+    match: /scripts\/epsilon\.sh:1: jj ci — use the vcs tool instead/,
+  },
+  {
+    name: 'a path-qualified git binary fails',
+    files: { 'scripts/zeta.sh': '/usr/bin/git commit -m x\n' },
+    match: /scripts\/zeta\.sh:1: git commit — use vcs commit instead/,
+  },
+  {
+    name: 'a git command whose verb is on the next line, after a continuation, fails',
+    files: { 'scripts/eta.sh': 'set -e\ngit \\\n  commit -m x\n' },
+    match: /scripts\/eta\.sh:2: git commit — use vcs commit instead/,
+  },
+  {
+    // The shape this repo's own TypeScript writes commands in: a copied argv call is the likeliest
+    // way pi-vcs's tables reach another package, and a text-only lint cannot see it.
+    name: 'an argv-form git write in a source file fails',
+    files: {
+      'packages/x/src/run.ts': "execFileSync('git', ['commit', '-m', 'x']);\nconst r = await pi.exec(`git`, [`push`]);\n",
+    },
+    match: /packages\/x\/src\/run\.ts:1: git commit — use vcs commit instead/,
+  },
+  {
+    name: 'a mutating git form in a package AGENTS.md fails — it is the model rules file',
+    files: { 'packages/x/AGENTS.md': '## Git\n\n- Never run `git commit --amend` on a pushed branch.\n' },
+    match: /packages\/x\/AGENTS\.md:3: git commit — use vcs commit instead/,
+  },
 ];
 
 for (const c of FAIL_CASES) {
@@ -166,6 +204,22 @@ const PASS_CASES = [
     files: { 'packages/x/src/argv.ts': 'const argv = ["worktree", "add", "--detach"];\nconst list = ["git", "rev-parse"];\n' },
   },
   {
+    // The argv rule reads the *verb*: a read through argv is a read, and pi-vcs's own tables are
+    // not adjacent literals at all.
+    name: 'an argv-form git read passes',
+    files: { 'packages/x/src/read.ts': "execFileSync('git', ['rev-parse', '--show-toplevel']);\nconst s = await pi.exec('git', ['status', '--porcelain']);\n" },
+  },
+  {
+    // Intent, not geometry: a changelog entry or a design spec that quotes a command is describing
+    // the product, not instructing a model. Linting history would be red forever.
+    name: 'documentation that describes the product is not scanned',
+    files: {
+      'docs/superpowers/specs/design.md': '| `git worktree add <dir>` | the shape measured |\n',
+      'packages/x/CHANGELOG.md': '- `git commit` used to run here; it goes through pi-vcs now.\n',
+      'packages/x/README.md': 'Set `isolation` to run in a throwaway copy.\n',
+    },
+  },
+  {
     name: 'a stray .jj above the checkout does not change the answer',
     files: { 'packages/x/skills/alpha/SKILL.md': 'Run `git log --oneline`.\n' },
     sibling: '.jj',
@@ -178,6 +232,15 @@ for (const c of PASS_CASES) {
     assert.equal(code, 0, out);
   });
 }
+
+test('every jj command on a line chain is reported, not just the first', () => {
+  // The exact line that exited 0 before the list was regenerated from `jj help`.
+  const { code, out } = runInScratch({ 'scripts/delta.sh': 'jj next && jj prev && jj restore .\n' });
+  assert.equal(code, 1, out);
+  for (const verb of ['next', 'prev', 'restore']) {
+    assert.match(out, new RegExp(`scripts/delta\\.sh:1: jj ${verb} — use the vcs tool instead`), out);
+  }
+});
 
 test('every finding prints, not just the first', () => {
   const { code, out } = runInScratch({
@@ -218,3 +281,27 @@ test('the real repo is clean and the pass line reports what it scanned', () => {
   // The reviewed exemptions are printed, so a stale one is visible rather than silent.
   assert.match(out, /\d+ reviewed exemption/);
 });
+
+test('an exemption that suppresses nothing is a finding, not coverage', () => {
+  // The three rows for worktree.ts point at a file the scan read; a file that no longer contains
+  // the exempted verb means the row excuses nothing, and the guard says so instead of passing.
+  const { code, out } = runInScratch({
+    'packages/pi-subagents/src/worktree.ts': 'export const nothing = 1;\n',
+  });
+  assert.equal(code, 1, out);
+  assert.match(out, /packages\/pi-subagents\/src\/worktree\.ts: stale exemption git:merge/);
+});
+
+const ROOT = typeof process.getuid === 'function' && process.getuid() === 0;
+test(
+  'an unreadable file exits 2 — a broken scan never looks like a pass',
+  { skip: ROOT ? 'running as root: mode 0000 is still readable' : false },
+  () => {
+    const { code, out } = runInScratch(
+      { 'packages/x/src/locked.ts': 'export const a = 1;\n' },
+      { lock: ['packages/x/src/locked.ts'] },
+    );
+    assert.equal(code, 2, out);
+    assert.match(out, /ERROR: cannot read .*packages\/x\/src\/locked\.ts/);
+  },
+);

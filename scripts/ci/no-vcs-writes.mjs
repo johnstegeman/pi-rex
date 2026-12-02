@@ -6,15 +6,25 @@
 // future edit fails here — in CI, on the line that broke the rule — rather than in review, or worse
 // in a jj developer's checkout where a `git commit` quietly does the wrong thing.
 //
-// WHAT IS SCANNED (see LEAVES)
-//   packages/*/skills/**          the model's instructions
-//   packages/*/agent-templates/** the prompts every subagent is built from
-//   packages/*/src/**/*.ts        prompt strings and tool descriptions
-//   packages/*/extensions/**      tool descriptions and the model-facing strings they carry
-//   packages/*/formulas/**        the workflow prose a model follows
-//   scripts/**                    everything a human runs
-// The plan pinned the first three; `extensions` and `formulas` are the same kind of text — a tool
-// description is read by a model exactly like a prompt — and cost nothing to cover.
+// WHAT IS SCANNED (see LEAVES, AGENTS_FILES)
+//   AGENTS.md, packages/*/AGENTS.md  the rules file a coding agent is handed
+//   packages/*/skills/**             the model's instructions
+//   packages/*/agent-templates/**    the prompts every subagent is built from
+//   packages/*/.pi/agents/**         package-local agent templates
+//   packages/*/src/**                prompt strings and tool descriptions
+//   packages/*/extensions/**         tool descriptions and the model-facing strings they carry
+//   packages/*/formulas/**           the workflow prose a model follows
+//   scripts/**                       everything a human runs
+// The plan pinned skills, agent-templates and src. The rest are the same kind of text — a tool
+// description or an AGENTS.md rule is read by a model exactly like a prompt — and cost nothing to
+// cover. Leaving AGENTS.md out was a hole found in review: pi-subagents/AGENTS.md held eight
+// mutating git forms in a "## Git: never commit" section.
+// Deliberately *not* scanned, and this is a decision rather than geometry: package `README.md`s,
+// `CHANGELOG.md`s, `docs/` and `docs/superpowers/specs/`. They describe the product instead of
+// instructing a model — a changelog entry quoting a command is describing what a past version did,
+// a design spec quoting one is the measured fact the module was built on — and linting history is
+// red forever, which is how a guard gets switched off. The line is *text given as instruction*,
+// plus *everything a human runs*.
 // Excluded by path: the *verb* rules skip packages/pi-vcs/** (the one implementation, where git and
 // jj are the subject); its prose is still held to the prose rules. Also skipped anywhere: a `test/`
 // or `fixtures/` directory, and any `*.test.*` file. Tests build real git repositories on purpose —
@@ -22,11 +32,13 @@
 // exist to exercise the very commands it forbids.
 //
 // THE FAIL SET
-//   1. A *mutating* git subcommand anywhere outside packages/pi-vcs. The read-only verbs (log,
-//      diff, show, rev-parse, rev-list, merge-base, …) stay allowed: the SDD ranges, `review-package`
-//      and the range diffs the review prompts hand a reviewer are all read-only git reads, and they
-//      work identically in a jj checkout because jj is colocated with git. Forbidding them would
-//      forbid the mechanism the skills depend on.
+//   1. A *mutating* git subcommand anywhere outside packages/pi-vcs. The fail set is the closed
+//      list `GIT_WRITES` and nothing else: a read-only verb (`log`, `diff`, `show`, `rev-parse`,
+//      `rev-list`, `merge-base`, …) is simply not in it, so it passes. That is deliberate — the SDD
+//      ranges, `review-package`, `sdd-workspace` and the range diffs the review prompts hand a
+//      reviewer are all read-only git reads, and they work in a jj checkout because jj is colocated
+//      with git; forbidding them would forbid the mechanism the skills depend on. It is also why a
+//      *new* writing verb has to be added to `GIT_WRITES` to be caught.
 //   2. *Any* jj subcommand outside packages/pi-vcs. There is no read-only half to allow: jj is the
 //      VCS that owns a jj checkout, and the module is the only thing allowed to speak it.
 //   3. Three model-facing prose shapes, which the verb rules cannot see:
@@ -35,9 +47,13 @@
 //      - an empty "Branch:" stamp — a model reads it as a fact and repeats it back.
 //
 // HOW A COMMAND IS RECOGNISED (and the three landmines earlier reviews found)
-//   A hit needs a command form: the token `git`/`jj` in command position (start of line, or after
-//   whitespace, a quote, a backtick, `$(`, `;`, `|`, `&&` …) followed by a subcommand from the
-//   closed verb lists below. Three deliberate consequences:
+//   A hit needs a command form, in either of the two shapes a command is written in here:
+//   - **text** — the token `git`/`jj` in command position (start of line, or after whitespace, a
+//     quote, a backtick, `$(`, `;`, `|`, `&&`, or a path's `/`, so `/usr/bin/git` is caught) followed
+//     by a subcommand from the closed verb lists below. A line ending in `\` is folded with the next
+//     one first, so `git \` + `commit -m x` is one command reported on the line it starts;
+//   - **argv** — `"git", ["commit", …]` adjacent in a JS/TS body (`argvFormsIn`).
+//   Four deliberate consequences:
 //   - **Bare nouns are words, not commands.** "the commits exist in git", "a jj developer", "re-run
 //     git commands" all pass, because `developer` and `commands` are not verbs. A `\bgit\b` lint
 //     would flag them and be turned off within a week.
@@ -45,9 +61,13 @@
 //     so the *design notes* that explain this epic — "a `git merge` in a colocated checkout records
 //     the work twice" — do not fail the guard. String literals are not masked, because those are
 //     what a model or a shell receives.
-//   - **A command split into argv is not a command.** `["worktree", "add"]` has no `git` token, so
-//     the argv tables in pi-vcs (and any copy of them) never match. Only text a human would type is
-//     flagged.
+//   - **An argv *table* is not a command, but an argv *call* is.** `["worktree", "add"]` has no
+//     `git` token, so pi-vcs's tables never match. `execFileSync("git", ["commit", …])` — the shape
+//     this repo's own TypeScript uses, and the likeliest way pi-vcs's tables get copied into another
+//     package — is matched separately in JS/TS-family bodies: the adjacent `"git", [...]` with a
+//     writing verb first (git's global options skipped, `-c`/`-C` values included). Read verbs are
+//     not in `GIT_WRITES`, so a call whose verb is `rev-parse` stays clean, and the array must sit on
+//     one line — a multi-line argv call is the one shape this does not see.
 //   One line yields one finding: the prose rules run only where the verb rules did not fire. For a
 //   non-pi-vcs file that makes the phrase "git worktree" a *verb* finding, which is the same fix
 //   (`git worktree` is a mutating git form, so the verb rule owns it there); the phrase rule earns
@@ -90,9 +110,10 @@ const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
  * The git verbs that write VCS state, and the `vcs` tool answer for each.
  *
  * A Map, not a Set, so every finding tells the reader what to do instead — a lint that only says
- * "no" is a lint people route around. The read-only verbs are deliberately absent from both lists
- * they could appear in: `log`, `diff`, `rev-parse` and friends are the SDD ranges' whole
- * mechanism and must keep working.
+ * "no" is a lint people route around. **This list is the whole rule:** a git verb that is not in it
+ * is not a finding, whether it reads (`log`, `diff`, `rev-parse`) or is not a verb at all ("git
+ * commands"). There is no read-only allowlist to keep in sync — the absence of a verb *is* the
+ * allowance, and the closed list is what keeps bare nouns out.
  *
  * `ls-files` is in the write set although it reads: the plan pinned it there (it refreshes the
  * index cache), and nothing in this repo needs it.
@@ -132,78 +153,32 @@ const GIT_WRITES = new Map([
   ['worktree', 'use the vcs workspace.new and workspace.rm verbs instead'],
 ]);
 
-/** The git verbs that only read. Allowed everywhere; the SDD ranges are built on them. */
-const GIT_READS = new Set([
-  'blame',
-  'cat-file',
-  'describe',
-  'diff',
-  'diff-index',
-  'diff-tree',
-  'for-each-ref',
-  'grep',
-  'log',
-  'ls-tree',
-  'merge-base',
-  'name-rev',
-  'rev-list',
-  'rev-parse',
-  'shortlog',
-  'show',
-  'show-ref',
-  'status',
-  'var',
-  'version',
-  'whatchanged',
-]);
-
 /**
  * Every jj subcommand, because *any* of them outside packages/pi-vcs is a violation.
  *
  * A closed list rather than "any word after jj": "a jj developer" and "in a jj checkout" are prose,
- * and the second word of a sentence about jj is not evidence of a command. A jj subcommand added
- * upstream has to be added here — that is the cost of not being noisy.
+ * and the second word of a sentence about jj is not evidence of a command.
+ *
+ * **Regenerated from `jj help`, not from memory.** The first version of this list was hand-written
+ * and was missing twelve commands that exist on the pinned floor (jj 0.47.1) — `next`, `prev`,
+ * `restore`, `revert`, `redo`, `converge`, `diffedit`, `operation`, `unsign`, `gerrit`, `help`,
+ * `version` — and all five aliases (`b`, `ci`, `st`, `desc`, `op`, `evolution-log`), so `jj ci -m wip`
+ * passed. To regenerate (global options such as `--at-op` are not commands and drop out):
+ *
+ *   node -e 'const h=require("node:child_process").execFileSync("jj",["help"],{encoding:"utf8"});
+ *   console.log([...new Set([...h.matchAll(/^  ([a-z][a-z-]*)\s{2,}/gm)].map(m=>m[1]),
+ *   ...h.matchAll(/alias: ([a-z-]+)/g).map(m=>m[1])])].sort().join(" "))'
+ *
+ * and paste the result below, alphabetized. A jj newer than the floor that adds a command has to be
+ * added here — that is the cost of not flagging bare nouns.
  */
 const JJ_COMMANDS = new Set([
-  'abandon',
-  'absorb',
-  'arrange',
-  'bisect',
-  'bookmark',
-  'commit',
-  'config',
-  'describe',
-  'diff',
-  'duplicate',
-  'edit',
-  'evolog',
-  'file',
-  'fix',
-  'git',
-  'init',
-  'interdiff',
-  'log',
-  'metaedit',
-  'new',
-  'op',
-  'parallelize',
-  'rebase',
-  'resolve',
-  'root',
-  'run',
-  'show',
-  'sign',
-  'simplify-parents',
-  'sparse',
-  'split',
-  'squash',
-  'status',
-  'tag',
-  'touch',
-  'undo',
-  'untrack',
-  'util',
-  'workspace',
+  'abandon', 'absorb', 'arrange', 'b', 'bisect', 'bookmark', 'ci', 'commit', 'config', 'converge',
+  'desc', 'describe', 'diff', 'diffedit', 'duplicate', 'edit', 'evolog', 'evolution-log', 'file',
+  'fix', 'gerrit', 'git', 'help', 'interdiff', 'log', 'metaedit', 'new', 'next', 'op', 'operation',
+  'parallelize', 'prev', 'rebase', 'redo', 'resolve', 'restore', 'revert', 'root', 'run', 'show',
+  'sign', 'simplify-parents', 'sparse', 'split', 'squash', 'st', 'status', 'tag', 'undo', 'unsign',
+  'util', 'version', 'workspace',
 ]);
 
 /** The three model-facing prose shapes, as [rule id, pattern, message]. */
@@ -270,12 +245,27 @@ const MAX_BYTES = 1_000_000;
 const SELF = 'scripts/ci/no-vcs-writes.mjs';
 /**
  * The per-package directories that hold prose: instructions a model reads (skills, agent
- * templates), prompt strings and tool descriptions (src, extensions), and the workflow formula.
- * The plan pinned skills, agent-templates and src; `extensions` and `formulas` carry the same
- * kind of text — a tool description is read by a model exactly like a prompt — and covering
- * them costs nothing today.
+ * templates, `.pi/agents`), prompt strings and tool descriptions (src, extensions), and the
+ * workflow formula. The plan pinned skills, agent-templates and src; `extensions`, `formulas` and
+ * `.pi/agents` carry the same kind of text — a tool description or a package-local agent template
+ * is read by a model exactly like a prompt — and covering them costs nothing today.
  */
-const LEAVES = ['skills', 'agent-templates', 'src', 'extensions', 'formulas'];
+const LEAVES = ['skills', 'agent-templates', 'src', 'extensions', 'formulas', '.pi/agents'];
+
+/**
+ * The instruction files that live *outside* those directories: `AGENTS.md` is the rules file a
+ * coding agent is handed, at the repo root and per package. Leaving it out was a hole found in
+ * review: `packages/pi-subagents/AGENTS.md` held eight mutating git forms in a "## Git" section
+ * that says "never commit, the user commits manually" — instruction text by any reading.
+ *
+ * What is deliberately *not* here: package `README.md`s, `CHANGELOG.md`s, `docs/` and
+ * `docs/superpowers/specs/`. Those describe the product rather than instructing a model — a
+ * changelog entry quoting `git worktree add` is describing what a past version did, and a design
+ * spec quoting it is the measured fact the module was built on. Linting history would be red
+ * forever, which is how a guard gets disabled. The line is *text given as instruction* (AGENTS.md,
+ * skills, templates, prompts, tool descriptions, formulas) and *everything a human runs* (scripts).
+ */
+const AGENTS_FILES = ['AGENTS.md'];
 /** The non-package scan roots, relative to the repo root. */
 const SCRIPT_ROOTS = ['scripts'];
 
@@ -323,6 +313,11 @@ function packageDirs() {
  * A scan root that exists but is not a directory is a broken scan, not an empty one: silently
  * skipping it would turn "someone moved packages/x/skills" into a green run.
  */
+/** The `AGENTS.md` files of one directory, if any: they are the model's rules file, not a doc. */
+function agentFiles(dir) {
+  return AGENTS_FILES.map((name) => join(dir, name)).filter((file) => existsSync(file));
+}
+
 function scanSet() {
   const files = [];
   for (const pkg of packageDirs()) {
@@ -332,7 +327,9 @@ function scanSet() {
       if (!statSync(root).isDirectory()) fail(`cannot scan ${root}: it is not a directory.`);
       files.push(...walk(root));
     }
+    files.push(...agentFiles(join(repoRoot, 'packages', pkg)));
   }
+  files.push(...agentFiles(repoRoot));
   for (const root of SCRIPT_ROOTS) {
     const path = join(repoRoot, root);
     if (!existsSync(path)) continue;
@@ -410,8 +407,15 @@ function maskComments(text) {
   return out.join('');
 }
 
-/** A token in command position: not glued to a path, a word, or a URL scheme. */
-const commandAt = (name) => new RegExp(`(^|[^A-Za-z0-9_.\\-/])${name}\\b`, 'g');
+/**
+ * A token in command position: not glued to a word, a module name (`my.git`), or a hidden
+ * directory (`.git`).
+ *
+ * A `/` before it is *not* excluded, so a path-qualified binary (`/usr/bin/git commit`) is caught.
+ * A path that merely contains the word (`~/.pi/agent/git/github.com/...`) still passes, because what
+ * follows such a `git` is `/github.com/...`, not a subcommand.
+ */
+const commandAt = (name) => new RegExp(`(^|[^A-Za-z0-9_.])${name}\\b`, 'g');
 
 const GIT_AT = commandAt('git');
 const JJ_AT = commandAt('jj');
@@ -432,6 +436,20 @@ function subcommandOf(rest) {
     return token.replace(/[`"'),;:]+$/, '').toLowerCase();
   }
   return undefined;
+}
+
+/**
+ * A line with its shell continuations folded in: `git \` + `commit -m x` on the next line is one
+ * command, and the finding is reported against the line the command starts on.
+ */
+function folded(lines, index) {
+  let text = lines[index];
+  let next = index;
+  while (/\\\s*$/.test(text) && next + 1 < lines.length) {
+    next += 1;
+    text = `${text.slice(0, -1)} ${lines[next]}`;
+  }
+  return text;
 }
 
 /** Every command-form finding on one line, as [rule id, message]. */
@@ -455,7 +473,55 @@ function commandsIn(line) {
 function gitRule(verb) {
   const remedy = GIT_WRITES.get(verb);
   if (remedy !== undefined) return [`git:${verb}`, `git ${verb} — ${remedy}`];
-  // A read-only verb passes; an unknown word after `git` is a noun ("git commands"), not a command.
+  // Not a writing verb: a read (`rev-parse`) or a noun ("git commands"). Both pass.
+  return undefined;
+}
+
+/**
+ * The argv form a JS/TS body writes a command in: `execFileSync("git", ["commit", …])`,
+ * `pi.exec("git", ["status", …])`, `` exec(`git`, [`push`]) ``.
+ *
+ * This is the shape the repo's own TypeScript uses, so it is the likeliest way pi-vcs's command
+ * tables reach another package — the regression a text-only lint cannot see. Only the verbs in
+ * `GIT_WRITES` fail, so an argv *read* (`["git", ["rev-parse", …]]`) stays clean, and pi-vcs's own
+ * argv *tables* are not adjacent literals at all.
+ *
+ * git's global options are skipped the same way `subcommandOf` skips them (`-c`/`-C` take a value),
+ * so `["--no-optional-locks", "commit"]` is still a commit. The array must be on one line.
+ */
+const GIT_ARGV = /(['"`])git\1\s*,\s*\[\s*/g;
+
+function argvFormsIn(line) {
+  const found = [];
+  GIT_ARGV.lastIndex = 0;
+  for (const match of line.matchAll(GIT_ARGV)) {
+    const rest = line.slice(match.index + match[0].length);
+    const close = rest.indexOf(']');
+    const verb = firstVerbLiteral(close === -1 ? rest : rest.slice(0, close));
+    const rule = verb === undefined ? undefined : gitRule(verb);
+    if (rule !== undefined) found.push(rule);
+  }
+  return found;
+}
+
+/**
+ * The first string literal of an argv array that is not a flag: the subcommand.
+ *
+ * The array body is already bounded, and only the first few literals are read, so a second call
+ * later on the same line cannot contribute a verb.
+ */
+function firstVerbLiteral(body) {
+  const literals = [...body.matchAll(/(['"`])([^'"`\\]*)\1/g)].slice(0, 8);
+  for (let i = 0; i < literals.length; i += 1) {
+    const value = literals[i][2];
+    // `-c key=value` / `-C dir` take the next literal as their argument, not as the subcommand.
+    if (value === '-c' || value === '-C') {
+      i += 1;
+      continue;
+    }
+    if (value.startsWith('-')) continue;
+    return value.toLowerCase();
+  }
   return undefined;
 }
 
@@ -477,12 +543,16 @@ function findingsFor(path, text) {
   // One body, and both rule families read it: comments are a note to maintainers, not text a
   // model or a shell receives, so a design note that says "git merge" is not a violation —
   // while the sentence a user reads is a string literal and cannot hide behind a comment.
-  const body = HAS_COMMENTS.test(file) ? maskComments(text) : text;
+  const isSource = HAS_COMMENTS.test(file);
+  const body = isSource ? maskComments(text) : text;
   const findings = [];
   const lines = body.split('\n');
   for (let i = 0; i < lines.length; i += 1) {
     const line = i + 1;
-    const commands = isModule ? [] : commandsIn(lines[i]);
+    // The argv form is a JS/TS shape, so it is asked only of JS/TS bodies.
+    const commands = isModule
+      ? []
+      : [...commandsIn(folded(lines, i)), ...(isSource ? argvFormsIn(lines[i]) : [])];
     for (const [rule, message] of commands) findings.push({ file, line, rule, message });
     if (commands.length > 0) continue;
     // Prose only on a line the command rules did not already report, so one line yields one
