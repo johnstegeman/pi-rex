@@ -120,17 +120,20 @@ await test("every module the entry points import transitively is packed", () => 
 });
 
 /**
- * Give the extracted tarball the runtime dependencies its own manifest declares.
+ * Give the extracted tarball the runtime dependencies the TARBALL's manifest declares.
  *
- * A `file:` range names a workspace sibling (pi-vcs), and `npm install <tarball>` is what resolves
- * it for a consumer: this links the sibling in its place, so the entry points below are loaded with
- * the dependencies the manifest promises rather than with whatever the dev checkout has lying
- * around. A registry range is not linkable and is left alone - importing an entry that needs one
- * still fails here, loudly, which is the point of the assertion.
+ * Read from the extracted `package.json`, not from the dev checkout's: the assertion below is about
+ * what shipped, so a dependency that is declared only before `npm pack` (or dropped by it) must not
+ * change what this test installs. A `file:` range names a workspace sibling (pi-vcs) and
+ * `npm install <tarball>` is what resolves it for a consumer, so the sibling is linked in its place -
+ * resolved from THIS checkout, which is where that relative range was written. A registry range is
+ * not linkable and is left alone: an entry point that needs one still fails here, loudly, which is
+ * the point of the assertion.
  */
 function linkPackedDependencies(packageDir) {
+  const shipped = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8"));
   const modules = join(packageDir, "node_modules");
-  for (const [name, range] of Object.entries(pkg.dependencies ?? {})) {
+  for (const [name, range] of Object.entries(shipped.dependencies ?? {})) {
     if (typeof range !== "string" || !range.startsWith("file:")) continue;
     mkdirSync(modules, { recursive: true });
     symlinkSync(resolve(pkgRoot, range.slice("file:".length)), join(modules, name), "dir");

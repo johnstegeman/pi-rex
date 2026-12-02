@@ -2932,6 +2932,36 @@ test("single-repo: the ws: key is the checkout root, in a jj checkout too", asyn
   assertNoInvocation(["update", "proj-m1", "--add-label", `ws:${workspaceKey(jjSub)}`]);
 });
 
+// A probe that never answers must not become a hung tool. The single `git rev-parse` this key used
+// to come from was bounded at five seconds; `status` runs several subprocesses on the same question,
+// so the bound goes on the exec. A `jj` that hangs therefore costs the pour a fallback to the
+// session's directory, not the session.
+test("single-repo: a wedged jj probe is bounded, so a pour still completes", async () => {
+  // `exec` so the shell is replaced by the sleep: the timeout kills the process it started, and no
+  // stray child outlives the test.
+  const slowDir = join(root, "slow-bin");
+  mkdirSync(slowDir, { recursive: true });
+  writeFileSync(join(slowDir, "jj"), "#!/bin/sh\nexec sleep 60\n", { mode: 0o755 });
+  const prevPath = process.env.PATH;
+  process.env.PATH = `${slowDir}${delimiter}${prevPath}`;
+  try {
+    const s = await openSession("single", repoDir);
+    resetLog();
+    const started = Date.now();
+    const r = await s.byName.get("beads_mol_pour").execute("c", {
+      proto: "superpowers-workflow",
+      vars: "topic=x",
+    });
+    const elapsed = Date.now() - started;
+    assert.ok(okResult(r), JSON.stringify(r));
+    assert.ok(elapsed < 30000, `the pour waited ${elapsed} ms on a wedged jj: the probe must be bounded`);
+    // A timeout is a failed probe, not an empty answer: no root is claimed, so the key is the cwd.
+    findInvocation(["update", "proj-m1", "--add-label", `ws:${workspaceKey(repoDir)}`]);
+  } finally {
+    process.env.PATH = prevPath;
+  }
+});
+
 // ---------------------------------------------------------------------------
 // D — a listing is an index, not a body
 //
