@@ -204,7 +204,7 @@ and is re-read on every later turn. Hand artifacts over as files.
 
 ### 1. Dispatch the implementer
 
-Record BASE (`git rev-parse HEAD`) before dispatching — the review package
+Record BASE (`vcs({ verb: "head" })`) before dispatching — the review package
 and fix-round diffs need it.
 
 - **Task bead:** before dispatching an implementer, note the task's bead id
@@ -325,7 +325,8 @@ Do NOT automatically dispatch final review or start the finishing skill. The use
 After the user confirms, call `set_phase({ phase: "development" })`.
 The final whole-branch review gets a package too:
 run `scripts/review-package <implement-step-id> MERGE_BASE HEAD` (MERGE_BASE is the
-branch point) and dispatch the `code-reviewer` agent with the
+branch point, from `vcs({ verb: "mergeBase" })`; HEAD is `vcs({ verb: "head" })`)
+and dispatch the `code-reviewer` agent with the
 [code-reviewer.md](../requesting-code-review/code-reviewer.md) template from
 the requesting-code-review skill, passing the printed package path.
 

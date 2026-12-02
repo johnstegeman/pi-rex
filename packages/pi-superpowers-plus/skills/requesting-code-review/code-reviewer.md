@@ -17,7 +17,7 @@ Dispatch a subagent with this prompt:
 
     [PLAN_OR_REQUIREMENTS]
 
-    ## Git Range to Review
+    ## Range to Review
 
     **Base:** [BASE_SHA]
     **Head:** [HEAD_SHA]
@@ -30,7 +30,9 @@ Dispatch a subagent with this prompt:
     read the stat summary before the diff and then the diff in 400-line slices (read with
     offset/limit), never re-reading a slice you already have. One huge Read result is the
     failure to avoid here.
-    If no diff file is provided, fetch the diff yourself, bounded the same way:
+    If no diff file is provided, fetch the diff yourself, bounded the same way.
+    Both ends of the range came from the vcs tool; the diff between them is a plain
+    git read, and it works in a git and a jj checkout alike:
 
     ```bash
     git diff --stat [BASE_SHA]..[HEAD_SHA]
@@ -39,7 +41,7 @@ Dispatch a subagent with this prompt:
 
     ## Read-Only Review
 
-    Your review is read-only on this checkout. Do not mutate the working tree, the index, HEAD, or branch state in any way. Use tools like `git show`, `git diff`, and `git log` to inspect history. If you need a working copy of a different revision, check it out into a separate temporary directory (e.g. `git worktree add /tmp/review-[SHA] [SHA]`) — never move HEAD on this checkout.
+    Your review is read-only on this checkout. Do not mutate the working tree, the index, HEAD, or branch state in any way, and never create a workspace or check out another revision — the review package you were given is your view of the change. Use `git show`, `git diff`, and `git log` to inspect history. For a second revision, ask for the range from `vcs.mergeBase` to `vcs.head` instead of computing it yourself; the range diff itself stays a git read, which works in either checkout. Never move HEAD on this checkout.
 
   `, description: "Review completed work" })
 ````
@@ -47,8 +49,8 @@ Dispatch a subagent with this prompt:
 **Placeholders:**
 - `[DESCRIPTION]` — brief summary of what was built
 - `[PLAN_OR_REQUIREMENTS]` — what it should do (task text, task bead id, or requirements)
-- `[BASE_SHA]` — starting commit
-- `[HEAD_SHA]` — ending commit
+- `[BASE_SHA]` — starting commit, from `vcs({ verb: "mergeBase" })` for a whole-branch range; inside subagent-driven-development it is the per-task base recorded before the implementer was dispatched
+- `[HEAD_SHA]` — ending commit, from `vcs({ verb: "head" })`
 - `[DIFF_FILE]` — optional: path to a pre-generated review package (commit list + stat summary + full diff). When provided, the reviewer reads it instead of running git diff. Used by subagent-driven-development's final whole-branch review.
 
 **Reviewer returns:** Strengths, Issues (Critical / Important / Minor), Recommendations, Assessment
