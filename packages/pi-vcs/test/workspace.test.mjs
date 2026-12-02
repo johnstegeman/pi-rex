@@ -119,13 +119,14 @@ function tree(t, files) {
 // workspace.new — the dirty refusal
 // ---------------------------------------------------------------------------------------------
 
-test("a dirty source checkout is refused, naming commit and from", async () => {
+test("a dirty source checkout is refused, naming commit and from", async (t) => {
   // The message is the whole remedy: the caller has one command to run (`vcs.commit`) or one
   // argument to pass (`from`), and a refusal that did not name them would cost a round trip.
+  const parent = join(tree(t, { keep: "" }), ".workspaces");
   const { exec, calls } = fakeExec(gitCheckout("/r", { dirty: " M a.ts\n" }));
 
   await assert.rejects(
-    () => workspaceNew(exec, { cwd: "/r", dir: "/tmp/x", provision: false }),
+    () => workspaceNew(exec, { cwd: "/r", dir: join(parent, "w1"), provision: false }),
     (error) =>
       error instanceof VcsError &&
       error.verb === "workspace.new" &&
@@ -135,6 +136,9 @@ test("a dirty source checkout is refused, naming commit and from", async () => {
     "a dirty source must be refused with the remedy in the message",
   );
   assertNoMutation(calls);
+  // The guards run before the parent directory is made, so a refusal leaves no directory at all —
+  // not even an empty one for the caller to wonder about or to clean up by hand.
+  assert.equal(existsSync(parent), false, "a refusal created the workspace's parent directory");
 });
 
 test("the dirty guard runs before the linked-worktree guard", async () => {
@@ -800,8 +804,14 @@ test("a parent directory that cannot be created is a refusal, not a crashed tool
       error instanceof VcsError &&
       error.verb === "workspace.new" &&
       /could not be created/.test(error.message) &&
-      // No copy was made, so the message must not send the caller to remove one.
-      /nothing was left behind/.test(error.message),
+      // No copy was made, so the message must not send the caller to remove one — and it must not
+      // promise "nothing was left behind" either: a recursive mkdir can fail partway.
+      /so no workspace was created/.test(error.message) &&
+      !/nothing was left behind/.test(error.message) &&
+      // The underlying failure is kept: it is what says *why* the directory could not be made.
+      // (Which errno a file-in-the-way produces is the platform's business: macOS says EEXIST,
+      // Linux ENOTDIR, so the assertion is that an errno and its text survive.)
+      /\((EEXIST|ENOTDIR|EACCES): [^)]+\)/.test(error.message),
     "a parent that cannot be created must be a named refusal",
   );
   assertNoMutation(calls);

@@ -181,7 +181,11 @@ export async function workspaceNew(exec: Exec, opts: WorkspaceNewOptions): Promi
  * A failure here is a `VcsError` like every other refusal in this module, not a raw `EACCES`: the
  * tool turns a `VcsError` into a result the model reads, and anything else into a crashed tool with
  * the message discarded. It also cannot be dressed in `NOT_CREATED` — no copy was made, so there is
- * no partial one to go and remove.
+ * no partial one to go and remove — and it does not promise "nothing was left behind" either:
+ * `recursive: true` can create the upper levels and then fail on a lower one, so the honest claim is
+ * the one made below, "no workspace was created". The file system's own message is kept verbatim,
+ * because it is the part that says why (a permission, a file in the way) — and the remedy for a
+ * permission failure is not "create that directory".
  */
 function makeParentDirectory(path: string): void {
   try {
@@ -189,8 +193,7 @@ function makeParentDirectory(path: string): void {
   } catch (error) {
     throw new VcsError(
       `the directory for the workspace at ${path} could not be created ` +
-        `(${(error as Error).message}), so no workspace was created and nothing was left behind; ` +
-        "create that directory, or pass a dir whose parent exists",
+        `(${(error as Error).message}), so no workspace was created`,
       "workspace.new",
     );
   }

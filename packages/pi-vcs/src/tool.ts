@@ -196,9 +196,11 @@ export function registerVcsTool(pi: any): void {
           type: "string",
           description:
             "workspace.new: the directory to create the isolated workspace copy at, which must " +
-            "not exist yet. The copy's dependencies are then installed from its lockfiles (nothing " +
-            "is installed when it has none, and the result says so). workspace.rm: the workspace " +
-            "to remove, which is identified by this path alone. Required by both.",
+            "not exist yet; its parent directory is created if it is not there, so a caller can " +
+            "name `<checkout>/.workspaces/<name>` on a first run. The copy's dependencies are then " +
+            "installed from its lockfiles (nothing is installed when it has none, and the result " +
+            "says so). workspace.rm: the workspace to remove, which is identified by this path " +
+            "alone. Required by both.",
         },
         from: {
           type: "string",
