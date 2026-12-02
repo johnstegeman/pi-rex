@@ -3,10 +3,10 @@
  * ------
  * VCS-agnostic checkout operations for pi-rex.
  *
- * One code path whether the developer's checkout is git or jj (Jujutsu). Today this module
- * ships detection and status; the verbs built on them (changed, head, mergeBase, workspace
- * lifecycle, commit, land) land in the tasks that follow, on the same injected `Exec` so their
- * unit tests need no real checkout.
+ * One code path whether the developer's checkout is git or jj (Jujutsu). This module ships
+ * detection, status and the three reads every range needs — `changed`, `head`, `mergeBase`; the
+ * verbs built on them (workspace lifecycle, commit, land) land in the tasks that follow, on the
+ * same injected `Exec` so their unit tests need no real checkout.
  *
  * `status` returns `detect`'s notices alongside the five contract fields, so a consumer that needs
  * to know a checkout is covered by a parent `.jj` (or was converted just now) learns it from the
@@ -30,6 +30,10 @@ export { detect } from "./detect.ts";
 export type { Vcs, VcsState } from "./detect.ts";
 export { status } from "./status.ts";
 export type { VcsStatus } from "./status.ts";
+export { changed } from "./changed.ts";
+export { head } from "./head.ts";
+export type { VcsHead } from "./head.ts";
+export { mergeBase } from "./mergeBase.ts";
 
 /** One line a model can read, plus the notices a call produced. */
 function describe(state: VcsState): string {

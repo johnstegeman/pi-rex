@@ -26,8 +26,9 @@
  */
 import { join } from "node:path";
 import { VcsError } from "./errors.ts";
-import { detect, isNotAnAnswer, notAnAnswer, reason, type Vcs } from "./detect.ts";
-import { gitRead, type Exec, type ExecResult } from "./exec.ts";
+import { detect, type Vcs } from "./detect.ts";
+import type { Exec, ExecResult } from "./exec.ts";
+import { readOrFail } from "./read.ts";
 
 export interface VcsStatus {
   vcs: Vcs;
@@ -142,37 +143,26 @@ async function branchOf(exec: Exec, vcs: Vcs, root: string): Promise<string | un
 }
 
 /**
- * Run one probe, or throw. A timeout or a spawn failure is refused through `detect`'s own helper,
- * so the wording (and the rule behind it) is shared with the gate every verb passes through.
+ * Run one probe through the shared read rule, asking the questions status asks.
  *
  * `answerExits` lists the non-zero exits that are the *answer* to this particular question —
  * git's `symbolic-ref` says "not a symbolic ref" with exit 1. Every other non-zero exit is a
- * failed read, and is reported as one.
+ * failed read, and is reported as one. The rule itself lives in `read.ts`, so `changed`, `head`
+ * and `mergeBase` apply exactly the same one.
  */
-async function read(
+function read(
   exec: Exec,
   vcs: Vcs,
   cwd: string,
   argv: string[],
   opts: { answerExits?: number[] } = {},
 ): Promise<ExecResult> {
-  const commandArgv = vcs === "git" ? ["--no-optional-locks", ...argv] : argv;
-  const result = vcs === "git" ? await gitRead(exec, cwd, argv) : await exec("jj", argv, { cwd });
-
-  if (isNotAnAnswer(result.code)) {
-    throw notAnAnswer(vcs, commandArgv, cwd, result, {
-      verb: "status",
-      consequence: `the status of ${cwd} could not be read`,
-    });
-  }
-  if (result.code !== 0 && !(opts.answerExits ?? []).includes(result.code)) {
-    throw new VcsError(
-      `${[vcs, ...commandArgv].join(" ")} exited ${result.code}${reason(result)} in ${cwd}; ` +
-        "status stopped rather than report a checkout it could not read",
-      "status",
-    );
-  }
-  return result;
+  return readOrFail(exec, vcs, cwd, argv, {
+    verb: "status",
+    consequence: `the status of ${cwd} could not be read`,
+    stopped: "status stopped rather than report a checkout it could not read",
+    ...opts,
+  });
 }
 
 /**
