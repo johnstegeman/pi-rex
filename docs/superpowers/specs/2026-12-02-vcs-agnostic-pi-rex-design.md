@@ -122,8 +122,20 @@ Two probes, no config read, no prose parsing:
 
 `jj git colocation enable` is idempotent ("Workspace is already colocated with Git." on a second
 run) and verified non-destructive on a repo with commits **and** a dirty `@`. `jj git init
---colocate` in an existing repo fails ("The target repo already exists") — which is why the
-`colocation` subcommand is the one used.
+
+`jj git init --colocate` in an existing repo fails ("The target repo already exists") — which is
+why the `colocation` subcommand is the one used.
+
+**The two roots must be the same directory.** Both probes walk upward, so a `.jj` in a parent
+directory (a stray one, or a repo someone converted higher up the tree) answers for a checkout
+that is really git. Found in implementation: `/Users/jstegeman/Projects/_ai/.jj` exists, and
+`jj workspace root` answers for this very repo's worktree. So the probes alone are not enough:
+- **Roots equal** — the table above applies unchanged. This is every legitimate shape: a colocated
+  repo has `jjRoot == gitRoot`, and a jj workspace's own root carries both `.jj` and `.git`.
+- **One root contains the other** — **the deeper root is the checkout**, and the mismatch is an
+  anomaly carried as a notice (`a parent <vcs> repo at <path> covers this checkout; using <vcs>
+  for <root>`). A git checkout nested inside a jj-covered tree is used as **git**, never as jj:
+  writing through the parent's jj would mutate a repo the user is not standing in.
 
 Workspace creation does not depend on the user's `git.colocate` setting: `jj workspace add
 --colocate` forces a git worktree and was verified to produce a git-visible workspace even when the
