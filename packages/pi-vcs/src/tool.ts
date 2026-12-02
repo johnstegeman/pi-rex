@@ -19,10 +19,14 @@
  *     are refused by name; an optional argument that is not a usable string is dropped, which is
  *     what "absent" already means to the module.
  *
- * The result shape is pi-beads': `{ content: [{type:"text", text}], details }`, with the model
- * reading `text` and a script reading `details`. For the verbs whose module result is an object,
- * `details` is that object untouched; the ones that return a bare list, id or nothing are wrapped
- * under their own name so an `error` key can never collide with a result field.
+ * The result has three parts, and the split is not decorative. `content` is what the model reads.
+ * `structuredContent` is what a codemode script receives *instead of* the text — pi hands a tool
+ * without an `outputSchema` to scripts as its text, so the schema is declared here and every
+ * result carries both halves. `details` is the host's own render/debug slot, and it holds the same
+ * value. Every verb's data is keyed by the verb that produced it — `{ status: … }`,
+ * `{ "workspace.new": … }` — and every failure is `{ error: message }`, so a script reads one key
+ * whose name it already knows. (`workspace.rm` returns nothing, so its value is the one fact worth
+ * reporting: `{ removed: <dir> }`.)
  */
 import { changed } from "./changed.ts";
 import { commit } from "./commit.ts";
@@ -55,16 +59,26 @@ export const VCS_VERBS = [
 
 export type VcsVerb = (typeof VCS_VERBS)[number];
 
-/** The model-facing text and the structured half, in the shape every pi tool returns. */
-function jsonResult(text: string, details: unknown): {
+/** The one result shape: model text, the host's details slot, and what a script actually receives. */
+type VcsResult = {
   content: { type: "text"; text: string }[];
   details: unknown;
-} {
-  return { content: [{ type: "text", text }], details };
+  structuredContent: unknown;
+};
+
+/**
+ * Both halves of a result, always together.
+ *
+ * `structuredContent` is not optional: a tool that declares `outputSchema` must set it on every
+ * return path, including failures, or a script reading a refusal gets `undefined` and the failure
+ * looks like an empty answer.
+ */
+function jsonResult(text: string, data: unknown): VcsResult {
+  return { content: [{ type: "text", text }], details: data, structuredContent: data };
 }
 
-/** The one shape a failure takes: the message is both what the model reads and what a script sees. */
-function errorResult(message: string): { content: { type: "text"; text: string }[]; details: unknown } {
+/** The one shape a failure takes: the message is what the model reads, and `{ error }` what a script sees. */
+function errorResult(message: string): VcsResult {
   return jsonResult(message, { error: message });
 }
 
@@ -99,7 +113,10 @@ function describeCheckout(state: VcsState): string {
 
 /**
  * `status` as `field: value` lines. The field names are the module's own, so a model that has read
- * a `status` result and a script that reads `details` see the same vocabulary.
+ * a `status` result and a script that reads the structured half see the same vocabulary — with one
+ * exception: the module's `worktree` field is printed as `workspace`, because the model-facing
+ * vocabulary is "isolated workspace copy", never a VCS-specific word for one. `details` keeps the
+ * module's own field name.
  */
 function describeStatus(state: VcsStatus): string {
   return [
@@ -107,7 +124,7 @@ function describeStatus(state: VcsStatus): string {
     `root: ${state.root}`,
     `base: ${state.base}`,
     `dirty: ${state.dirty ? "true" : "false"}`,
-    `worktree: ${state.worktree}`,
+    `workspace: ${state.worktree}`,
     ...(state.branch === undefined ? [] : [`branch: ${state.branch}`]),
     ...state.notices,
   ].join("\n");
@@ -148,6 +165,7 @@ export function registerVcsTool(pi: any): void {
   pi.registerTool({
     name: "vcs",
     exposure: "codemode",
+    outputSchema: { type: "object", additionalProperties: true },
     label: "VCS",
     description:
       "Every version-control question about a checkout, in one tool: which VCS owns a directory " +
@@ -157,7 +175,9 @@ export function registerVcsTool(pi: any): void {
       "isolated workspace copy (`workspace.new`, `workspace.rm`), and committing (`commit`). No " +
       "configuration is needed and no VCS has to be chosen: detection comes from the checkout " +
       "itself, and a jj checkout that is not yet colocated with git is converted once, with the " +
-      "result saying so.",
+      "result saying so. The structured result is keyed by the verb that produced it — " +
+      "`{ status: … }`, `{ changed: … }`, `{ \"workspace.new\": … }` — and a failure is always " +
+      "`{ error: <message> }`.",
     parameters: {
       type: "object",
       properties: {
@@ -176,7 +196,9 @@ export function registerVcsTool(pi: any): void {
           type: "string",
           description:
             "workspace.new: the directory to create the isolated workspace copy at, which must " +
-            "not exist yet. workspace.rm: the workspace to remove. Required by both.",
+            "not exist yet. The copy's dependencies are then installed from its lockfiles (nothing " +
+            "is installed when it has none, and the result says so). workspace.rm: the workspace " +
+            "to remove, which is identified by this path alone. Required by both.",
         },
         from: {
           type: "string",
@@ -187,8 +209,8 @@ export function registerVcsTool(pi: any): void {
         name: {
           type: "string",
           description:
-            "workspace.new: the workspace name (default: the last path segment of dir). It is " +
-            "also the handle workspace.rm uses.",
+            "workspace.new: the workspace name (default: the last path segment of dir). " +
+            "workspace.rm takes no name — it identifies the workspace by dir.",
         },
         message: {
           type: "string",
@@ -209,11 +231,11 @@ export function registerVcsTool(pi: any): void {
         switch (verb) {
           case "detect": {
             const state = await detect(piExec(pi), whereOf(params));
-            return jsonResult(describeCheckout(state), state);
+            return jsonResult(describeCheckout(state), { detect: state });
           }
           case "status": {
             const state = await status(piExec(pi), whereOf(params));
-            return jsonResult(describeStatus(state), state);
+            return jsonResult(describeStatus(state), { status: state });
           }
           case "changed": {
             const where = whereOf(params);
@@ -222,7 +244,7 @@ export function registerVcsTool(pi: any): void {
           }
           case "head": {
             const state = await head(piExec(pi), whereOf(params));
-            return jsonResult(describeHead(state, "head"), state);
+            return jsonResult(describeHead(state, "head"), { head: state });
           }
           case "mergeBase": {
             const id = await mergeBase(piExec(pi), whereOf(params));
@@ -238,12 +260,12 @@ export function registerVcsTool(pi: any): void {
               ...(from === undefined ? {} : { from }),
               ...(name === undefined ? {} : { name }),
             });
-            return jsonResult(describeWorkspace(info), info);
+            return jsonResult(describeWorkspace(info), { "workspace.new": info });
           }
           case "workspace.rm": {
             const dir = required(params?.dir, "workspace.rm", "dir", "the workspace to remove");
             await workspaceRm(piExec(pi), dir);
-            return jsonResult(`removed workspace ${dir}`, { removed: dir });
+            return jsonResult(`removed workspace ${dir}`, { "workspace.rm": { removed: dir } });
           }
           case "commit": {
             const where = whereOf(params);
@@ -260,7 +282,7 @@ export function registerVcsTool(pi: any): void {
               describeHead(made, "committed"),
               ...(made.vcs === "jj" && bookmark !== undefined ? [`bookmark: ${bookmark}`] : []),
             ].join("\n");
-            return jsonResult(text, made);
+            return jsonResult(text, { commit: made });
           }
           default:
             // Unreachable through the schema; a codemode script can still call it, and any other

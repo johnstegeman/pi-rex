@@ -72,7 +72,13 @@ function host(table) {
 async function run(table, params) {
   const { tool, calls } = host(table);
   const result = await tool.execute("call-1", params);
-  return { result, text: result.content[0].text, details: result.details, calls };
+  return {
+    result,
+    text: result.content[0].text,
+    details: result.details,
+    structured: result.structuredContent,
+    calls,
+  };
 }
 
 /** A real, empty directory in `os.tmpdir()`, removed when the test ends. */
@@ -111,6 +117,9 @@ test("the tool is named vcs, is codemode, and its verb enum is exactly VCS_VERBS
   for (const [name, schema] of Object.entries(tool.parameters.properties)) {
     assert.equal(schema.type, "string", `${name} must be a string in the schema`);
   }
+  // Without this declaration pi hands a codemode script the *text* and discards the structured
+  // half, so a script reading `structuredContent` would silently get `undefined` for every verb.
+  assert.deepEqual(tool.outputSchema, { type: "object", additionalProperties: true });
 });
 
 test("the package's default export registers the tool from tool.ts", async () => {
@@ -132,7 +141,7 @@ test("detect routes through the module with where as the directory", async () =>
     { verb: "detect", where: "/r" },
   );
   assert.match(text, /git checkout at \/r/);
-  assert.deepEqual(details, { vcs: "git", root: "/r", colocated: false, notices: [] });
+  assert.deepEqual(details, { detect: { vcs: "git", root: "/r", colocated: false, notices: [] } });
   assert.deepEqual(lines(calls), [JJ_ROOT, GIT_TOPLEVEL]);
   assert.deepEqual(
     calls.map((call) => call.cwd),
@@ -152,9 +161,13 @@ test("status routes through the module and reports the checkout in the text", as
   );
   assert.match(text, /vcs/);
   assert.match(text, /vcs: git/);
-  assert.equal(details.vcs, "git");
-  assert.equal(details.root, "/r");
-  assert.equal(details.dirty, false);
+  assert.equal(details.status.vcs, "git");
+  assert.equal(details.status.root, "/r");
+  assert.equal(details.status.dirty, false);
+  // The model-facing label is `workspace`, never `worktree`: a jj workspace is not a git worktree,
+  // and the prose rule for this package is "isolated workspace copy".
+  assert.match(text, /^workspace: \/r$/m);
+  assert.doesNotMatch(text, /worktree/i);
 });
 
 test("changed routes through the module and lists the paths", async () => {
@@ -182,7 +195,7 @@ test("head routes through the module", async () => {
     verb: "head",
     where: "/r",
   });
-  assert.deepEqual(details, { vcs: "git", id });
+  assert.deepEqual(details, { head: { vcs: "git", id } });
   assert.ok(text.includes(id), `head's id must be in the text: ${text}`);
 });
 
@@ -206,9 +219,9 @@ test("workspace.new routes where, dir, from and name to the create", async (t) =
     jjCheckout({ [`jj workspace add --colocate --name ${name} -r abc123 ${dir}`]: { code: 0 } }),
     { verb: "workspace.new", where: "/r", dir, from: "abc123" },
   );
-  assert.equal(details.path, dir);
-  assert.equal(details.name, name);
-  assert.equal(details.vcs, "jj");
+  assert.equal(details["workspace.new"].path, dir);
+  assert.equal(details["workspace.new"].name, name);
+  assert.equal(details["workspace.new"].vcs, "jj");
   assert.ok(text.includes(dir), `the created workspace's path must be in the text: ${text}`);
 });
 
@@ -222,7 +235,7 @@ test("workspace.new omits from and name when the caller sends something that is 
     jjCheckout({ [`jj workspace add --colocate --name ${name} -r @- ${dir}`]: { code: 0 } }),
     { verb: "workspace.new", where: "/r", dir, from: 42, name: {} },
   );
-  assert.equal(details.name, name);
+  assert.equal(details["workspace.new"].name, name);
 });
 
 test("workspace.rm routes dir to the teardown, and its refusal becomes an error result", async () => {
@@ -257,7 +270,7 @@ test("commit routes where, message and bookmark to the commit", async () => {
     }),
     { verb: "commit", where: "/r", message: "ship it", bookmark: "pi-agent-abc" },
   );
-  assert.equal(details.id, id);
+  assert.equal(details.commit.id, id);
   assert.ok(text.includes(id), `the commit's id must be in the text: ${text}`);
   assert.match(text, /pi-agent-abc/);
 });
@@ -272,9 +285,50 @@ test("commit on git stages, records, and returns the new head", async () => {
     }),
     { verb: "commit", where: "/r", message: "ship it" },
   );
-  assert.equal(details.id, id);
+  assert.equal(details.commit.id, id);
   assert.ok(text.includes(id), `the commit's id must be in the text: ${text}`);
   assert.ok(lines(calls).includes(GIT_ADD));
+});
+
+test("a codemode script reads the same data as structuredContent", async () => {
+  // pi's rule: a tool that declares `outputSchema` has its `structuredContent` handed to scripts
+  // instead of its text. Both must carry the data, because the model reads one and a script reads
+  // the other, and a script that received `undefined` would read a real answer as no answer.
+  const { details, structured, text } = await run(
+    gitCheckout({
+      [GIT_WORKTREES]: { code: 0, stdout: "worktree /r\nHEAD 1111\nbranch refs/heads/main\n" },
+      [GIT_STATUS]: { code: 0, stdout: "" },
+      [GIT_BRANCH]: { code: 0, stdout: "main\n" },
+    }),
+    { verb: "status", where: "/r" },
+  );
+  assert.deepEqual(structured, details);
+  assert.equal(structured.status.vcs, "git");
+  assert.match(text, /vcs: git/);
+});
+
+test("a failed verb carries the failure to a script too", async () => {
+  // The failure path is a return, not a throw, so it must set the structured half as well — the
+  // rule "every return path" is exactly where a structured result goes missing.
+  const { text, details, structured } = await run(gitCheckout(), { verb: "nope", where: "/r" });
+  assert.deepEqual(structured, details);
+  assert.equal(structured.error, text);
+});
+
+test("workspace.rm reports the workspace it removed", async () => {
+  const { text, details } = await run(
+    {
+      [JJ_ROOT]: JJ_ABSENT,
+      [GIT_TOPLEVEL]: { code: 0, stdout: "/w\n" },
+      [GIT_STATUS]: { code: 0, stdout: "" },
+      [GIT_WORKTREES]: { code: 0, stdout: "worktree /primary\nHEAD 1111\nbranch refs/heads/main\n\nworktree /w\nHEAD 1111\nbranch refs/heads/feat\n" },
+      "git --no-optional-locks worktree remove --force /w": { code: 0 },
+      "git --no-optional-locks worktree prune": { code: 0 },
+    },
+    { verb: "workspace.rm", dir: "/w" },
+  );
+  assert.deepEqual(details, { "workspace.rm": { removed: "/w" } });
+  assert.ok(text.includes("/w"), `the removed workspace must be named in the text: ${text}`);
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -282,13 +336,13 @@ test("commit on git stages, records, and returns the new head", async () => {
 // ---------------------------------------------------------------------------------------------
 
 test("an unknown verb returns an error result instead of throwing", async () => {
-  // `land` is the next verb to be added; until then a script that calls it must be told, not
-  // crashed — the same contract every other unknown verb gets.
-  const { result, text, details, calls } = await run(gitCheckout(), { verb: "land", where: "/r" });
+  // A verb that will never exist, so this case keeps testing what it says it does even after `land`
+  // is added in Task 14 (a missing `land` would fail for a different, passing reason).
+  const { result, text, details, calls } = await run(gitCheckout(), { verb: "nope", where: "/r" });
   assert.notEqual(details.error, "");
   assert.equal(typeof details.error, "string");
   assert.equal(text, details.error);
-  assert.match(text, /land/);
+  assert.match(text, /nope/);
   assert.deepEqual(lines(calls), [], "an unknown verb must not run a command");
 });
 
