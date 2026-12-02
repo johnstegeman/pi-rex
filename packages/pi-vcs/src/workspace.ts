@@ -40,7 +40,8 @@
  * stops existing the moment `remove` succeeds, and a command started in a directory that is gone is
  * a spawn failure (127), not a git answer — measured, not assumed.
  *
- * Every git invocation here carries `--no-optional-locks` (through `mutate`, which uses `gitRead`).
+ * Every git invocation here carries `--no-optional-locks` (through `mutate`, which uses `gitRead`);
+ * the jj reads are jj commands, and this module no longer asks git anything about a jj checkout.
  * The mutation invariant holds: every mutating git command is gated on `vcs === "git"`, so in a jj
  * checkout git is read only, and jj does all the mutating — the gate itself lives in `mutate.ts`, in
  * one place, so `commit.ts` cannot spell it differently.
@@ -64,7 +65,7 @@ import { basename, dirname, resolve } from "node:path";
 import { changed } from "./changed.ts";
 import { detect, type Vcs, type VcsState } from "./detect.ts";
 import { VcsError } from "./errors.ts";
-import { gitRead, type Exec } from "./exec.ts";
+import type { Exec } from "./exec.ts";
 import { mutate, unset } from "./mutate.ts";
 import { provisionWorkspace } from "./provision.ts";
 import { readOrFail } from "./read.ts";
@@ -106,8 +107,11 @@ export interface WorkspaceInfo {
 const GIT_WORKTREE_ADD_ARGV = ["worktree", "add", "--detach"];
 const GIT_WORKTREE_REMOVE_ARGV = ["worktree", "remove", "--force"];
 const GIT_WORKTREE_PRUNE_ARGV = ["worktree", "prune"];
-/** `git status --porcelain`: what git considers uncommitted — asked of a jj checkout too, read-only. */
-const GIT_STATUS_ARGV = ["status", "--porcelain"];
+/**
+ * The bookmark(s) at jj's `@`: jj's own answer to "is this checkout *on* a commit, or holding a
+ * diff?", asked of jj because git cannot answer it (see `workingCopyBookmarks`).
+ */
+const JJ_BOOKMARK_AT_ARGV = ["log", "--no-graph", "-r", "@", "-T", 'bookmarks ++ "\\n"'];
 /** git's answer to "the commit the checkout currently holds". */
 const GIT_HEAD = "HEAD";
 
@@ -349,9 +353,10 @@ export async function prune(exec: Exec, cwd: string = process.cwd()): Promise<vo
  * entirely, not merely ignored.
  *
  * The remedy is worded per shape, because "commit first" is the wrong advice for one of them. In a
- * jj checkout `@` **is** a commit, so `jj edit main` reports work as uncommitted while git sees a
- * clean tree — the checkout is on main and nothing would be lost by emptying `@`. `jj new` empties
- * it without copying anything, which is the one command the caller needed to be told.
+ * jj checkout `@` **is** a commit, so in the `jj edit main` shape `jj diff` reports main's own
+ * content as work while nothing would be lost by emptying `@`: the checkout is *on* main, and
+ * `jj new` empties `@` without copying anything. That is the one command that caller needed to be
+ * told, and it is what "commit first" would get wrong — committing there advances main.
  */
 async function assertCleanSource(
   exec: Exec,
@@ -362,13 +367,13 @@ async function assertCleanSource(
   if (from !== undefined) return;
   const dirty = await changed(exec, cwd);
   if (dirty.length === 0) return;
-  const holdsACommit = await holdsACommitRatherThanADiff(exec, state);
+  const onACommit = await workingCopyBookmarks(exec, state);
   throw new VcsError(
     "refusing to create a workspace from a dirty tree: uncommitted work is not copied. " +
-      (holdsACommit
-        ? "Nothing here is uncommitted as git sees it — what jj reported is the commit @ holds, which " +
-          "is jj's normal state where a checkout is *on* a commit: `jj new` empties @ without copying " +
-          "anything, and vcs.commit records it instead. "
+      (onACommit.length > 0
+        ? `Nothing here is a diff: @ carries the bookmark ${onACommit.join(", ")}, which is jj's state ` +
+          "for a checkout that is *on* that commit — `jj new` empties @ without copying anything, and " +
+          "vcs.commit records it instead. "
         : "") +
       "Commit first with the vcs commit verb, or pass an explicit revision in from.",
     "workspace.new",
@@ -376,18 +381,23 @@ async function assertCleanSource(
 }
 
 /**
- * Whether a jj checkout's uncommitted work is a **commit**, not a diff: jj reported paths while git
- * reported nothing uncommitted.
+ * The bookmark(s) jj's `@` carries, or none — which tells "the checkout is *on* this commit" from
+ * "`@` holds this checkout's uncommitted work".
  *
- * Asked only on the refusal path, and best effort on purpose — a git read that fails leaves the
- * sentence out rather than turning a correct refusal into a read error. git is asked rather than jj
- * because the question is what git thinks of this checkout, and it is read through `gitRead` like
- * every other git command here (no lock, and no write).
+ * jj's own answer, and it has to be: a commit a user is *editing* carries its bookmark (`jj edit
+ * main` puts `@` on main, so `@` carries `main`), while a working-copy change carries none. git is
+ * no proxy for that question — with `jj edit main`, git's HEAD is `@-`, so `git status` reports
+ * main's own diff as uncommitted and a git-based test would withhold the `jj new` remedy in exactly
+ * the shape that needs it.
+ *
+ * Asked only on the refusal path, and best effort on purpose: a read that fails leaves the sentence
+ * out rather than turning a correct refusal into a read error.
  */
-async function holdsACommitRatherThanADiff(exec: Exec, state: VcsState): Promise<boolean> {
-  if (state.vcs !== "jj") return false;
-  const seen = await gitRead(exec, state.root, GIT_STATUS_ARGV);
-  return seen.code === 0 && seen.stdout.trim() === "";
+async function workingCopyBookmarks(exec: Exec, state: VcsState): Promise<string[]> {
+  if (state.vcs !== "jj") return [];
+  const seen = await exec("jj", JJ_BOOKMARK_AT_ARGV, { cwd: state.root });
+  if (seen.code !== 0) return [];
+  return seen.stdout.trim().split(/\s+/).filter((name) => name !== "");
 }
 
 /**

@@ -232,7 +232,9 @@ function jjUnusable(where: string, jjRoot: string, probe: ExecResult): VcsError 
   return new VcsError(
     `the jj probe (${command}) exited ${probe.code}${reason(probe)} in ${where}, and ${jjRoot} holds ` +
       "a .jj: this is a jj checkout that jj itself could not read, so detection stopped rather than " +
-      "hand a jj checkout to git, whose writes jj would not see — fix what jj reports above and retry",
+      "hand a jj checkout to git, whose writes jj would not see — fix what jj reports above and retry. " +
+      `If ${jjRoot} is not meant to be a jj checkout at all, run this from a directory outside it, or ` +
+      `remove the stray ${join(jjRoot, ".jj")}`,
     "detect",
   );
 }

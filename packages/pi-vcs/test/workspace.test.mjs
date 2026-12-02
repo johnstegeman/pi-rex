@@ -40,6 +40,8 @@ const JJ_ROOT = "jj workspace root";
 const GIT_TOPLEVEL = "git --no-optional-locks rev-parse --show-toplevel";
 const GIT_WORKTREES = "git --no-optional-locks worktree list --porcelain";
 const GIT_STATUS = "git --no-optional-locks status --porcelain";
+// jj's own answer to "is this checkout *on* a commit, or holding a diff?" — the bookmark(s) at `@`.
+const JJ_BOOKMARK_AT = 'jj log --no-graph -r @ -T bookmarks ++ "\\n"';
 const GIT_PRUNE = "git --no-optional-locks worktree prune";
 const JJ_DIFF = "jj diff --from @- --to @ --name-only";
 // The template text reaches jj with the backslash escapes intact (there is no shell in the way),
@@ -75,16 +77,16 @@ function gitCheckout(root, { dirty = "" } = {}) {
  * A jj checkout at `root`: colocated (so both probes answer the same root), clean unless `dirty`
  * says otherwise, and with git's view of the worktrees at `gitWorktrees`.
  *
- * `gitDirty` is the other half of a jj checkout's dirty question, and it is asked only when the
- * refusal needs it: jj's `@` is a commit, so `jj diff` can report work while `git status` — which
- * sees `@`'s parent — reports nothing uncommitted at all.
+ * `bookmarks` is the other half of a jj checkout's dirty question, and it is asked only when the
+ * refusal needs it: jj's `@` is a commit, so `jj diff` can report work while `@` carries a bookmark —
+ * which is jj's state for "this checkout is *on* that commit" (`jj edit main`), not for a diff.
  */
-function jjCheckout(root, { dirty = "", gitDirty = "", gitWorktrees = [{ path: root }] } = {}) {
+function jjCheckout(root, { dirty = "", bookmarks = "", gitWorktrees = [{ path: root }] } = {}) {
   return {
     [JJ_ROOT]: { code: 0, stdout: `${root}\n` },
     [GIT_TOPLEVEL]: { code: 0, stdout: `${root}\n` },
     [JJ_DIFF]: { code: 0, stdout: dirty },
-    [GIT_STATUS]: { code: 0, stdout: gitDirty },
+    [JJ_BOOKMARK_AT]: { code: 0, stdout: `${bookmarks === "" ? "" : `${bookmarks} `}\n` },
     [GIT_WORKTREES]: { code: 0, stdout: worktrees(gitWorktrees) },
   };
 }
@@ -146,25 +148,30 @@ test("a dirty source checkout is refused, naming commit and from", async (t) => 
   assert.equal(existsSync(parent), false, "a refusal created the workspace's parent directory");
 });
 
-test("a jj refusal says the work is @'s commit when git sees a clean tree", async () => {
+test("a jj refusal says the work is @'s commit when @ carries a bookmark", async () => {
   // `changed()` on jj is `jj diff --from @- --to @`, so a checkout standing *on* a commit (`jj edit
-  // main`) reports work while git — which sees `@`'s parent — reports nothing uncommitted. The
-  // remedy differs: nothing would be lost by emptying `@`, and `jj new` does that without copying
-  // anything. Telling that caller to "commit first" would have them advance main instead.
-  const { exec, calls } = fakeExec(jjCheckout("/w", { dirty: "b.txt\n", gitDirty: "" }));
+  // main`) reports work. The discriminator is asked of **jj**, not git: `@` carrying a bookmark is
+  // exactly "this checkout is on that commit", while a working-copy change carries none. git is no
+  // proxy — with `jj edit main`, git's HEAD is `@-` and `git status` reports main's own diff.
+  const { exec, calls } = fakeExec(jjCheckout("/w", { dirty: "b.txt\n", bookmarks: "main" }));
 
   await assert.rejects(
     () => workspaceNew(exec, { cwd: "/w", dir: "/tmp/x", provision: false }),
     (error) =>
       error instanceof VcsError &&
       /refusing to create a workspace from a dirty tree/.test(error.message) &&
-      /Nothing here is uncommitted as git sees it/.test(error.message) &&
+      /Nothing here is a diff: @ carries the bookmark main/.test(error.message) &&
       /jj new/.test(error.message),
-    "a jj refusal must name the command that empties @",
+    "a jj refusal must name the command that empties @, and the bookmark that makes it the remedy",
   );
   assert.ok(
-    lines(calls).includes(GIT_STATUS),
-    `git's own view must be asked before claiming what is uncommitted: ${lines(calls).join(" | ")}`,
+    lines(calls).includes(JJ_BOOKMARK_AT),
+    `jj's own view must be asked before claiming what @ holds: ${lines(calls).join(" | ")}`,
+  );
+  assert.deepEqual(
+    lines(calls).filter((line) => line === GIT_STATUS),
+    [],
+    "git cannot answer this question, so it must not be asked it",
   );
   assertNoMutation(calls);
 });
@@ -186,7 +193,7 @@ test("the dirty guard runs before the linked-worktree guard", async () => {
   // the checkout — and `git worktree list` is never even read.
   const linked = jjCheckout("/w/feat", {
     dirty: "a.ts\n",
-    gitDirty: "?? a.ts\n",
+    bookmarks: "feat",
     gitWorktrees: [{ path: "/w" }, { path: "/w/feat" }],
   });
   const { exec, calls } = fakeExec(linked);

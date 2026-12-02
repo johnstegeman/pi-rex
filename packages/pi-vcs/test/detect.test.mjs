@@ -433,8 +433,12 @@ test("a jj checkout whose jj probe fails is an error, not a git checkout", async
       // jj's own words, so an old or misconfigured jj is actionable rather than mysterious.
       /Failed to parse config file/.test(error.message) &&
       /holds a \.jj/.test(error.message) &&
+      // And the way out for a directory that was never meant to be jj's: the refusal used to offer
+      // none, so a stray `.jj` (a copied directory, an interrupted `jj init`) blocked a git checkout
+      // below it with nothing to do about it.
+      /remove the stray .*\.jj/.test(error.message) &&
       error.code !== "no-checkout",
-    "a jj checkout jj cannot read must be refused, with jj's own reason",
+    "a jj checkout jj cannot read must be refused, with jj's own reason and a way out",
   );
   assert.deepEqual(lines(calls), [JJ_ROOT], "git must not be probed for a checkout jj owns");
 });
