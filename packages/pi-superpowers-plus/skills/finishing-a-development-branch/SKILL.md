@@ -67,8 +67,11 @@ Read these four fields; do not infer them from the shape of the directory:
 **`root` differs from `base`:** you are in an isolated workspace copy of `base`. Step 7 removes it
 after a merge; `push` and `keep` leave it in place.
 
-**`root` equals `base`:** this is the checkout `main` lives in. There is no copy to remove, and a
-`discard` will refuse rather than delete the checkout you are standing in.
+**`root` equals `base`:** the checkout you are in *is* the base checkout — the one `main` is
+checked out in. There is no copy to remove, and a `discard` will refuse rather than delete the
+checkout you are standing in. A `merge` here can only land the work on a *different* branch: naming
+the branch this checkout already has checked out is refused, because that merge is a no-op that
+would otherwise report success.
 
 **`branch` absent:** nothing names the work. Present the reduced menu in Step 4 — `merge` and `push`
 both need a name, and neither will guess one. The remedy is to record and name the work first:
@@ -84,6 +87,10 @@ const { commit } = await tools.vcs({
 
 `commit.bookmark` is the name to pass as `ref` below; a name already in use comes back with a
 suffix, so take the name that exists.
+
+If the work was **already committed**, do not commit again — a second commit records a second
+commit. Use the name that commit reported (`commit.ref`, or the `ref` on the envelope row that
+reported it) and pass it as `ref`.
 
 ## Step 3: Confirm the Base
 
@@ -147,12 +154,19 @@ const { land, error } = await tools.vcs({
 
 ### Merge
 
-The work is folded into the checkout `main` lives in. Then:
+The work is folded into the checkout `main` lives in — and that checkout may have a branch of its
+own checked out, which the fold needs to land on. Then:
 
 1. Run the project's test suite **in the base checkout**. If it fails, stop, leave the copy and the
    name in place, and investigate — nothing has been pushed, so the merge is local and recoverable.
 2. Once the merged result is green, remove the copy (Step 7).
 3. Tell your human partner what landed and where.
+
+**If the result carries `error`, the merge did not complete** and the base checkout may now be
+mid-merge: a merge in progress, possibly with conflicted paths, which any later fold into it
+refuses. Do not retry the same call and do not land anything else there. Read `vcs.status` in the
+base checkout, report the conflicted paths to your human partner, and finish or abandon that merge
+in the checkout before retrying.
 
 ### Push
 
@@ -164,9 +178,9 @@ If you cannot get them to pass, stop and ask your human partner for advice.
 what the change will be read as, so it is your human partner's to approve: subject from the plan or
 the spec, body for the why and the notable pieces. No heredoc.
 
-The push publishes the commits the copy recorded, exactly as recorded. There is no local squash
-step: when the work needs one commit, the forge squashes it on merge. Do not rewrite the copy's
-history to shape the PR — that step is not one of the four outcomes.
+The push publishes the commits the copy recorded, exactly as recorded. No outcome rewrites history,
+so there is no local squash step: if the PR needs one commit, say so — shaping the history is not
+one of the four outcomes, and neither the copy nor the base checkout is rewritten to do it.
 
 Then open the pull request against the base with the forge's tooling — its CLI if one is available,
 or the creation URL most forges print when you push — following the repository's PR template and
@@ -183,13 +197,18 @@ Report: "Keeping `<name>`. The copy is at `<root>`." Nothing is merged, pushed o
 This path exists only as a response to an explicit request to throw the work away. Confirm first:
 
 ```
-This will permanently delete:
-- <name>
-- All commits it holds: <commit-list>
+This will remove:
 - The workspace copy at <root>
+- Any uncommitted work in it — the tool refuses a copy that still holds some
+
+<named>: <name>, and the commits it holds, stay in the repository; removing the copy does not
+delete them.
 
 Type 'discard' to confirm.
 ```
+
+When the copy's work was never named, say that instead of the last line: those commits become
+unreachable once the copy is gone, and that is the only case where discarding loses the work.
 
 Wait for that exact confirmation. When it arrives, land the outcome:
 

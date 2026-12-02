@@ -24,8 +24,9 @@ Two shapes decide the menu, not the other way round:
 
 - `root` differs from `base`: the work is in an isolated workspace copy, and Step 7 removes it after
   a merge.
-- `root` equals `base`: the work is in the checkout `main` lives in, there is no copy to remove, and
-  a `discard` refuses.
+- `root` equals `base`: the checkout you are in *is* the base checkout, there is no copy to remove,
+  and a `discard` refuses. A `merge` there lands on a different branch or is refused: naming the
+  branch the checkout already has checked out is a no-op, and the tool says so instead of merging it.
 
-The PR has one shape here: publish the commits the copy recorded and let the forge squash on merge.
-There is no local rewrite step in any outcome.
+No outcome rewrites history: a `push` publishes the commits the copy recorded, exactly as recorded.
+If the work needs one commit for the PR, say so — a local rewrite is not one of the four outcomes.
