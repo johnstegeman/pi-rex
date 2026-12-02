@@ -85,7 +85,10 @@ test("review stage: file-scoped package whose two ends are real ids, never a she
   assert.match(src, /const \{ head \} = await tools\.vcs\(\{ verb: "head", where: "' \+ item\.workspace \+ '" \}\)/);
   // every interpolated path is single-quoted (reviewPackage, taskBeadId, baseSha,
   // each file) so spaces cannot split the child's bash command
-  assert.match(src, /'" \+ item\.baseSha \+ "'/);
+  // The placeholder is pinned, not merely "some quote": replacing the operand
+  // with the literal HEAD must fail this test (mutation-checked), because a
+  // detached copy's HEAD is not the task's range.
+  assert.match(src, /'" \+ item\.baseSha \+ "' <head\.id> -- "/);
   assert.match(src, /\.map\(\(f\) => "'" \+ f \+ "'"\)\.join\(' '\)/);
   // the reviewPackage operand must stay quoted too — unquoting it would let a
   // spaced path split the child's bash command
@@ -132,6 +135,10 @@ test("implementer discipline: the copy replaces the shared branch, and commits g
   // What replaced it: the workspace, its base, and the module's commit verb.
   assert.match(src, /'Your workspace is ' \+ item\.workspace \+ ' — an isolated copy/);
   assert.match(src, /tools\.vcs\(\{ verb: "commit", where: "' \+ item\.workspace \+ '", message: /);
+  // A copy is torn down, so an unnamed commit is unreachable work: the prompt
+  // must ask for the ref and the schema must carry it back to the envelope.
+  assert.match(src, /bookmark: "sdd-' \+ item\.taskBeadId \+ '"/);
+  assert.match(src, /ref: \{ type: 'string' \}/);
   assert.match(src, /Never merge, rebase, or push\./);
   assert.ok(src.includes("never touch another item\\'s workspace"));
 });
@@ -299,7 +306,7 @@ test("behavior: every item works and is gated in its own copy, and the envelope 
       const id = label.slice("implement:".length)
       // The implementer reads the tip back from the module and reports it; the
       // envelope carries it so the controller can base the next wave on it.
-      return { status: "done", reportFile: "/r/" + id + "-report.md", head: "tip-" + id }
+      return { status: "done", reportFile: "/r/" + id + "-report.md", head: "tip-" + id, ref: "sdd-" + id }
     }
     if (label.startsWith("review:")) return { specCompliant: true, issues: [], assessment: "ok" }
     return null
@@ -324,7 +331,8 @@ test("behavior: every item works and is gated in its own copy, and the envelope 
   const reviewA = prompts.find((p) => p.label === "review:a")
   assert.ok(reviewA.prompt.includes("/ws/a"), "the reviewer must be told which copy holds the task's commits")
   assert.ok(reviewA.prompt.includes('where: "/ws/a"'), "the reviewer is told which copy to read the tip from")
-  assert.ok(!reviewA.prompt.includes("HEAD)") && !reviewA.prompt.includes("$(HEAD"), "no shell-resolved tip")
+  assert.ok(reviewA.prompt.includes("<head.id> --"), "the range's tip is the placeholder for the id the module returns")
+  assert.ok(!/ HEAD --/.test(reviewA.prompt), "no literal HEAD may end the range")
 
   // The gate handed to the framework runs where the framework stands — the
   // controller's checkout — so it must carry the cd, or it tests the wrong tree.
@@ -332,10 +340,10 @@ test("behavior: every item works and is gated in its own copy, and the envelope 
   assert.equal(gates.find((g) => g.label === "implement:b").gate, undefined, "an item with no declared gate passes none")
 
   assert.deepEqual(
-    result.wave.map((w) => [w.taskBeadId, w.workspace, w.baseSha, w.head]),
+    result.wave.map((w) => [w.taskBeadId, w.workspace, w.baseSha, w.head, w.ref]),
     [
-      ["a", "/ws/a", "b", "tip-a"],
-      ["b", "/ws/b", "b", "tip-b"],
+      ["a", "/ws/a", "b", "tip-a", "sdd-a"],
+      ["b", "/ws/b", "b", "tip-b", "sdd-b"],
     ],
   )
 })
@@ -355,6 +363,21 @@ test("behavior: needs_context short-circuits review", async () => {
   assert.equal(entry.skipped, true);
   assert.ok(!('spec' in entry), 'needs_context entry must carry no spec');
   assert.equal(reviewCalls.length, 0, 'review agent must never be called for the short-circuited item');
+})
+
+test("behavior: an item with no workspace is invalid-args and never reaches a child", async () => {
+  // files is populated on purpose: this case exercises the workspace/baseSha
+  // guards, not the files one, and the child must not be spawned at all.
+  const agent = async () => { throw new Error("must not be called") }
+  const result = await runWorkflow(src, {
+    args: { wave: [{ taskBeadId: "a", files: ["f1"] }], base: "b", reportDir: "/r", gateBeadId: "g", reviewPackage: "/rp" },
+    agent,
+  })
+  const entry = result.wave[0]
+  assert.equal(entry.status, "invalid-args")
+  assert.match(entry.reason, /workspace must be a non-empty string/)
+  assert.equal(entry.skipped, true)
+  assert.ok(!("spec" in entry), "no review may run on a malformed item")
 })
 
 test("behavior: invalid-args reason survives", async () => {

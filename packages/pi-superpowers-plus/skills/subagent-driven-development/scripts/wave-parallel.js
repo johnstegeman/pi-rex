@@ -62,6 +62,7 @@ const IMPLEMENT_RESULT_SCHEMA = {
     status: { enum: ['done', 'done_with_concerns', 'needs_context', 'blocked'] },
     commits: { type: 'string' },
     head: { type: 'string' },
+    ref: { type: 'string' },
     testSummary: { type: 'string' },
     coveringTestCommand: { type: 'string' },
     concerns: { type: 'string' },
@@ -108,12 +109,12 @@ const implementPrompt = (item) => [
   BEADS_GUARDRAIL_IMPL,
   '',
   'Your workspace is ' + item.workspace + ' — an isolated copy of the repository for this task alone, created from ' + item.baseSha + ' before you started. Your shell opens in the controller\'s checkout, so cd into your workspace first and run every command there; keep every change inside it, and never touch another item\'s workspace (every item in this wave has its own copy, so a stray write lands in someone else\'s task).',
-  'Commit your work through the vcs tool when it is done — from a codemode script: const { commit } = await tools.vcs({ verb: "commit", where: "' + item.workspace + '", message: "feat(<scope>): <what> (' + item.taskBeadId + ')" }). The message names the bead, and commit.id is the head your report returns. Never merge, rebase, or push.',
+  'Commit your work through the vcs tool when it is done — from a codemode script: const { commit } = await tools.vcs({ verb: "commit", where: "' + item.workspace + '", message: "feat(<scope>): <what> (' + item.taskBeadId + ')", bookmark: "sdd-' + item.taskBeadId + '" }). The message names the bead, commit.id is the head your report returns, and commit.ref is the name that keeps this work reachable after your copy is torn down — it is what the controller folds, so a commit without it is a commit nobody can find. Never merge, rebase, or push.',
   ...(item.gate
     ? ['Covering-test command (must pass before you report done):', '', '  ' + scopedCommand(item, item.gate)]
     : ['There is no declared gate; report the covering tests you ran with their output.']),
   '',
-  'Return the IMPLEMENT_RESULT schema object: status (done | done_with_concerns | needs_context | blocked), commits, head (the commit id the vcs tool reported for the commit you made), testSummary, coveringTestCommand, concerns, reportFile.',
+  'Return the IMPLEMENT_RESULT schema object: status (done | done_with_concerns | needs_context | blocked), commits, head (the commit id the vcs tool reported for the commit you made), ref (the commit.ref it returned — the name that keeps the work reachable), testSummary, coveringTestCommand, concerns, reportFile.',
 ].join('\n')
 
 const reviewPrompt = (item) => [
@@ -133,7 +134,7 @@ const reviewPrompt = (item) => [
   // the package needs no shell substitution and cannot resolve in the wrong tree.
   '  ' + "'" + ARGS.reviewPackage + "' '" + item.taskBeadId + "' '" + item.baseSha + "' <head.id> -- " + (item.files ?? []).map((f) => "'" + f + "'").join(' '),
   "Both ids are commits in the repository you stand in (the copy shares it), so the package script's plain read resolves them. If it reports '0 commit(s)', the implementer committed nothing: say so in your assessment and set specCompliant to false — never verdict an empty diff.",
-  "Read the printed diff file once — it is scoped to this task's files. It can still be large: check its line count first, and when it exceeds 600 lines read the stat summary before the diff and then take the diff in 400-line slices (read with offset/limit), never re-reading a slice you already have. Do not re-run git commands beyond building the package. Your review is READ-ONLY: do not mutate the working tree, the index, HEAD, or branch state.",
+  "Read the printed diff file once — it is scoped to this task's files. It can still be large: check its line count first, and when it exceeds 600 lines read the stat summary before the diff and then take the diff in 400-line slices (read with offset/limit), never re-reading a slice you already have. Do not re-run any VCS command beyond building the package. Your review is READ-ONLY: do not mutate the working tree, the index, HEAD, or branch state.",
   '',
   "Read the implementer's report: " + (ARGS.reportDir ?? '.') + '/' + item.taskBeadId + '-report.md',
   '',

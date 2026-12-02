@@ -7,8 +7,8 @@
 # Usage: review-package SLUG BASE HEAD [OUTFILE] [-- FILE...]
 #   A trailing '-- <files...>' scopes the stat and diff to those paths —
 #   wave-parallel (wave-parallel.js) uses this so a task's review shows only
-#   its own files when implementers commit concurrently on one branch. The
-#   commit list stays unfiltered for context.
+#   its own files, whichever copy committed them. The commit list stays
+#   unfiltered for context.
 # Default OUTFILE: <repo-root>/.superpowers/sdd/<slug>/review-<base7>..<head7>.diff
 set -euo pipefail
 

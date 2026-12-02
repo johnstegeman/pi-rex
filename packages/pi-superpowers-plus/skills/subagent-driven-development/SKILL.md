@@ -62,7 +62,7 @@ digraph when_to_use {
 
 > **Read now:** [reference/subagent-workflows.md](reference/subagent-workflows.md) — SubagentWorkflow batch semantics, wave-parallel implementation, the context budget, and the absent-workflow fallback. Read before dispatching a wave or any workflow.
 
-For plans with several ready, INDEPENDENT tasks, waves of PAIRWISE-DISJOINT file sets may run on the workflow (`scripts/wave-parallel.js`); if `SubagentWorkflow` is absent, the sequential Agent loop is unchanged — never emulate a wave with parallel `Agent` calls.
+For plans with several ready, INDEPENDENT tasks, waves of PAIRWISE-DISJOINT file sets may run on the workflow (`scripts/wave-parallel.js`) — each item in its own isolated copy, `workspace` + `baseSha` per item; if `SubagentWorkflow` is absent, the sequential Agent loop is unchanged — never emulate a wave with parallel `Agent` calls.
 
 ## The Process
 
