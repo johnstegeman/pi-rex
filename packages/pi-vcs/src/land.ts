@@ -19,18 +19,25 @@
  * branch: with `ref` set, the named tip — the branch or bookmark `commit` reported as `ref`, which
  * may carry a suffix — is folded into the directory `main` lives in (`status.base`), never into the
  * copy it came from. On git that is a merge, run where `main` is checked out (a bare repository has
- * no work tree for a merge to run in — this repo's own shape). On jj it is a rebase plus a fresh
- * working copy, because jj has no merge: the tip is rebased onto the commit the base checkout is
- * **on** — the accumulated tip of the previous folds, which is what makes the second item of a wave
- * land *on top of* the first instead of replacing it — and the base checkout's own working copy is
- * then replaced by an empty commit on the folded tip, which is jj's "this checkout is on main"
- * state. No commit of the base's is ever rewritten, and the bookmark that pointed at the old head
- * moves with the work, exactly as git's branch does.
+ * no work tree for a merge to run in — this repo's own shape). On jj it is a merge too: the tip is
+ * merged into the commit the base checkout is **on** — the accumulated tip of the previous folds,
+ * which is what makes the second item of a wave land *on top of* the first instead of replacing it —
+ * the bookmarks that were on the base's head move onto that fold commit, and the base checkout's
+ * working copy is then replaced by an empty commit on it, which is jj's "this checkout is on main"
+ * state. Neither VCS rewrites a commit, so the id an implementer's `commit` reported stays valid.
+ *
+ * **A fold advances the base's own names, and only those.** Easy to say and hard to get right: jj has
+ * no notion of a current bookmark (`jj help -k bookmarks`: "There is currently no concept of an
+ * active/current/checked-out bookmark"), so "which bookmark is this checkout on" is not a question
+ * jj answers. What the fold can do is leave the question unasked — a fold is a *merge*, so the head
+ * it lands on carries no item's bookmark at all (see `JJ_FOLD_ARGV`), and the names read off that
+ * head are the base's own by construction.
  *
  * **git mutates only in a git checkout.** Every write goes through `mutate`, so a jj checkout never
- * runs a mutating git command: its fold is `jj rebase`, its push is `jj git push`. That is the
- * package's invariant, and this verb is where breaking it would be most tempting (git can merge,
- * jj cannot) and most damaging (a `git merge` inside a colocated checkout records the work twice).
+ * runs a mutating git command: its fold is `jj new`, its push is `jj git push`. That is the package's
+ * invariant, and this verb is where breaking it would be most tempting (git merges, and a jj fold
+ * merges too — in its own spelling) and most damaging (a `git merge` inside a colocated checkout
+ * records the work twice).
  *
  * `discard` is a teardown and nothing more: it removes the isolated copy, through `workspaceRm`, so
  * the "forget, then remove the directory" order is the one already tested there — except for the
@@ -88,36 +95,50 @@ const GIT_MERGE_ARGV = (ref: string): string[] => ["merge", "--no-edit", ref];
 const GIT_PUSH_ARGV = (ref: string): string[] => ["push", "-u", "origin", ref];
 
 /**
- * jj's fold, in two steps, in two directories — both measured on jj 0.47.1, because the obvious
- * single-workspace spelling leaves the copy unusable.
+ * jj's fold: a **merge commit**, the same thing `git merge --no-edit <ref>` makes, run in the base
+ * checkout.
  *
- * `-s` (the named tip **and its descendants**) is deliberate: the copy's own working-copy commit is
- * a descendant of the tip, so it has to come along, and `-r` would leave it sitting on a rewritten
- * parent. Running that command **in the copy** is the other half: jj updates the working copy of
- * whichever workspace the command runs in, so the copy is still readable (and still removable)
- * afterwards. Run from the base checkout instead, the same rebase marks the copy's working copy
- * stale — "Error: The working copy is stale (not updated since operation …)" on every later command
- * there — which is exactly the state a fold must not leave behind.
+ * `jj new <destination> <ref>` creates a commit with both as parents and jj's merge of their trees.
+ * It used to be `jj rebase -s <ref> -d <destination>`, run inside the copy, and both of the measured
+ * differences are why it is a merge now:
  *
- * The destination is the commit the base checkout is **on**, read as an id before the first command
- * because it cannot be spelled `@-`: the two commands run in different directories.
+ *   - a rebase **rewrites** the folded item's commit, so the id its implementer reported goes stale
+ *     and the bookmark it named travels to the rewritten copy. A merge touches no commit: the item
+ *     keeps the id it reported, its copy keeps the working copy it was working in (so it stays
+ *     readable and removable with no stale-working-copy dance), and the fold is one new commit whose
+ *     parents are the base's head and the item.
+ *   - a rebase leaves the item's bookmark on the commit the base's head becomes, so that head then
+ *     carries **two kinds** of name — the base's own bookmark and the item's — and the next fold
+ *     cannot tell them apart: jj has no notion of a current bookmark, and a re-read of the
+ *     destination still shows the earlier items' names (measured on jj 0.47.1: after folding item-b
+ *     onto item-a's commit, the names at item-a's commit are still `item-a main`). So "advance the
+ *     bookmarks on the base's head" moved every earlier item's ref onto the last item's commit, which
+ *     is wrong — each `commit.ref` an implementer reported has to keep naming that item's own commit.
+ *     A merge leaves that head carrying only the base's own bookmarks, which is what makes the rule
+ *     literally right.
+ *
+ * `-m` describes the fold commit (`fold <ref>`) instead of leaving "(no description set)" in the
+ * base's history — the information git's own "Merge branch '<ref>'" carries.
  */
-const JJ_FOLD_ARGV = (ref: string, destination: string): string[] => ["rebase", "-s", ref, "-d", destination];
+const JJ_FOLD_ARGV = (ref: string, destination: string): string[] => ["new", destination, ref, "-m", `fold ${ref}`];
 /**
- * The second step, run **in the base checkout**: its working copy becomes an empty commit on the
- * folded tip.
+ * Settling the base checkout, run **in the base checkout** and **after** the bookmark advance: its
+ * working copy becomes an empty commit on the folded work.
  *
- * `jj new`, not `jj rebase -d <ref>` — measured on jj 0.47.1, and the difference is the whole bug
- * this step replaced. `jj rebase -d` **rewrites** the commit the base checkout's working copy holds,
- * which is harmless when `@` is an empty working-copy commit and destructive when it is not: in the
- * jj-idiomatic "I am on main" shape (`jj edit main`) the working copy *is* main, so rebasing it
- * rewrote main's own commit, moved the bookmark to the rewritten copy, and left the checkout dirty.
- * `jj new` rewrites nothing: it puts a fresh empty commit on top of the folded tip (abandoning the
- * empty working-copy commit it replaces), which is exactly the state `jj` keeps a checkout in, and
- * it leaves the pre-fold head as the fold's parent — and `git status --porcelain` in the base
- * checkout empty, because git's view of it is the folded tip.
+ * After the bookmark step on purpose: the fold commit is the working-copy commit while it is being
+ * made, so naming it with the base's own bookmark before the working copy moves on is what keeps
+ * "the bookmark points at the fold" true of the same command sequence that reports it — and a fold
+ * whose item carried no change is then a fold commit a name holds, not one that only the working
+ * copy remembered.
+ *
+ * `jj new` with no revision, and not `jj new <folded>`: the fold commit must stay in the history it
+ * was made in, and it carries the description the fold gave it (`fold <ref>`) either way.
+ *
+ * The result is exactly the state jj keeps a checkout in — an empty `@` on top of the work — and
+ * `git status --porcelain` in the base checkout empty, because git's HEAD is the bookmark, which now
+ * points at the fold.
  */
-const JJ_FOLLOW_ARGV = (ref: string): string[] => ["new", ref];
+const JJ_FOLLOW_ARGV = ["new"];
 const JJ_PUSH_ARGV = (ref: string): string[] => ["git", "push", "-b", ref];
 
 /**
@@ -238,8 +259,8 @@ export async function land(exec: Exec, opts: LandOptions): Promise<string> {
         });
         return `merged ${folded} into the base checkout at ${target.path}`;
       }
-      // Nothing to fold when the copy *is* the base checkout: jj has no merge, so both commands
-      // would be no-ops that exit 0 and the verb would report a fold that never happened. git
+      // Nothing to fold when the copy *is* the base checkout: a merge of a checkout with itself is
+      // a commit that changes nothing, and the verb would report a fold that never happened. git
       // refuses the same shape by name (`assertNotOwnBranch`) and by id (`assertLands`); this is
       // their jj counterpart, and it has to be a directory comparison because a jj fold names no
       // branch of the target to compare against.
@@ -254,55 +275,58 @@ export async function land(exec: Exec, opts: LandOptions): Promise<string> {
       // needs it to tell the work's own commit from the base's (`tipName`).
       const base = await foldBase(exec, state.base);
       const folded = named(ref ?? (await tipName(exec, state, base.destination)), "merge", opts.where, state.vcs);
-      // A jj fold names the commit twice, and the first rebase rewrites it: a raw commit id would
-      // leave the base checkout sitting on the pre-rebase copy while the name moved on.
+      // A fold names work by the name its implementer reported, so a raw commit id is refused: it is
+      // not a name that report can carry, and the base checkout's bookmark is advanced onto named
+      // work. (A merge rewrites nothing, so the command itself would accept an id — this is a policy
+      // about what `ref` means, not a limit of the fold.)
       if (COMMIT_ID.test(folded)) {
         throw new VcsError(
-          `land merge: ${folded} is a commit id, and a jj fold rebases the commit it names — pass ` +
-            "the bookmark name that points at it (the ref vcs commit reports); nothing was merged",
+          `land merge: ${folded} is a commit id, and a fold names the work by its bookmark — pass ` +
+            "the name that points at it (the ref vcs commit reports); nothing was merged",
           "land",
         );
       }
       await assertJjLands(exec, state.base, folded, base);
-      // The bookmarks to advance are read before anything mutates, so a failed read is a refusal
-      // rather than a half-done fold. Which names they are is #8's whole rule: the work moves the
-      // names that were on the head it landed on, exactly as git's checked-out branch advances.
+      // The names the fold advances are read before anything mutates, so a failed read is a refusal
+      // rather than a half-done fold. They are the base's own, and the fold being a merge is what
+      // keeps that true: no item's bookmark ever lands on the head a later fold reads (JJ_FOLD_ARGV).
       const advancing = await bookmarksAt(exec, state.base, base.destination);
       await mutate(exec, {
         vcs: "jj",
-        root: state.root,
+        root: state.base,
         argv: JJ_FOLD_ARGV(folded, base.destination),
         verb: "land",
         failure:
-          `${folded} was not rebased onto ${base.destination}; nothing was folded, and the copy at ` +
-          `${state.root} is still on the commit it was on`,
-      });
-      await mutate(exec, {
-        vcs: "jj",
-        root: state.base,
-        argv: JJ_FOLLOW_ARGV(folded),
-        verb: "land",
-        failure:
-          `${folded} is now on top of ${base.destination}, but the base checkout at ${state.base} ` +
-          "did not move onto it; run jj new from the base checkout before reading head",
+          `${folded} was not merged into ${base.destination}; nothing was folded, and the base ` +
+          `checkout at ${state.base} is still on the commit it was on`,
       });
       if (advancing.length > 0) {
         await mutate(exec, {
           vcs: "jj",
           root: state.base,
-          argv: JJ_BOOKMARK_SET_ARGV(advancing, folded),
+          argv: JJ_BOOKMARK_SET_ARGV(advancing, "@"),
           verb: "land",
           failure:
-            `the work landed at ${folded}, but ${advancing.join(", ")} was not moved onto it; the ` +
-            "bookmark still points at the commit the base checkout was on",
+            `the work was merged into ${state.base}, but ${advancing.join(", ")} was not moved onto ` +
+            "it; the bookmark still points at the commit the base checkout was on",
         });
       }
+      await mutate(exec, {
+        vcs: "jj",
+        root: state.base,
+        argv: JJ_FOLLOW_ARGV,
+        verb: "land",
+        failure:
+          `the work is merged into ${state.base}, but its working copy did not move onto it; run ` +
+          "jj new from the base checkout before reading head",
+      });
       return (
-        `folded ${folded} onto the base checkout at ${state.base} with jj rebase` +
+        `merged ${folded} into the base checkout at ${state.base} with a jj merge` +
         (advancing.length > 0
-          ? `; ${advancing.join(", ")} now points at it, so the base checkout is on the landed work`
-          : "; no bookmark pointed at the base checkout's head, so the work sits on the base " +
-            `checkout's @ and ${folded} is the only name that holds it`)
+          ? `; ${advancing.join(", ")} now ${advancing.length === 1 ? "points" : "point"} at it, so ` +
+            "the base checkout is on the landed work"
+          : "; no bookmark pointed at the base checkout's head, so the base checkout's @ is an " +
+            `empty commit on top of it and ${folded} is the only name that holds the work`)
       );
     }
 
@@ -472,10 +496,9 @@ function branchNameOf(entry: Listed): string | undefined {
  * `head()` answers `@-` by design, and that is the right destination only when `@` is an *empty*
  * working-copy commit — jj's ordinary state, where `@-` is the last real commit. In the
  * jj-idiomatic "I am on main" shape (`jj edit main`) `@` **is** main, so `@-` is main's *parent*:
- * folding onto it rebased the item beside main, and the follow-up rebase then rewrote main's own
- * commit, moved its bookmark onto the rewrite and left the checkout dirty — a fold that reported
- * success and landed the work in the wrong place. So the destination is the commit the checkout is
- * on: `@` when it holds a commit, `@-` when `@` is only the working copy.
+ * folding onto it put the item beside main instead of on top of it, for a fold that reported success
+ * and landed the work in the wrong place. So the destination is the commit the checkout is on: `@`
+ * when it holds a commit, `@-` when `@` is only the working copy.
  *
  * `at` is `@`'s own id, kept because a ref that resolves to it has nothing to land.
  */
@@ -513,10 +536,9 @@ async function commitAt(exec: Exec, dir: string, rev: string): Promise<{ id: str
 /**
  * Refuse a jj fold that would do nothing — git's identity guards, in the terms jj has.
  *
- * A jj rebase onto the ref's own base, or onto the ref itself, answers "Nothing changed" and exits
- * **0**, so no exit code distinguishes a no-op fold from a real one. git is guarded twice against
- * exactly that failure (`assertNotOwnBranch` by name, `assertLands` by ancestry); this is the jj
- * half:
+ * A merge of the ref with itself, or of work already in the destination, exits **0** and changes
+ * nothing a report could honestly call a fold. git is guarded twice against exactly that failure
+ * (`assertNotOwnBranch` by name, `assertLands` by ancestry); this is the jj half:
  *
  *   - the ref resolves to the commit the base checkout's working copy is on, or to the commit the
  *     base checkout is on — `land merge` in a checkout there is no second copy of;
@@ -528,7 +550,7 @@ async function assertJjLands(exec: Exec, base: string, folded: string, fold: Fol
   if (tip.id === fold.at || tip.id === fold.destination) {
     throw new VcsError(
       `land merge: ${folded} (${tip.id}) is the commit the base checkout at ${base} is on, so ` +
-        "rebasing it onto itself reports success and there is nothing to land. Nothing was folded: " +
+        "merging it into itself reports success and there is nothing to land. Nothing was folded: " +
         `pass the name of work that is not already in ${base}`,
       "land",
     );
@@ -551,8 +573,9 @@ async function assertJjLands(exec: Exec, base: string, folded: string, fold: Fol
  * The bookmarks on one commit: the names a fold advances onto the work it just landed.
  *
  * Read before anything mutates, because these are the names the result promises to have moved, and
- * a read that fails after the rebase has already happened would leave a landed fold claiming it
- * moved nothing.
+ * a read that fails after the merge has already happened would leave a landed fold claiming it moved
+ * nothing. They are the base's own names and nothing else: a fold lands as a merge, so an item's
+ * bookmark never sits on the head this read is taken from (JJ_FOLD_ARGV).
  */
 async function bookmarksAt(exec: Exec, dir: string, rev: string): Promise<string[]> {
   const result = await readOrFail(exec, "jj", dir, JJ_NAMED_REV_ARGV(rev), {

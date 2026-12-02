@@ -344,13 +344,17 @@ test("land refuses the no-op fold in a plain clone, for every spelling, and leav
   assert.equal((await must(plain, ["git", "status", "--porcelain"], "status")).trim(), "");
 });
 
-test("land folds two sibling copies into a jj workspace's primary, and both copies stay readable", async (t) => {
+test("land folds three sibling copies into a jj workspace's primary, and every item keeps its own name", async (t) => {
   if (!jj.available) {
     console.log("SKIP: jj not installed - install jj >= 0.47 to run the jj fold");
     t.skip("jj not installed");
     return;
   }
 
+  // Three items, because two cannot see the failure this pins: the fold advances the base's own
+  // bookmark(s) onto the work it landed, and a fold that advanced *every* name on the base's head
+  // would take item-a's ref along to item-b's commit and then to item-c's — the "`commit.ref` is
+  // the name to fold" contract silently broken, while every file still lands and nothing is lost.
   const tmp = mkdtempSync(join(TMP, "pi-vcs-land-jj-"));
   t.after(() => rmSync(tmp, { recursive: true, force: true }));
 
@@ -362,35 +366,46 @@ test("land folds two sibling copies into a jj workspace's primary, and both copi
   await must(base, ["jj", "bookmark", "set", "main", "-r", "@-"], "main bookmark");
 
   const copies = [];
-  for (const [index, name] of ["w1", "w2"].entries()) {
+  /** Each item's own commit, as its own ref resolved to it before the fold: a fold may not move it. */
+  const ownCommit = {};
+  for (const [index, name] of ["w1", "w2", "w3"].entries()) {
     const dir = join(tmp, name);
     await must(base, ["jj", "workspace", "add", "--colocate", "--name", name, dir], `workspace ${name}`);
-    const file = index === 0 ? "b.txt" : "c.txt";
-    writeFileSync(join(dir, file), `${name}\n`);
-    await must(dir, ["jj", "commit", "-m", `item-${"ab"[index]}`], `commit in ${name}`);
+    writeFileSync(join(dir, `${"bcd"[index]}.txt`), `${name}\n`);
+    await must(dir, ["jj", "commit", "-m", `item-${"abc"[index]}`], `commit in ${name}`);
     // The name `commit`'s bookmark option sets: at `@-`, the commit the work is in.
-    await must(dir, ["jj", "bookmark", "set", `item-${"ab"[index]}`, "-r", "@-"], `bookmark in ${name}`);
+    await must(dir, ["jj", "bookmark", "set", `item-${"abc"[index]}`, "-r", "@-"], `bookmark in ${name}`);
+    ownCommit[`item-${"abc"[index]}`] = await jjLine(base, `item-${"abc"[index]}`, "commit_id");
     copies.push(dir);
   }
 
   for (const [index, copy] of copies.entries()) {
+    const item = `item-${"abc"[index]}`;
     // No `ref`: the fallback must find the bookmark the copy's commit carries, at `@-`.
     const summary = await land(nodeExec, { where: copy, outcome: "merge", confirm: true });
-    assert.match(summary, /folded item-[ab] onto the base checkout/, summary);
-    // The item's own tip is what the base now holds: the fold accumulated.
-    const head = await must(base, ["jj", "log", "--no-graph", "-r", "@-", "-T", 'description.first_line() ++ "\\n"'], "base head");
-    assert.equal(head.trim(), `item-${"ab"[index]}`);
+    assert.match(summary, /merged item-[abc] into the base checkout/, summary);
+    // The fold commit is what the base now holds, and the item is one of its parents: the fold
+    // accumulated instead of replacing.
+    assert.equal((await must(base, ["jj", "log", "--no-graph", "-r", "@-", "-T",
+      'description.first_line()'], "base head")).trim(), `fold ${item}`);
     // And `main` moved with the work, as git's checked-out branch does — a fold that left the
     // bookmark behind would make `jj new main` abandon the item the wave had just landed.
     assert.equal((await must(base, ["jj", "log", "--no-graph", "-r", "main", "-T", "commit_id"], "main's id")).trim(),
       (await must(base, ["jj", "log", "--no-graph", "-r", "@-", "-T", "commit_id"], "base head id")).trim(),
-      `main must point at the folded tip after item-${"ab"[index]}`);
+      `main must point at the folded tip after ${item}`);
     assert.equal((await must(base, ["git", "status", "--porcelain"], "base status")).trim(), "",
       "the base checkout must be clean after a fold");
+    // Every item folded so far still names its **own** commit. This is the assertion that catches
+    // a fold advancing the item refs along with the base's bookmark.
+    for (const folded of Object.keys(ownCommit).slice(0, index + 1)) {
+      assert.equal((await must(base, ["jj", "log", "--no-graph", "-r", folded, "-T", "commit_id"], `${folded}'s id`)).trim(),
+        ownCommit[folded],
+        `${folded} must still name its own commit after the fold of ${item}`);
+    }
   }
 
   const shown = await must(base, ["ls", "-1"], "primary contents");
-  assert.deepEqual(shown.split("\n").filter((line) => line !== "").sort(), ["a.txt", "b.txt", "c.txt"]);
+  assert.deepEqual(shown.split("\n").filter((line) => line !== "").sort(), ["a.txt", "b.txt", "c.txt", "d.txt"]);
 
   for (const copy of copies) {
     const after = await status(nodeExec, copy);
@@ -438,23 +453,30 @@ test("land folds a jj item into the commit the base checkout is on, without rewr
   await must(copy, ["jj", "commit", "-m", "item-a"], "item commit");
   await must(copy, ["jj", "bookmark", "set", "item-a", "-r", "@-"], "item bookmark");
 
+  const itemId = await jjLine(base, "item-a", "commit_id");
   const summary = await land(nodeExec, { where: copy, outcome: "merge", confirm: true });
-  assert.match(summary, /folded item-a onto the base checkout/, summary);
+  assert.match(summary, /merged item-a into the base checkout/, summary);
   assert.match(summary, /main now points at it/, "the result must say the bookmark moved with the work");
 
   // main's own commit was not rewritten: the pre-fold id still names the same commit.
   assert.equal(await jjLine(base, mainBefore, 'description.first_line() ++ "|" ++ commit_id'),
     `two|${mainBefore}`, "the fold must not rewrite the commit main was on");
-  // The item is on top of the commit the base checkout was on.
-  assert.equal(await jjLine(base, "parents(main)", "commit_id"), mainBefore, "the item's parent is the base's pre-fold head");
+  // The commit the base checkout was on is one of the fold commit's parents — the other is the item,
+  // whose own commit the fold did not touch either.
+  assert.deepEqual(
+    (await jjLine(base, "parents(main)", 'commit_id ++ "\\n"')).split("\n").sort(),
+    [mainBefore, itemId].sort(),
+    "the fold's parents are the base's pre-fold head and the item",
+  );
   // main advanced onto the landed work, exactly as git's checked-out branch does.
-  const itemId = await jjLine(base, "item-a", "commit_id");
-  assert.equal(await jjLine(base, "main", "commit_id"), itemId, "main must point at the folded item");
+  assert.equal(await jjLine(base, "item-a", "commit_id"), itemId, "the item's own ref must not move");
+  assert.notEqual(await jjLine(base, "main", "commit_id"), mainBefore, "main must point at the fold");
   // And the base checkout is settled on it: git sees no uncommitted work at all.
   assert.equal((await must(base, ["git", "status", "--porcelain"], "base status")).trim(), "",
     "the base checkout must be clean after the fold");
-  assert.equal((await must(base, ["git", "rev-parse", "HEAD"], "git head")).trim(), itemId,
-    "git's view of the base checkout is the folded tip");
+  assert.equal((await must(base, ["git", "rev-parse", "HEAD"], "git head")).trim(),
+    await jjLine(base, "main", "commit_id"),
+    "git's view of the base checkout is the fold commit");
   assert.deepEqual((await must(base, ["ls", "-1"], "base contents")).split("\n").filter((line) => line !== "").sort(),
     ["a.txt", "b.txt", "c.txt"]);
 });
