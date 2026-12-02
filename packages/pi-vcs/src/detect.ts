@@ -11,18 +11,21 @@
  * The alternative — leaving it unconverted and having every later read fail — is a degraded
  * mode with a confusing symptom, not a smaller failure.
  *
- * A probe that never ran is not an answer. If git cannot be spawned, the checkout is not
- * "non-colocated", it is unreadable: converting it would run a mutating command on a repo whose
- * state was already right, then fail the same way and blame the colocation. So the two
- * not-an-answer codes (`SPAWN_FAILED_EXIT`, and a missing jj binary — which is a legitimate
- * "no jj here") are handled before the conversion, and everything that fails afterwards carries
- * the failing command's own exit code and stderr into the error.
+ * A probe that never answered is not a "no". A timeout (124) or a command that could not be
+ * started (127) says nothing about the directory, so reading it as "this is not the VCS" hands
+ * the decision to the other probe: with a timed-out jj probe, a colocated jj checkout comes
+ * back as `{vcs:"git"}` — the wrong VCS for every verb above this one — and with a timeout on
+ * git, a jj checkout gets converted on evidence that does not exist. Both are refused before
+ * anything else happens. The one exception is deliberate: a jj that could not be *spawned* is
+ * the ordinary answer on a machine without jj, where a git checkout is a supported shape, so
+ * only a jj *timeout* is fatal there.
  *
- * A jj binary that is not installed (rather than "not a jj repo") reads as a failed jj probe,
- * so a plain git machine needs no jj at all.
+ * Everything that does fail carries the failing command's own exit code and stderr into the
+ * error, so an old jj surfaces its "unrecognized subcommand" instead of a remedy that would
+ * not have helped.
  */
 import { VcsError } from "./errors.ts";
-import { SPAWN_FAILED_EXIT, gitRead, type Exec, type ExecResult } from "./exec.ts";
+import { SPAWN_FAILED_EXIT, TIMEOUT_EXIT, gitRead, type Exec, type ExecResult } from "./exec.ts";
 
 export type Vcs = "git" | "jj";
 
@@ -38,6 +41,8 @@ export interface VcsState {
 
 /** `git rev-parse --show-toplevel`, the argv part only; gitRead adds the read-only flag. */
 const GIT_TOPLEVEL_ARGV = ["rev-parse", "--show-toplevel"];
+/** The same command as it reaches the process, for error messages. */
+const GIT_READ_ARGV = ["--no-optional-locks", ...GIT_TOPLEVEL_ARGV];
 
 const JJ_ROOT_ARGV = ["workspace", "root"];
 const COLOCATE_ARGV = ["git", "colocation", "enable"];
@@ -45,12 +50,16 @@ const COLOCATE_ARGV = ["git", "colocation", "enable"];
 export async function detect(exec: Exec, where: string): Promise<VcsState> {
   const jj = await exec("jj", JJ_ROOT_ARGV, { cwd: where });
 
+  // Only a timeout is fatal for the jj probe: a spawn failure is "no jj on this machine", and a
+  // git-only checkout is a shape this module must still serve.
+  if (jj.code === TIMEOUT_EXIT) throw notAnAnswer("jj", JJ_ROOT_ARGV, where, jj);
+
   if (jj.code !== 0) {
     const git = await gitRead(exec, where, GIT_TOPLEVEL_ARGV);
+    if (isNotAnAnswer(git.code)) throw notAnAnswer("git", GIT_READ_ARGV, where, git);
     if (git.code === 0) {
       return { vcs: "git", root: git.stdout.trim(), colocated: false, notices: [] };
     }
-    if (git.code === SPAWN_FAILED_EXIT) throw missingGit(where, git);
     // Both probes ran and neither said yes: nothing to convert, nothing half-created.
     throw new VcsError(`not a git or jj checkout: ${where}`, "detect");
   }
@@ -62,17 +71,24 @@ export async function detect(exec: Exec, where: string): Promise<VcsState> {
     return { vcs: "jj", root, colocated: true, notices: [] };
   }
 
-  // Before anything mutates: a git that never started says nothing about colocation.
-  if (git.code === SPAWN_FAILED_EXIT) throw missingGit(root, git);
+  // Before anything mutates: a git that did not answer says nothing about colocation.
+  if (isNotAnAnswer(git.code)) throw notAnAnswer("git", GIT_READ_ARGV, root, git);
 
   // A non-colocated jj checkout: git sees no repository at all, so every git read below would
   // fail. `jj git colocation enable` is idempotent and is jj doing the mutating — the rule
   // that git stays read-only in a jj checkout holds.
   const enable = await exec("jj", COLOCATE_ARGV, { cwd: root });
+  if (isNotAnAnswer(enable.code)) {
+    throw new VcsError(
+      `jj git colocation enable ${didNotAnswer(enable)} in ${root}; colocation is unconfirmed, ` +
+        "so detection stopped instead of guessing",
+      "detect",
+    );
+  }
   if (enable.code !== 0) throw new VcsError(colocationRefused(root, enable), "detect");
 
   const reprobe = await gitRead(exec, root, GIT_TOPLEVEL_ARGV);
-  if (reprobe.code === SPAWN_FAILED_EXIT) throw missingGit(root, reprobe);
+  if (isNotAnAnswer(reprobe.code)) throw notAnAnswer("git", GIT_READ_ARGV, root, reprobe);
   if (reprobe.code !== 0) throw new VcsError(colocationIncomplete(root, reprobe), "detect");
 
   return {
@@ -84,6 +100,38 @@ export async function detect(exec: Exec, where: string): Promise<VcsState> {
 }
 
 /**
+ * The two codes that mean a probe never gave an answer: killed at its timeout, or never
+ * started. Neither may be read as "this is not the VCS" — the answer would then come from the
+ * other probe, which is how a colocated jj checkout gets reported as git.
+ */
+function isNotAnAnswer(code: number): boolean {
+  return code === TIMEOUT_EXIT || code === SPAWN_FAILED_EXIT;
+}
+
+/** "timed out" or "could not be started (spawn git ENOENT)" — why a command gave no answer. */
+function didNotAnswer(result: ExecResult): string {
+  return result.code === TIMEOUT_EXIT
+    ? "timed out"
+    : `could not be started${reason(result)}`;
+}
+
+/**
+ * The error for a probe that did not answer. It names the command and the directory, and says
+ * that detection stopped — the one thing it must never do is pretend the directory belongs to
+ * the other VCS.
+ */
+function notAnAnswer(command: string, argv: readonly string[], dir: string, probe: ExecResult): VcsError {
+  const remedy =
+    probe.code === TIMEOUT_EXIT ? "retry, and allow the command more time" : `install ${command} and retry`;
+  return new VcsError(
+    `the ${command} probe (${[command, ...argv].join(" ")}) ${didNotAnswer(probe)} while inspecting ` +
+      `${dir}; detection could not tell whether this is a git or jj checkout, so nothing was ` +
+      `changed — ${remedy}`,
+    "detect",
+  );
+}
+
+/**
  * The failing command's own words, if it left any — its first line, where every CLI puts the
  * reason ("error: unrecognized subcommand 'colocation'"), rather than the usage text that
  * follows. A spawn failure carries its errno here too: `execFile` puts it in the error, not in
@@ -92,15 +140,6 @@ export async function detect(exec: Exec, where: string): Promise<VcsState> {
 function reason(result: ExecResult): string {
   const stderr = result.stderr.trim();
   return stderr === "" ? "" : ` (${stderr.split("\n")[0]})`;
-}
-
-function missingGit(dir: string, probe: ExecResult): VcsError {
-  return new VcsError(
-    `git is not available: the git command could not be started while inspecting ${dir}` +
-      `${reason(probe)}. Install git and retry — a jj checkout is read through git, ` +
-      "so colocation needs both CLIs",
-    "detect",
-  );
 }
 
 function colocationRefused(root: string, enable: ExecResult): string {

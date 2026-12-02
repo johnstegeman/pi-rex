@@ -14,7 +14,7 @@
 // `--no-optional-locks`.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { SPAWN_FAILED_EXIT, VcsError, detect } from "../src/index.ts";
+import { SPAWN_FAILED_EXIT, TIMEOUT_EXIT, VcsError, detect } from "../src/index.ts";
 import { fakeExec, lines } from "./helpers/fake-exec.mjs";
 
 const JJ_ROOT = "jj workspace root";
@@ -76,7 +76,7 @@ test("a where below the root probes jj there and git at the root", async () => {
   // The jj probe answers "where is the workspace from here"; the git probe is asked about the
   // root, because every later git read in this module runs there.
   assert.deepEqual(
-    calls.map((call) => [call.cmd, call.cwd]),
+    calls.map((call) => [call.line, call.cwd]),
     [
       [JJ_ROOT, "/r/sub"],
       [GIT_TOPLEVEL, "/r"],
@@ -164,6 +164,114 @@ test("a conversion that leaves git blind says so without repeating itself", asyn
   );
 });
 
+test("a jj probe that times out is not read as 'no jj here'", async () => {
+  // A timeout is not an answer. Falling through would probe git, find the colocated repo, and
+  // report { vcs: "git" } for a jj checkout — the wrong VCS for every verb above this one.
+  const { exec, calls } = fakeExec({
+    [JJ_ROOT]: { code: TIMEOUT_EXIT, stderr: "" },
+    // No git entry on purpose: if the git probe runs, the fake throws "unexpected command",
+    // which is exactly the fall-through this test exists to prevent.
+  });
+  await assert.rejects(
+    () => detect(exec, "/r"),
+    (error) =>
+      error instanceof VcsError &&
+      error.verb === "detect" &&
+      /\bjj\b/.test(error.message) &&
+      /timed out/.test(error.message),
+  );
+  assert.deepEqual(lines(calls), [JJ_ROOT]);
+});
+
+test("a git probe that times out before a conversion throws instead of converting", async () => {
+  const { exec, calls } = fakeExec({
+    [JJ_ROOT]: { code: 0, stdout: "/r\n" },
+    [GIT_TOPLEVEL]: { code: TIMEOUT_EXIT, stderr: "" },
+  });
+  await assert.rejects(
+    () => detect(exec, "/r"),
+    (error) =>
+      error instanceof VcsError &&
+      error.verb === "detect" &&
+      /\bgit\b/.test(error.message) &&
+      /timed out/.test(error.message),
+  );
+  assert.deepEqual(
+    lines(calls),
+    [JJ_ROOT, GIT_TOPLEVEL],
+    "no conversion may run while the answer is unknown",
+  );
+});
+
+test("a git probe that times out with no jj is not read as 'not a checkout'", async () => {
+  const { exec } = fakeExec({
+    [JJ_ROOT]: { code: 1, stderr: "Error: no jj repo found" },
+    [GIT_TOPLEVEL]: { code: TIMEOUT_EXIT, stderr: "" },
+  });
+  await assert.rejects(
+    () => detect(exec, "/r"),
+    (error) =>
+      error instanceof VcsError &&
+      error.verb === "detect" &&
+      /timed out/.test(error.message) &&
+      !/not a git or jj checkout/.test(error.message),
+  );
+});
+
+test("a re-probe that times out after a successful conversion throws", async () => {
+  let probes = 0;
+  const { exec, calls } = fakeExec({
+    [JJ_ROOT]: { code: 0, stdout: "/r\n" },
+    get [GIT_TOPLEVEL]() {
+      probes += 1;
+      return probes === 1
+        ? { code: 128, stderr: "fatal: not a git repository" }
+        : { code: TIMEOUT_EXIT, stderr: "" };
+    },
+    [COLOCATE]: { code: 0 },
+  });
+  await assert.rejects(
+    () => detect(exec, "/r"),
+    (error) => error instanceof VcsError && error.verb === "detect" && /timed out/.test(error.message),
+  );
+  assert.equal(lines(calls).filter((line) => line === COLOCATE).length, 1);
+});
+
+test("a conversion that times out says colocation is unconfirmed", async () => {
+  // A timeout on the enable is not "jj refused" — blaming jj's version would be a guess, and
+  // re-probing would ask git a question the conversion never settled.
+  const { exec, calls } = fakeExec({
+    [JJ_ROOT]: { code: 0, stdout: "/r\n" },
+    [GIT_TOPLEVEL]: { code: 128, stderr: "fatal: not a git repository" },
+    [COLOCATE]: { code: TIMEOUT_EXIT, stderr: "" },
+  });
+  await assert.rejects(
+    () => detect(exec, "/r"),
+    (error) =>
+      error instanceof VcsError &&
+      error.verb === "detect" &&
+      /timed out/.test(error.message) &&
+      /unconfirmed/.test(error.message) &&
+      !/Upgrade jj/.test(error.message),
+  );
+  assert.deepEqual(lines(calls), [JJ_ROOT, GIT_TOPLEVEL, COLOCATE]);
+});
+
+test("a machine with no jj at all still detects git", async () => {
+  // A missing jj binary is a legitimate answer — "there is no jj here" — not an unknown one, so
+  // the timeout rule above must not turn it into an error.
+  const { exec } = fakeExec({
+    [JJ_ROOT]: { code: SPAWN_FAILED_EXIT, stderr: "spawn jj ENOENT" },
+    [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
+  });
+  assert.deepEqual(await detect(exec, "/r"), {
+    vcs: "git",
+    root: "/r",
+    colocated: false,
+    notices: [],
+  });
+});
+
 test("a git that cannot be spawned is named, and nothing is converted", async () => {
   // The checkout is already colocated as far as jj is concerned; only git is missing. Reading
   // the spawn failure as "git cannot see the repo" would run a mutating command on a repo whose
@@ -172,7 +280,6 @@ test("a git that cannot be spawned is named, and nothing is converted", async ()
     [JJ_ROOT]: { code: 0, stdout: "/r\n" },
     [GIT_TOPLEVEL]: { code: SPAWN_FAILED_EXIT, stderr: "spawn git ENOENT" },
   });
-  assert.notEqual(SPAWN_FAILED_EXIT, 0);
   await assert.rejects(
     () => detect(exec, "/r"),
     (error) =>
@@ -250,7 +357,7 @@ test("the vcs tool runs detect through the host's exec", async () => {
   assert.match(result.content[0].text, /git checkout at \/r/);
 });
 
-test("the vcs tool ignores a where that is not a string", async () => {
+test("the vcs tool ignores a where that is not a usable string", async () => {
   const { default: piVcs } = await import("../src/index.ts");
   const tools = [];
   const cwds = [];
@@ -268,8 +375,9 @@ test("the vcs tool ignores a where that is not a string", async () => {
   // A model can send anything; a non-string `where` must fall back rather than reach exec as a
   // path-like object.
   await tools[0].execute("call-1", { verb: "detect", where: 42 });
+  await tools[0].execute("call-2", { verb: "detect", where: "" });
   assert.deepEqual(
     cwds.map(([, cwd]) => cwd),
-    [process.cwd(), process.cwd()],
+    [process.cwd(), process.cwd(), process.cwd(), process.cwd()],
   );
 });

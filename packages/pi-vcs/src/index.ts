@@ -55,9 +55,10 @@ export default function piVcs(pi: any): void {
     },
     execute: async (_toolCallId: string, params: any) => {
       if (params?.verb === "detect") {
-        // A model can send any JSON for an optional string; a non-string must not reach exec
-        // as a path-like object.
-        const where = typeof params.where === "string" ? params.where : process.cwd();
+        // A model can send any JSON for an optional string; neither a non-string nor "" is a
+        // usable directory, and neither may reach exec as one.
+        const where =
+          typeof params.where === "string" && params.where !== "" ? params.where : process.cwd();
         const state = await detect(piExec(pi), where);
         return { content: [{ type: "text", text: describe(state) }], details: state };
       }
