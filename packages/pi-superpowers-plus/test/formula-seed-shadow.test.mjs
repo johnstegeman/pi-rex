@@ -33,6 +33,15 @@ function scratch() {
  */
 function fakeExec(answers = {}) {
   const calls = [];
+  // A command this fake was not written to answer. Reported rather than returned as a plausible
+  // failure: `status` throws on an unanswered probe, the warning under test then has no reason to
+  // appear, and the case fails as "warns exactly once; got []" — a message that names neither the
+  // command nor the route. This is how the common-dir read went missing from this fake once.
+  const unanswered = [];
+  const unexpected = (line) => {
+    unanswered.push(line);
+    return { code: 128, stdout: "", stderr: `Error: unexpected ${line}` };
+  };
   let colocated = answers.colocated === true;
   const exec = async (cmd, args, opts) => {
     const cwd = opts?.cwd;
@@ -50,8 +59,9 @@ function fakeExec(answers = {}) {
         return { code: 0, stdout: "Workspace is already colocated with Git.\n", stderr: "" };
       }
       if (verb === "diff --from @- --to @ --name-only") return { code: 0, stdout: "", stderr: "" };
-      if (verb.startsWith("log ")) return { code: 0, stdout: "\n", stderr: "" };
-      return { code: 1, stdout: "", stderr: `Error: unexpected jj ${verb}` };
+      // One revision's three facts: `commit_id ++ " " ++ empty ++ " " ++ bookmarks`.
+      if (verb.startsWith("log")) return { code: 0, stdout: `${COMMIT_ID} true\n`, stderr: "" };
+      return unexpected(`jj ${verb}`);
     }
     if (cmd === "git") {
       const toplevel =
@@ -63,17 +73,38 @@ function fakeExec(answers = {}) {
       if (verb === "rev-parse --is-bare-repository")
         return toplevel === undefined || toplevel === null ? denied : { code: 0, stdout: "false\n", stderr: "" };
       if (verb === "worktree list --porcelain") return { code: 0, stdout: answers.worktrees ?? "", stderr: "" };
+      // Where `main` lives, asked of the common git dir rather than of the list's order. A linked
+      // worktree's common dir is the *main* checkout's, which is why the answer is a parameter: it
+      // is the shape, not a detail of the fixture.
+      if (verb === "rev-parse --git-common-dir") {
+        if (toplevel === undefined || toplevel === null) return denied;
+        const common =
+          typeof answers.gitCommonDir === "function" ? answers.gitCommonDir({ toplevel }) : answers.gitCommonDir;
+        return { code: 0, stdout: `${common ?? `${toplevel}/.git`}\n`, stderr: "" };
+      }
       if (verb === "status --porcelain") return { code: 0, stdout: "", stderr: "" };
       // Exit 1 is git's answer "HEAD is not a symbolic ref": a checkout with no branch.
       if (verb === "symbolic-ref --short HEAD") return { code: 1, stdout: "", stderr: "" };
-      return { code: 128, stdout: "", stderr: `Error: unexpected git ${verb}` };
+      return unexpected(`git ${verb}`);
     }
-    return { code: 1, stdout: "", stderr: `Error: unexpected command ${cmd}` };
+    return unexpected(cmd);
   };
-  return { calls, exec };
+  /** Assert nothing was asked that this fake cannot answer; call it at the end of a case. */
+  const settle = () => {
+    assert.deepEqual(
+      unanswered,
+      [],
+      `the fake was asked what it does not answer: ${unanswered.join(", ")} — the checkout probe ` +
+        "never completed, so this case proves nothing about the warning",
+    );
+  };
+  return { calls, exec, settle };
 }
 
 /** `git worktree list --porcelain` for one main worktree: the root, marked bare (this repo's shape). */
+/** A commit id the jj probes answer with (pi-vcs validates the form). */
+const COMMIT_ID = "0123456789abcdef0123456789abcdef01234567";
+
 const mainWorktree = (root) => `worktree ${root}\nHEAD 0123456789abcdef\nbare\n\n`;
 
 const captureWarn = () => {
@@ -88,20 +119,26 @@ const captureWarn = () => {
     mkdirSync(dirname(s.repoPath), { recursive: true });
     writeFileSync(s.repoPath, "stale copy with no wrap-up step\n");
     const { warnings, warn } = captureWarn();
-    const { exec, calls } = fakeExec({ gitToplevel: s.dir, worktrees: mainWorktree(s.dir) });
+    const { exec, calls, settle } = fakeExec({ gitToplevel: s.dir, worktrees: mainWorktree(s.dir) });
     await warnOnRepoLocalShadow({ pi: { exec }, cwd: s.dir, sourcePath: s.source, warn });
+    settle();
     assert.equal(warnings.length, 1, `warns exactly once; got ${JSON.stringify(warnings)}`);
     assert.match(warnings[0], /repo-local formula shadows the packaged one/);
     assert.ok(warnings[0].includes(s.repoPath), "names the repo-local path");
     assert.ok(warnings[0].includes(s.source), "names the packaged path");
     assert.match(warnings[0], /bd reads the repo-local copy/);
-    // The probe goes through pi-vcs, which reads git only through its own read-only flag: a bare
-    // `git rev-parse --git-common-dir` reaching this fake would be the git-only probe coming back.
-    assert.ok(
-      calls.some((call) => call[0] === "git" && call.includes("--no-optional-locks")),
-      "the checkout root is read through pi-vcs's own git probe",
-    );
-    assert.ok(!calls.some((call) => call.includes("--git-common-dir")), "and no longer by hand");
+    // The probe goes through pi-vcs, which reads git only through its own read-only flag — every
+    // git call here, or an extension is shelling git by hand. Which *verbs* pi-vcs asks is its own
+    // business (it asks for the common git dir to resolve a base); that it is the one asking is this
+    // assertion's claim.
+    const gitCalls = calls.filter((call) => call[0] === "git");
+    assert.ok(gitCalls.length > 0, "the checkout root is read through pi-vcs's own git probe");
+    for (const call of gitCalls) {
+      assert.ok(
+        call.includes("--no-optional-locks"),
+        `every git call must be pi-vcs's flagged one, and this was not: ${call.join(" ")}`,
+      );
+    }
     assert.equal(
       readFileSync(s.repoPath, "utf8"),
       "stale copy with no wrap-up step\n",
@@ -117,8 +154,9 @@ const captureWarn = () => {
   const s = scratch();
   try {
     const { warnings, warn } = captureWarn();
-    const { exec } = fakeExec({ gitToplevel: s.dir, worktrees: mainWorktree(s.dir) });
+    const { exec, settle } = fakeExec({ gitToplevel: s.dir, worktrees: mainWorktree(s.dir) });
     await warnOnRepoLocalShadow({ pi: { exec }, cwd: s.dir, sourcePath: s.source, warn });
+    settle();
     assert.equal(warnings.length, 0, "silent when no repo-local file exists");
   } finally {
     rmSync(s.dir, { recursive: true, force: true });
@@ -132,8 +170,9 @@ const captureWarn = () => {
     mkdirSync(dirname(s.repoPath), { recursive: true });
     writeFileSync(s.repoPath, readFileSync(s.source));
     const { warnings, warn } = captureWarn();
-    const { exec } = fakeExec({ gitToplevel: s.dir, worktrees: mainWorktree(s.dir) });
+    const { exec, settle } = fakeExec({ gitToplevel: s.dir, worktrees: mainWorktree(s.dir) });
     await warnOnRepoLocalShadow({ pi: { exec }, cwd: s.dir, sourcePath: s.source, warn });
+    settle();
     assert.equal(warnings.length, 0, "silent when the repo-local copy matches the package");
   } finally {
     rmSync(s.dir, { recursive: true, force: true });
@@ -147,8 +186,9 @@ const captureWarn = () => {
     mkdirSync(dirname(s.repoPath), { recursive: true });
     writeFileSync(s.repoPath, "stale\n");
     const { warnings, warn } = captureWarn();
-    const { exec } = fakeExec({}); // neither probe answers
+    const { exec, settle } = fakeExec({}); // neither probe answers
     await warnOnRepoLocalShadow({ pi: { exec }, cwd: s.dir, sourcePath: s.source, warn });
+    settle();
     assert.equal(warnings.length, 0, "silent when no checkout root can be resolved");
   } finally {
     rmSync(s.dir, { recursive: true, force: true });
@@ -166,7 +206,7 @@ const captureWarn = () => {
     mkdirSync(dirname(s.repoPath), { recursive: true });
     writeFileSync(s.repoPath, "stale jj copy\n");
     const { warnings, warn } = captureWarn();
-    const { exec } = fakeExec({
+    const { exec, settle } = fakeExec({
       jjRoot: s.dir,
       colocated: false,
       // git sees the jj checkout only once jj has colocated it: before that, the probe fails.
@@ -175,6 +215,7 @@ const captureWarn = () => {
       worktrees: mainWorktree(s.dir),
     });
     await warnOnRepoLocalShadow({ pi: { exec }, cwd: s.dir, sourcePath: s.source, warn });
+    settle();
     assert.equal(warnings.length, 1, `one warning for a jj checkout too; got ${JSON.stringify(warnings)}`);
     assert.ok(warnings[0].includes(s.repoPath), "names the repo-local path");
     assert.match(warnings[0], /bd reads the repo-local copy/);
@@ -199,14 +240,18 @@ const captureWarn = () => {
     mkdirSync(dirname(join(secondary, ".beads", "formulas", FORMULA)), { recursive: true });
     writeFileSync(join(secondary, ".beads", "formulas", FORMULA), "stale secondary copy\n");
     const { warnings, warn } = captureWarn();
-    const { exec } = fakeExec({
+    const { exec, settle } = fakeExec({
       jjRoot: secondary,
       colocated: true,
       gitToplevel: () => secondary, // colocated: git sees the workspace it is standing in
+      // A secondary workspace is a linked worktree of the primary, so the common git dir is the
+      // primary's — which is what makes `base` the primary rather than the copy being worked in.
+      gitCommonDir: join(primary, ".git"),
       workspaces: `default\t${primary}\nfeat\t${secondary}\n`,
       worktrees: `${mainWorktree(primary)}worktree ${secondary}\nHEAD 0123456789abcdef\nbranch refs/heads/feat\n\n`,
     });
     await warnOnRepoLocalShadow({ pi: { exec }, cwd: secondary, sourcePath: s.source, warn });
+    settle();
     assert.equal(warnings.length, 1, `one warning for the primary's copy; got ${JSON.stringify(warnings)}`);
     assert.ok(
       warnings[0].includes(join(primary, ".beads", "formulas", FORMULA)),
@@ -230,6 +275,7 @@ const captureWarn = () => {
       throw new Error("no git on PATH");
     };
     await warnOnRepoLocalShadow({ pi: { exec }, cwd: s.dir, sourcePath: s.source, warn });
+    // No fake, so nothing to settle: this case is about an exec that throws.
     assert.equal(warnings.length, 0, "a git failure never throws or warns");
   } finally {
     rmSync(s.dir, { recursive: true, force: true });
@@ -242,6 +288,7 @@ const captureWarn = () => {
   try {
     const { warnings, warn } = captureWarn();
     await warnOnRepoLocalShadow({ pi: undefined, cwd: s.dir, sourcePath: s.source, warn });
+    // No fake either: the point is that there is no exec to ask.
     assert.equal(warnings.length, 0, "missing exec is a silent no-op");
   } finally {
     rmSync(s.dir, { recursive: true, force: true });
