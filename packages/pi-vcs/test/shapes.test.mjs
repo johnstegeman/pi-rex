@@ -229,6 +229,21 @@ async function must(cwd, argv, what) {
 
 const GIT_IDENTITY = ["-c", "user.name=scratch", "-c", "user.email=scratch@example.invalid"];
 
+/**
+ * A committer identity **in the fixture repository itself**, for commits the *product* makes.
+ *
+ * `GIT_IDENTITY` covers the commits these tests write with `git -c …`; it does not cover the ones
+ * `land` makes — `git merge` builds its own argv inside the module, so a fold's merge commit needs an
+ * identity the repository already carries. A runner with no global `user.name` fails there with
+ * "Committer identity unknown" (measured with a clean `GIT_CONFIG_GLOBAL`), and a test that leans on
+ * the developer's `~/.gitconfig` is not hermetic. Set it per repository, as the pi-subagents
+ * isolation tests do.
+ */
+async function setFixtureIdentity(dir) {
+  await must(dir, ["git", "config", "user.name", "pi-vcs test"], `identity in ${dir}`);
+  await must(dir, ["git", "config", "user.email", "pi-vcs@example.invalid"], `email in ${dir}`);
+}
+
 /** One worktree of `repo` on its own branch, holding one commit that adds `file`. */
 async function gitCopyOf(t, root, name, branch, file) {
   const dir = join(root, name);
@@ -245,7 +260,8 @@ test("land folds two sibling copies into a bare-wrapper base checkout, and both 
   t.after(() => rmSync(tmp, { recursive: true, force: true }));
 
   const repo = join(tmp, "wrapper.git");
-  await must(tmp, ["git", "init", "-q", "--bare", repo], "bare wrapper");
+  await must(tmp, ["git", "init", "-q", "--bare", "-b", "main", repo], "bare wrapper");
+  await setFixtureIdentity(repo);
   const base = join(tmp, "main");
   // A fresh bare repository has no commit yet, so the worktree is added empty (git infers an
   // orphan branch), the first commit is made there, and only then does it get the name `main`.
@@ -292,7 +308,7 @@ test("land refuses the no-op fold in a plain clone, for every spelling, and leav
   t.after(() => rmSync(tmp, { recursive: true, force: true }));
 
   const remote = join(tmp, "remote.git");
-  await must(tmp, ["git", "init", "-q", "--bare", remote], "bare remote");
+  await must(tmp, ["git", "init", "-q", "--bare", "-b", "main", remote], "bare remote");
   const seed = join(tmp, "seed");
   await must(tmp, ["git", "clone", "-q", remote, seed], "seed clone");
   writeFileSync(join(seed, "a.txt"), "one\n");
@@ -309,6 +325,7 @@ test("land refuses the no-op fold in a plain clone, for every spelling, and leav
   // A real clone checked out on `feat-x`: `origin/feat-x` exists and is this checkout's HEAD.
   const plain = join(tmp, "plain");
   await must(tmp, ["git", "clone", "-q", remote, plain], "clone");
+  await setFixtureIdentity(plain);
   await must(plain, ["git", "checkout", "-q", "feat-x"], "checkout the work");
   const mainId = (await must(plain, ["git", "rev-parse", "main"], "main's id")).trim();
   const headId = (await must(plain, ["git", "rev-parse", "HEAD"], "HEAD's id")).trim();
