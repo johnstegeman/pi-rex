@@ -45,6 +45,7 @@ export { head } from "./head.ts";
 export type { VcsHead } from "./head.ts";
 export { mergeBase } from "./mergeBase.ts";
 export { provisionWorkspace } from "./provision.ts";
+export type { ProvisionOptions } from "./provision.ts";
 export { commit } from "./commit.ts";
 export type { CommitOptions, CommitResult } from "./commit.ts";
 export { LAND_OUTCOMES, land } from "./land.ts";

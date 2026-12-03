@@ -69,7 +69,7 @@ import { detect, type Vcs, type VcsState } from "./detect.ts";
 import { VcsError } from "./errors.ts";
 import type { Exec } from "./exec.ts";
 import { mutate, unset } from "./mutate.ts";
-import { provisionWorkspace } from "./provision.ts";
+import { type ProvisionOptions, provisionWorkspace } from "./provision.ts";
 import { readOrFail } from "./read.ts";
 import {
   JJ_WORKSPACE_LIST_ARGV,
@@ -87,8 +87,12 @@ export interface WorkspaceNewOptions {
   from?: string;
   /** The workspace name; defaults to the last path segment of `dir`. */
   name?: string;
-  /** `false` skips the lockfile provisioning a fresh copy normally gets. */
-  provision?: boolean;
+  /**
+   * `false` skips the lockfile provisioning a fresh copy normally gets; an object narrows it —
+   * which package to install, the run's budget, and whether to keep going (see
+   * `ProvisionOptions`). Absent means the whole copy, with a fresh bound per install.
+   */
+  provision?: boolean | ProvisionOptions;
 }
 
 export interface WorkspaceInfo {
@@ -223,7 +227,7 @@ function makeParentDirectory(path: string): void {
 async function provisionCreated(
   exec: Exec,
   path: string,
-  requested: boolean | undefined,
+  requested: boolean | ProvisionOptions | undefined,
   notices: string[],
 ): Promise<string[]> {
   try {
@@ -588,11 +592,11 @@ function allFrozen(provisioned: string[]): boolean {
 async function provision(
   exec: Exec,
   path: string,
-  requested: boolean | undefined,
+  requested: boolean | ProvisionOptions | undefined,
   notices: string[],
 ): Promise<string[]> {
   if (requested === false) return [];
-  const provisioned = await provisionWorkspace(exec, path);
+  const provisioned = await provisionWorkspace(exec, path, typeof requested === "object" ? requested : {});
   notices.push(
     provisioned.length === 0
       ? `no known lockfile in ${path}, so the workspace was provisioned with nothing`
