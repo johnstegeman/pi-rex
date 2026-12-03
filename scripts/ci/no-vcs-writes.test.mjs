@@ -6,15 +6,20 @@
 //
 // Every fixture carries one harmless scanned file (`packages/probe/src/clean.ts`) so that a case
 // testing a *different* root does not trip the "the scan found no files" configuration error.
+//
+// The one case that imports the guard instead of copying it is the jj command-list drift check: it
+// needs `jjCommandsFromHelp` itself, and the guard's `main()` is behind an `import.meta` comparison
+// so the import does not run a scan and call `process.exit`.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
+const { JJ_COMMANDS, jjCommandsFromHelp } = await import('./no-vcs-writes.mjs');
 const SCRIPT_SRC = new URL('./no-vcs-writes.mjs', import.meta.url);
 const SCRIPT = 'scripts/ci/no-vcs-writes.mjs';
 const CLEAN = 'export const nothing = 1;\n';
@@ -330,9 +335,13 @@ test('no packages directory exits 2 — a broken scan never looks like a pass', 
 });
 
 test('a scan root that is not a directory exits 2 naming it', () => {
-  const { code, out } = runInScratch({ 'packages/x/skills': 'not a directory\n' });
+  // The scan set is inverted now — every package is walked whole — so a mistyped root is harder to
+  // produce, and `packages` is the one that is still a root in its own right. A file where the
+  // directory should be must not read as "nothing to find": a broken scan and a clean one look the
+  // same from a green line, which is what this case exists to keep apart.
+  const { code, out } = runInScratch({ packages: 'not a directory\n' }, { omitPackagesDir: true });
   assert.equal(code, 2, out);
-  assert.match(out, /ERROR: cannot scan .*packages\/x\/skills/);
+  assert.match(out, /ERROR: cannot scan .*packages: it is not a directory/);
 });
 
 test('a scan that finds no files exits 2 rather than passing vacuously', () => {
@@ -378,3 +387,87 @@ test(
     assert.match(out, /ERROR: cannot read .*packages\/x\/src\/locked\.ts/);
   },
 );
+
+test('the dual-use verbs tell the reader what answers the read, not only that nothing writes it', () => {
+  // `stash list`, `tag --list`, `worktree list`, `reflog`, `symbolic-ref --short HEAD`,
+  // `branch --show-current` and `notes list` are reads the vcs tool answers — the generic "no vcs
+  // verb does this" sent a reader looking for a write that does not exist. Every row of the eight
+  // now names the vcs verb that answers the read as well as the fact that nothing performs the
+  // write, so a run of one is advice rather than a wall.
+  const rows = new Map([
+    ['branch', /branch --show-current/],
+    ['stash', /vcs status/],
+    ['tag', /vcs status/],
+    ['notes', /vcs status/],
+    ['worktree', /vcs status/],
+    ['reflog', /vcs head/],
+    ['symbolic-ref', /vcs head/],
+    ['read-tree', /vcs changed/],
+  ]);
+  assert.equal(rows.size, 8, 'the header names eight dual-use verbs; the table must hold eight');
+  for (const [verb, answeredBy] of rows) {
+    const { code, out } = runInScratch({ 'packages/x/skills/alpha/SKILL.md': `git ${verb} list\n` });
+    assert.equal(code, 1, `git ${verb} must fail the guard: ${out}`);
+    const line = out.split('\n').find((l) => l.includes(`git ${verb} —`)) ?? '';
+    assert.match(line, answeredBy, `git ${verb} must name the read's answer: ${out}`);
+    assert.doesNotMatch(
+      line,
+      /^packages\/x\/skills\/alpha\/SKILL\.md:1: git [a-z-]+ — no vcs verb does this;$/,
+      `git ${verb} still gives the read the write-only answer: ${out}`,
+    );
+  }
+});
+
+test('a mutating git command behind a value-taking global flag is still the subcommand', () => {
+  // `git --git-dir /x/.git commit` put the subcommand two tokens past the verb and the flag's
+  // value (`/x/.git`) was read as the subcommand, so the write passed.
+  for (const flag of ['--git-dir', '--work-tree', '--namespace', '--config-env']) {
+    const { code, out } = runInScratch({ 'scripts/theta.sh': `git ${flag} value commit -m x\n` });
+    assert.equal(code, 1, `git ${flag} … commit must fail the guard: ${out}`);
+    assert.match(out, /scripts\/theta\.sh:1: git commit — use vcs commit instead/, out);
+  }
+});
+
+test('a file over the size cap is reported, not skipped silently', () => {
+  // A cap that skips without a word is a hole shaped like a pass: the file is uncounted, and the
+  // OK line's count is the only number anyone reads.
+  const { code, out } = runInScratch({ 'packages/x/src/huge.ts': `${'x'.repeat(1_000_001)}\n` });
+  assert.equal(code, 0, out);
+  assert.match(out, /1 file over the 1000000-byte cap was not scanned/, out);
+  assert.match(out, /packages\/x\/src\/huge\.ts/, out);
+});
+
+test('the jj command list is what `jj help` on the pinned floor says', (t) => {
+  // A closed list is only as good as the pass that built it, and this one was built once, by hand,
+  // and then trusted. The pin is read from the workflow that installs it rather than repeated
+  // here: if the floor moves, this test moves with it, and the two cannot disagree. Every `JJV=` in
+  // the file has to be the same number, or the next job to install jj tests a different floor.
+  const workflow = readFileSync(join(REPO_ROOT, '.github/workflows/ci.yml'), 'utf8');
+  const pins = [...workflow.matchAll(/JJV=(\d+\.\d+\.\d+)/g)].map((m) => m[1]);
+  assert.ok(pins.length > 0, 'the pinned jj version must stay findable in .github/workflows/ci.yml as JJV=x.y.z');
+  assert.equal(new Set(pins).size, 1, `every job must pin the same jj: ${pins.join(', ')}`);
+  const [pin] = pins;
+
+  let help;
+  try {
+    help = execFileSync('jj', ['help'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch {
+    t.skip('SKIP: no jj on PATH, so the list cannot be regenerated');
+    return;
+  }
+
+  const reported = /^jj (\S+)/.exec(execFileSync('jj', ['--version'], { encoding: 'utf8' }))?.[1] ?? '';
+  if (!reported.startsWith(pin)) {
+    // Not a failure: a developer's newer jj knows commands this repo has not adopted, and the
+    // pinned floor is the version the guard is asserted against. Visible, and said out loud.
+    t.skip(`SKIP: jj ${reported || '(unknown)'} is not the pinned floor ${pin}`);
+    return;
+  }
+
+  const generated = jjCommandsFromHelp(help);
+  const missing = [...generated].filter((name) => !JJ_COMMANDS.has(name)).sort();
+  const extra = [...JJ_COMMANDS].filter((name) => !generated.has(name)).sort();
+  assert.deepEqual(missing, [], `jj ${pin} has commands the list does not: ${missing.join(', ')}`);
+  assert.deepEqual(extra, [], `the list names commands jj ${pin} does not have: ${extra.join(', ')}`);
+  assert.ok(JJ_COMMANDS.size > 40, `the list must still hold the whole command set: ${JJ_COMMANDS.size}`);
+});

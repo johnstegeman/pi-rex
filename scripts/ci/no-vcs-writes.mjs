@@ -6,30 +6,53 @@
 // future edit fails here — in CI, on the line that broke the rule — rather than in review, or worse
 // in a jj developer's checkout where a `git commit` quietly does the wrong thing.
 //
-// WHAT IS SCANNED (see LEAVES, AGENTS_FILES)
-//   AGENTS.md, packages/*/AGENTS.md  the rules file a coding agent is handed
-//   packages/*/skills/**             the model's instructions
-//   packages/*/agent-templates/**    the prompts every subagent is built from
-//   packages/*/.pi/agents/**         package-local agent templates
-//   packages/*/src/**                prompt strings and tool descriptions
-//   packages/*/extensions/**         tool descriptions and the model-facing strings they carry
-//   packages/*/formulas/**           the workflow prose a model follows
-//   scripts/**                       everything a human runs
-// The plan pinned skills, agent-templates and src. The rest are the same kind of text — a tool
-// description or an AGENTS.md rule is read by a model exactly like a prompt — and cost nothing to
-// cover. Leaving AGENTS.md out was a hole found in review: pi-subagents/AGENTS.md held eight
-// mutating git forms in a "## Git: never commit" section.
-// Deliberately *not* scanned, and this is a decision rather than geometry: package `README.md`s,
-// `CHANGELOG.md`s, `docs/` and `docs/superpowers/specs/`. They describe the product instead of
-// instructing a model — a changelog entry quoting a command is describing what a past version did,
-// a design spec quoting one is the measured fact the module was built on — and linting history is
-// red forever, which is how a guard gets switched off. The line is *text given as instruction*,
-// plus *everything a human runs*.
+// WHAT IS SCANNED (see DOC_FILE, SKIP_DIRS)
+//   packages/<name>/**               prompt strings, tool descriptions, skills, agent templates,
+//                                     formulas, AGENTS.md — and any directory a package invents later
+//   AGENTS.md                         the repo-root rules file a coding agent is handed
+//   scripts/**                        everything a human runs
+// The plan pinned skills, agent-templates and src. That was an *include* list, and this header used
+// to enumerate six directory names it trusted; review found the shape of the hole: every name on it
+// was a place a package had already put prose, and `commands/`, `prompts/`, `.pi/prompts`,
+// `examples/` and `pane/` were all invisible to it — a prompt added under `commands/` would have
+// been scanned by nothing. Inverted, the rule is the one the epic means: *everything under
+// `packages/*` is model-facing or human-run until something names it as a description of the
+// product*. A new directory is scanned by default, and leaving one out is a decision someone
+// writes down here rather than an omission.
+// Deliberately *not* scanned, and this is a decision rather than geometry: `docs/` directories, and
+// the documents that describe the product — `README`, `CHANGELOG`, `CONTRIBUTING`, `SECURITY`,
+// `ROADMAP`, `LICENSE` (DOC_FILE). A changelog entry quoting a command is describing what a past
+// version did, a design spec quoting one is the measured fact the module was built on, and linting
+// history is red forever, which is how a guard gets switched off. The line is *text given as
+// instruction* (everything else under packages/, AGENTS.md, formulas) plus *everything a human
+// runs* (scripts). The repo-root `README.md` is outside every scan root for the same reason.
 // Excluded by path: the *verb* rules skip packages/pi-vcs/** (the one implementation, where git and
 // jj are the subject); its prose is still held to the prose rules. Also skipped anywhere: a `test/`
 // or `fixtures/` directory, and any `*.test.*` file. Tests build real git repositories on purpose —
 // packages/pi-subagents/test does — and a lint over them would be a lint over the fixtures that
 // exist to exercise the very commands it forbids.
+//
+// WHAT IS NOT READ AT ALL
+//   A file over MAX_BYTES is skipped, and *reported* by name on every run, because a cap that skips
+//   without a word is a hole the OK line's file count would hide. Nothing in this repo is near it;
+//   the line exists so that a file that grows past it is visible rather than silently exempt.
+//
+// TWO ANSWERS THAT ARE NOT THE LITERAL FIX ASKED FOR, AND WHY
+//   Both of review's bullets here named a list, and in both cases the list *was* the defect — so
+//   the fix removed the list instead of extending it. Everything else review asked for is in, and
+//   nobody should read this section as "won't do": a fix that kept either list would have left the
+//   same class of hole open.
+//   - **The `jj help` regeneration recipe is gone.** It was a `node -e` one-liner to paste into the
+//     comment, and review found it unparseable — a `]` closed the array before its `.map`, so the
+//     aliases were spread as *arguments* to `new Set` and silently dropped, and nobody noticed
+//     because nothing ran it. A recipe whose only guarantee is that someone once ran it is the
+//     reason the list was twelve commands short. `jjCommandsFromHelp` is the recipe as code, and a
+//     test runs it against the pinned binary on every `npm test` — so the answer is not "a
+//     corrected recipe", it is "no recipe".
+//   - **The punctuation strip is not a longer list of punctuation.** Review named `…` and `"` as
+//     still escaping; adding them would leave the next typographic quote (`’`, `”`, `。`) to be
+//     found by the next review. `TRAILING` is now the complement of "a letter or a digit", which is
+//     what a verb is made of, so there is no list to fall behind.
 //
 // THE FAIL SET
 //   1. A *mutating* git subcommand anywhere outside packages/pi-vcs. The fail set is the closed
@@ -40,20 +63,36 @@
 //      with git; forbidding them would forbid the mechanism the skills depend on. It is also why a
 //      *new* writing verb has to be added to `GIT_WRITES` to be caught.
 //   2. *Any* jj subcommand outside packages/pi-vcs. There is no read-only half to allow: jj is the
-//      VCS that owns a jj checkout, and the module is the only thing allowed to speak it.
+//      VCS that owns a jj checkout, and the module is the only thing allowed to speak it. (This is
+//      also why the argv test carries a jj *read* — `['jj','log']` — beside the git read that
+//      passes: the two rules differ about reads on purpose.)
 //   3. Three model-facing prose shapes, which the verb rules cannot see:
 //      - "git worktree" — the product's word for an isolated copy is "isolated workspace copy";
 //      - "Git repository: yes" — the old env stamp; the checkout is described from pi-vcs now;
 //      - an empty "Branch:" stamp — a model reads it as a fact and repeats it back.
 //
+// ONE CONDITION, TWO JOBS (`isModule` in `findingsFor`)
+//   `packages/pi-vcs/**` is skipped by the verb rules, and that single condition does two separate
+//   things — both load-bearing, and neither obvious from the line, which is why it carries a comment
+//   at both sites:
+//   1. **It is the table exemption.** pi-vcs's git and jj command tables *are* the implementation;
+//      a scan that judged them would fail on its own subject.
+//   2. **It is why pi-vcs's own jj writes pass.** Rule 2 has no read half and no allowlist, so the
+//      module's `jj workspace add`, `jj new`, `jj bookmark set` would every one be findings without
+//      this gate. Folded into one condition with job 1, either could be "simplified" away while the
+//      other looked like the reason.
+//
 // HOW A COMMAND IS RECOGNISED (and the three landmines earlier reviews found)
 //   A hit needs a command form, in either of the two shapes a command is written in here:
 //   - **text** — the token `git`/`jj` in command position (start of line, or after whitespace, a
 //     quote, a backtick, `$(`, `;`, `|`, `&&`, or a path's `/`, so `/usr/bin/git` is caught) followed
-//     by a subcommand from the closed verb lists below, once trailing sentence punctuation is
-//     stripped (`Never run git push.` is a command — that is the shape a rules file is written in).
-//     A line ending in `\` is folded with the next one first, so `git \` + `commit -m x` is one
-//     command reported on the line it starts;
+//     by a subcommand from the closed verb lists below. The token is cut at the first `[`, `(`, `<`
+//     and then has its trailing punctuation stripped, so `Never run git push.`, `[git push]
+//     (https://…)` and `git commit…` are all commands — the shapes a rules file and a guide are
+//     written in. Both halves are needed: cutting at the bracket reads a markdown link, and the
+//     strip is over *anything that is not a letter or a digit*, which is what a typographic ellipsis
+//     or a curly quote is. A line ending in `\` is folded with the next one first, so `git \` +
+//     `commit -m x` is one command reported on the line it starts;
 //   - **argv** — `"git", ["commit", …]` adjacent in a JS/TS body (`argvFormsIn`).
 //   Four deliberate consequences:
 //   - **Bare nouns are words, not commands.** "the commits exist in git", "a jj developer", "re-run
@@ -101,10 +140,11 @@
 // Exit codes:
 //   0 = clean
 //   1 = findings (each printed as <file>:<line>: <what> — <what to do>)
-//   2 = configuration error: no packages directory, a scan root that cannot be read, or a scan that
-//       found no files (a broken scan must never look like a pass)
+//   2 = configuration error: no packages directory, a `packages` that is not a directory, a scan
+//       root that cannot be read, or a scan that found no files (a broken scan must never look
+//       like a pass)
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { join, relative, sep } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
@@ -139,16 +179,21 @@ const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
  *
  * Several verbs are dual-use — `branch`, `stash`, `tag`, `notes`, `worktree`, `reflog`,
  * `symbolic-ref`, `read-tree` all have read or listing forms. This list judges the *verb*, not the
- * flags, so any use of one of them fails and an `ALLOW` row is the escape hatch if a legitimate read
- * form ever appears. Erring that way is deliberate: a guard that under-matches is the one that lets
- * the epic's invariants rot.
+ * flags, so any use of one of them fails. Erring that way is deliberate: a guard that under-matches
+ * is the one that lets the epic's invariants rot — and a read is easy to say so for, which is why
+ * every one of those eight carries the read's answer in its remedy. That sentence was the *write*
+ * answer handed to a *read*: `stash list`, `tag --list`, `worktree list`, `notes list`, `reflog`,
+ * `symbolic-ref --short HEAD` and `branch --show-current` are all answered by `vcs status`/`vcs
+ * head`, and a reader told "no vcs verb does this" went looking for a write that does not exist.
+ * (`read-tree` is the eighth and is not a read at all — it overwrites the index it compares
+ * against, so its remedy names `vcs changed` as the comparison and the overwrite as the write.)
  */
 const GIT_WRITES = new Map([
   ['add', 'use vcs commit instead'],
   ['am', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['apply', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['bisect', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
-  ['branch', 'use vcs commit instead — the commit names the work'],
+  ['branch', 'use vcs commit instead — the commit names the work; `branch --show-current` is a read that vcs head answers'],
   ['bundle', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['checkout', 'use the vcs workspace.new and commit verbs instead'],
   ['checkout-index', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
@@ -176,16 +221,16 @@ const GIT_WRITES = new Map([
   ['mktree', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['multi-pack-index', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['mv', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
-  ['notes', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
+  ['notes', 'vcs status answers the read (`notes list`); nothing outside packages/pi-vcs may write VCS state'],
   ['pack-objects', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['pack-refs', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['prune', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['pull', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['push', 'use vcs land instead'],
-  ['read-tree', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
+  ['read-tree', 'use vcs changed for the comparison — read-tree overwrites the index it compares against'],
   ['remote', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['rebase', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
-  ['reflog', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
+  ['reflog', 'vcs head answers the read; rewriting the reflog is a write no vcs verb performs'],
   ['repack', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['replace', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['reset', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
@@ -193,16 +238,16 @@ const GIT_WRITES = new Map([
   ['revert', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['rm', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['sparse-checkout', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
-  ['stash', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
+  ['stash', 'vcs status answers the read (`stash list`); nothing outside packages/pi-vcs may write VCS state'],
   ['submodule', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['switch', 'use the vcs workspace.new and commit verbs instead'],
-  ['symbolic-ref', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
-  ['tag', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
+  ['symbolic-ref', 'vcs head answers the read (`symbolic-ref --short HEAD`); setting a ref is a write no vcs verb performs'],
+  ['tag', 'vcs status answers the read (`tag --list`); nothing outside packages/pi-vcs may write VCS state'],
   ['update-index', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['update-ref', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['unpack-objects', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
   ['update-server-info', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
-  ['worktree', 'use the vcs workspace.new and workspace.rm verbs instead'],
+  ['worktree', 'use the vcs workspace.new and workspace.rm verbs instead; `worktree list` is a read that vcs status answers'],
   ['write-tree', 'no vcs verb does this; nothing outside packages/pi-vcs may write VCS state'],
 ]);
 
@@ -212,22 +257,23 @@ const GIT_WRITES = new Map([
  * A closed list rather than "any word after jj": "a jj developer" and "in a jj checkout" are prose,
  * and the second word of a sentence about jj is not evidence of a command.
  *
- * **Regenerated from `jj help`, not from memory.** The first version of this list was hand-written
- * and was missing twelve commands that exist on the pinned floor (jj 0.47.1) — `next`, `prev`,
- * `restore`, `revert`, `redo`, `converge`, `diffedit`, `operation`, `unsign`, `gerrit`, `help`,
- * `version` — and aliases (`ci` was not in it at all), so `jj ci -m wip` passed. To regenerate:
- *
- *   node -e 'const h=require("node:child_process").execFileSync("jj",["help"],{encoding:"utf8"});
- *   console.log([...new Set([...h.matchAll(/^  ([a-z][a-z-]*)\s{2,}/gm)].map(m=>m[1]),
- *   ...h.matchAll(/alias: (?!-)([a-z-]+)/g).map(m=>m[1])])].sort().join(" "))'
- *
- * and paste the result below, alphabetized. The alias group needs the `(?!-)`: jj 0.47.1 prints
- * `[alias: --at-op]` for a *global option*, and without the guard the recipe emits `--at-op` as if
- * it were a command. (Aliases are one group for the whole command set — `b`, `ci`, `st`, `desc`,
- * `op`, `evolution-log`; `op` was already in the hand-written list.) A jj newer than the floor that
- * adds a command has to be added here — that is the cost of not flagging bare nouns.
+ * **Regenerated from `jj help`, not from memory — and now by a test, not by hand.** The first
+ * version of this list was hand-written and was missing twelve commands that exist on the pinned
+ * floor (jj 0.47.1) — `next`, `prev`, `restore`, `revert`, `redo`, `converge`, `diffedit`,
+ * `operation`, `unsign`, `gerrit`, `help`, `version` — plus the aliases, so `jj ci -m wip` passed.
+ * The fix was a recipe in this comment, which is a guarantee that someone ran it once: review found
+ * the recipe did not even parse (a `]` closed the array literal before its `.map`, so `new Set` got
+ * an array as one argument and every alias as another and silently dropped them), and correct or
+ * not, nothing ran it again. The extraction is code now — `jjCommandsFromHelp` below — and
+ * `no-vcs-writes.test.mjs` regenerates the list from the pinned jj's `jj help` and fails on drift
+ * with the missing and the extra names, skipping visibly (`SKIP: …`) where jj is not installed.
+ * The `(?!-)` on the alias pattern is load-bearing: jj 0.47.1 prints `[alias: --at-op]` for a
+ * *global option*, and without the guard the generator emits `--at-op` as if it were a command.
+ * Aliases are one group for the whole command set — `b`, `ci`, `st`, `desc`, `op`, `evolution-log`
+ * — and they belong in it: `jj ci -m wip` writes a commit, and the alias is what a model reads in
+ * a skill before it copies it.
  */
-const JJ_COMMANDS = new Set([
+export const JJ_COMMANDS = new Set([
   'abandon', 'absorb', 'arrange', 'b', 'bisect', 'bookmark', 'ci', 'commit', 'config', 'converge',
   'desc', 'describe', 'diff', 'diffedit', 'duplicate', 'edit', 'evolog', 'evolution-log', 'file',
   'fix', 'gerrit', 'git', 'help', 'interdiff', 'log', 'metaedit', 'new', 'next', 'op', 'operation',
@@ -235,6 +281,20 @@ const JJ_COMMANDS = new Set([
   'sign', 'simplify-parents', 'sparse', 'split', 'squash', 'st', 'status', 'tag', 'undo', 'unsign',
   'util', 'version', 'workspace',
 ]);
+
+/**
+ * The list above, regenerated from a `jj help` transcript.
+ *
+ * Two groups, both of them parsed out of the help text rather than remembered: the `Commands:`
+ * table (two spaces, a lowercase name, two or more spaces, the blurb) and the `[default alias: x]`
+ * / `[alias: x]` suffixes that sit inside those blurbs. The `(?!-)` is the whole reason the alias
+ * pattern is not `[a-z-]+` on its own — see the doc comment above.
+ */
+export function jjCommandsFromHelp(help) {
+  const names = [...help.matchAll(/^ {2}([a-z][a-z-]*)\s{2,}/gm)].map((match) => match[1]);
+  const aliases = [...help.matchAll(/alias: (?!-)([a-z-]+)/g)].map((match) => match[1]);
+  return new Set([...names, ...aliases]);
+}
 
 /** The three model-facing prose shapes, as [rule id, pattern, message]. */
 const PROSE = [
@@ -269,7 +329,7 @@ const ALLOW = [
 ];
 
 /** Directories never descended into, and file names never scanned. */
-const SKIP_DIRS = new Set(['node_modules', 'test', 'fixtures', 'dist', 'coverage', '.git', '.jj']);
+const SKIP_DIRS = new Set(['node_modules', 'test', 'fixtures', 'dist', 'coverage', 'docs', '.git', '.jj']);
 const SKIP_FILE = /\.test\.[^./]+$/;
 /** Binary-ish files: present under a scan root but never prose. */
 const SKIP_EXT = /\.(?:png|jpe?g|gif|webp|ico|pdf|zip|gz|tgz|woff2?|ttf|mp4|so|node|wasm)$/i;
@@ -284,26 +344,21 @@ const MAX_BYTES = 1_000_000;
  */
 const SELF = 'scripts/ci/no-vcs-writes.mjs';
 /**
- * The per-package directories that hold prose: instructions a model reads (skills, agent
- * templates, `.pi/agents`), prompt strings and tool descriptions (src, extensions), and the
- * workflow formula. The plan pinned skills, agent-templates and src; `extensions`, `formulas` and
- * `.pi/agents` carry the same kind of text — a tool description or a package-local agent template
- * is read by a model exactly like a prompt — and covering them costs nothing today.
+ * The documents that describe the product rather than instruct a model, skipped by name. This is
+ * the whole exclusion from the inverted scan (`packages/*` is otherwise read whole), so a new kind
+ * of document has to be added here deliberately — and a new *directory* is scanned by default.
+ * `LICENSE`, `LICENCE` and `NOTICE` carry no extension; the pattern takes a suffix but does not
+ * need one.
  */
-const LEAVES = ['skills', 'agent-templates', 'src', 'extensions', 'formulas', '.pi/agents'];
+const DOC_FILE =
+  /^(?:README|CHANGELOG|CHANGES|HISTORY|CONTRIBUTING|CODE_OF_CONDUCT|SECURITY|ROADMAP|LICEN[SC]E|NOTICE)(?:\.[^/]*)?$/i;
 
 /**
- * The instruction files that live *outside* those directories: `AGENTS.md` is the rules file a
- * coding agent is handed, at the repo root and per package. Leaving it out was a hole found in
- * review: `packages/pi-subagents/AGENTS.md` held eight mutating git forms in a "## Git" section
- * that says "never commit, the user commits manually" — instruction text by any reading.
- *
- * What is deliberately *not* here: package `README.md`s, `CHANGELOG.md`s, `docs/` and
- * `docs/superpowers/specs/`. Those describe the product rather than instructing a model — a
- * changelog entry quoting `git worktree add` is describing what a past version did, and a design
- * spec quoting it is the measured fact the module was built on. Linting history would be red
- * forever, which is how a guard gets disabled. The line is *text given as instruction* (AGENTS.md,
- * skills, templates, prompts, tool descriptions, formulas) and *everything a human runs* (scripts).
+ * `AGENTS.md` is the rules file a coding agent is handed — at the repo root, and (reached by the
+ * package walk) in each package. Leaving it out was a hole found in review:
+ * `packages/pi-subagents/AGENTS.md` held eight mutating git forms in a "## Git" section that says
+ * "never commit, the user commits manually" — instruction text by any reading. It is scanned
+ * because it is *not* a `DOC_FILE`, not because it is on a list.
  */
 const AGENTS_FILES = ['AGENTS.md'];
 /** The non-package scan roots, relative to the repo root. */
@@ -332,27 +387,27 @@ function* walk(dir) {
       continue;
     }
     if (!entry.isFile()) continue;
-    if (SKIP_FILE.test(entry.name) || SKIP_EXT.test(entry.name)) continue;
+    if (SKIP_FILE.test(entry.name) || SKIP_EXT.test(entry.name) || DOC_FILE.test(entry.name)) continue;
     yield path;
   }
 }
 
-/** The package directories, or a configuration error naming what is missing. */
+/**
+ * The package directories, or a configuration error naming what is missing.
+ *
+ * A scan root that exists but is not a directory is a broken scan, not an empty one: silently
+ * skipping it would turn "someone replaced packages with a file" into a green run.
+ */
 function packageDirs() {
   const packagesDir = join(repoRoot, 'packages');
   if (!existsSync(packagesDir)) fail(`no packages directory at ${packagesDir}.`);
+  if (!statSync(packagesDir).isDirectory()) fail(`cannot scan ${packagesDir}: it is not a directory.`);
   return readdirSync(packagesDir, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
     .map((entry) => entry.name)
     .sort();
 }
 
-/**
- * Every file the guard reads, as absolute paths, in a stable order.
- *
- * A scan root that exists but is not a directory is a broken scan, not an empty one: silently
- * skipping it would turn "someone moved packages/x/skills" into a green run.
- */
 /** The `AGENTS.md` files of one directory, if any: they are the model's rules file, not a doc. */
 function agentFiles(dir) {
   return AGENTS_FILES.map((name) => join(dir, name)).filter((file) => existsSync(file));
@@ -360,15 +415,9 @@ function agentFiles(dir) {
 
 function scanSet() {
   const files = [];
-  for (const pkg of packageDirs()) {
-    for (const leaf of LEAVES) {
-      const root = join(repoRoot, 'packages', pkg, leaf);
-      if (!existsSync(root)) continue;
-      if (!statSync(root).isDirectory()) fail(`cannot scan ${root}: it is not a directory.`);
-      files.push(...walk(root));
-    }
-    files.push(...agentFiles(join(repoRoot, 'packages', pkg)));
-  }
+  // Every package, whole: the inversion. A directory this guard has never heard of is scanned, so
+  // a `commands/` or `.pi/prompts` added tomorrow needs no edit here to be covered.
+  for (const pkg of packageDirs()) files.push(...walk(join(repoRoot, 'packages', pkg)));
   files.push(...agentFiles(repoRoot));
   for (const root of SCRIPT_ROOTS) {
     const path = join(repoRoot, root);
@@ -376,6 +425,8 @@ function scanSet() {
     if (!statSync(path).isDirectory()) fail(`cannot scan ${path}: it is not a directory.`);
     files.push(...walk(path).filter((file) => relative(repoRoot, file).split(sep).join('/') !== SELF));
   }
+  // A guard that reads nothing proves nothing, and an empty walk is indistinguishable from a
+  // broken one: exit 2 rather than a green line over zero files.
   if (files.length === 0) {
     fail(`the scan found no files under ${repoRoot} — a guard that reads nothing proves nothing.`);
   }
@@ -460,20 +511,33 @@ const commandAt = (name) => new RegExp(`(^|[^A-Za-z0-9_.])${name}\\b`, 'g');
 const GIT_AT = commandAt('git');
 const JJ_AT = commandAt('jj');
 
-/** Options that take the *next* token as their argument, so it is not the subcommand. */
-const GIT_VALUE_FLAGS = new Set(['-c', '-C']);
+/**
+ * Options that take the *next* token as their argument, so it is not the subcommand.
+ *
+ * invocation were missing: `git --git-dir /x/.git commit` handed the loop `/x/.git` as the
+ * subcommand, which is in neither verb list, so the write passed, and `--work-tree`, `--namespace`
+ * and `--config-env` have the same shape. All four are in the set.
+ */
+const GIT_VALUE_FLAGS = new Set(['-c', '-C', '--git-dir', '--work-tree', '--namespace', '--config-env']);
 const JJ_VALUE_FLAGS = new Set(['-R', '--repository', '--at-op']);
 
 /**
  * The subcommand of a `git …`/`jj …` occurrence: the first bare token, with git's global options
  * skipped (`-c key=value`, `-C <dir>`, `--no-optional-locks`, `--literal-pathspecs`).
  *
- * `TRAILING` is why a command at the end of an English sentence is still a command: "Never run git
- * push." hands the token `push.`, and `[git push]` hands `push]`. No git or jj verb contains any of
- * those characters, so stripping them can only ever reveal a verb — and a rules file is written in
- * exactly that shape ("Never run git push."), which is the text this guard exists to read.
+ * Two steps, and both are why a command in English prose is still read as one:
+ *   - `CUT_AT` truncates the token at the first `[`, `(`, `<`: a markdown link hands the token
+ *     `push](https://…)`, and the verb is everything before the bracket;
+ *   - `TRAILING` then strips whatever is left of the punctuation, so `Never run git push.` and
+ *     `git commit…` (a typographic ellipsis) are both commands, and `[git push]` is the third.
+ *
+ * Nothing a git or jj verb is made of survives either step: a verb is letters and interior
+ * hyphens, so cutting at a bracket and stripping to a letter or a digit can only ever reveal one.
+ * A rules file is written in exactly that shape ("Never run git push."), which is the text this
+ * guard exists to read.
  */
-const TRAILING = /[`"'),;:.!?\]}>]+$/;
+const CUT_AT = /[[(<]/;
+const TRAILING = /[^\p{L}\p{N}]+$/u;
 
 function subcommandOf(rest, valueFlags = GIT_VALUE_FLAGS) {
   const tokens = rest.trim().split(/\s+/).filter(Boolean);
@@ -484,7 +548,8 @@ function subcommandOf(rest, valueFlags = GIT_VALUE_FLAGS) {
       continue;
     }
     if (token.startsWith('-')) continue;
-    return token.replace(TRAILING, '').toLowerCase();
+    const cut = token.search(CUT_AT);
+    return (cut === -1 ? token : token.slice(0, cut)).replace(TRAILING, '').toLowerCase();
   }
   return undefined;
 }
@@ -594,9 +659,13 @@ function jjRule(verb) {
  */
 function findingsFor(path, text) {
   const file = relative(repoRoot, path).split(sep).join('/');
-  // packages/pi-vcs is the one place git and jj are the subject: its command strings are the
-  // implementation the whole epic routes through. It is held to the prose rules only, because a
-  // model reads its refusals and notices even though it may spell the commands behind them.
+  // Two jobs, one condition — see the header, "ONE CONDITION, TWO JOBS":
+  //   1. the *table exemption*: pi-vcs's git and jj command tables are the implementation this
+  //      whole epic routes through, and a scan that judged them would fail on its own subject;
+  //   2. *why pi-vcs's own jj writes pass*: rule 2 has no read half, so `jj workspace add` inside
+  //      the module would be a finding without this gate. Both jobs are the header's; this is the
+  //      line they belong to, and removing the gate "because the tables are all that is in there"
+  //      breaks job 2.
   const isModule = file.startsWith('packages/pi-vcs/');
   // One body, and both rule families read it: comments are a note to maintainers, not text a
   // model or a shell receives, so a design note that says "git merge" is not a violation —
@@ -626,62 +695,91 @@ function findingsFor(path, text) {
 // ---------------------------------------------------------------------------------------------
 // Running the guard
 
-const allowed = new Map(ALLOW.map((entry) => [`${entry.file}\u0000${entry.rule}`, { ...entry, used: 0 }]));
-const findings = [];
-const sawFiles = new Set();
-let scanned = 0;
+function main() {
+  const allowed = new Map(
+    ALLOW.map((entry) => [`${entry.file}\u0000${entry.rule}`, { ...entry, used: 0 }]),
+  );
+  const findings = [];
+  const sawFiles = new Set();
+  /** Files the size cap kept out of the scan, by name: uncounted is not the same as clean. */
+  const oversize = [];
+  let scanned = 0;
 
-for (const path of scanSet()) {
-  let text;
-  try {
-    const size = statSync(path).size;
-    if (size > MAX_BYTES) continue;
-    text = readFileSync(path, 'utf8');
-  } catch (error) {
-    fail(`cannot read ${path} (${error.message})`);
-  }
-  scanned += 1;
-  sawFiles.add(relative(repoRoot, path).split(sep).join('/'));
-  for (const finding of findingsFor(path, text)) {
-    const exemption = allowed.get(`${finding.file}\u0000${finding.rule}`);
-    if (exemption === undefined) {
-      findings.push(finding);
-      continue;
+  for (const path of scanSet()) {
+    let text;
+    try {
+      const size = statSync(path).size;
+      if (size > MAX_BYTES) {
+        oversize.push(relative(repoRoot, path).split(sep).join('/'));
+        continue;
+      }
+      text = readFileSync(path, 'utf8');
+    } catch (error) {
+      fail(`cannot read ${path} (${error.message})`);
     }
-    exemption.used += 1;
+    scanned += 1;
+    sawFiles.add(relative(repoRoot, path).split(sep).join('/'));
+    for (const finding of findingsFor(path, text)) {
+      const exemption = allowed.get(`${finding.file}\u0000${finding.rule}`);
+      if (exemption === undefined) {
+        findings.push(finding);
+        continue;
+      }
+      exemption.used += 1;
+    }
   }
-}
 
-// An exemption that suppressed nothing is a claim nobody re-checked: report it as a finding so a
-// stale row cannot sit in the table looking like coverage. Checked only for a file the scan
-// actually read — in a partial tree (the guard's own tests build one per case) a row points at a
-// path that is simply not there, and a row whose file has been deleted is review's business, not
-// something a walk can tell apart from a checkout that only carries part of the repo.
-const stale = [...allowed.values()].filter((entry) => entry.used === 0 && sawFiles.has(entry.file));
+  // Printed before the verdict, and in both directions: on a pass these files are the part of the
+  // repo nobody read, and a cap that hides them makes the OK line's count a false claim.
+  if (oversize.length > 0) {
+    console.log(
+      `NOTE: ${oversize.length} file${oversize.length === 1 ? '' : 's'} over the ${MAX_BYTES}-byte cap ` +
+        `${oversize.length === 1 ? 'was' : 'were'} not scanned: ${oversize.join(', ')}`,
+    );
+  }
 
-if (findings.length === 0 && stale.length === 0) {
-  const excused = [...allowed.values()].reduce((sum, entry) => sum + entry.used, 0);
-  const rows = [...allowed.values()].filter((entry) => entry.used > 0).length;
-  console.log(
-    `OK: no VCS writes or VCS-specific prose outside packages/pi-vcs (${scanned} files scanned, ` +
-      `${excused} finding${excused === 1 ? '' : 's'} excused by ${rows} reviewed ` +
-      `exemption${rows === 1 ? '' : 's'}).`,
+  // An exemption that suppressed nothing is a claim nobody re-checked: report it as a finding so a
+  // stale row cannot sit in the table looking like coverage. Checked only for a file the scan
+  // actually read — in a partial tree (the guard's own tests build one per case) a row points at a
+  // path that is simply not there, and a row whose file has been deleted is review's business, not
+  // something a walk can tell apart from a checkout that only carries part of the repo.
+  const stale = [...allowed.values()].filter((entry) => entry.used === 0 && sawFiles.has(entry.file));
+
+  if (findings.length === 0 && stale.length === 0) {
+    const excused = [...allowed.values()].reduce((sum, entry) => sum + entry.used, 0);
+    const rows = [...allowed.values()].filter((entry) => entry.used > 0).length;
+    console.log(
+      `OK: no VCS writes or VCS-specific prose outside packages/pi-vcs (${scanned} files scanned, ` +
+        `${excused} finding${excused === 1 ? '' : 's'} excused by ${rows} reviewed ` +
+        `exemption${rows === 1 ? '' : 's'}).`,
+    );
+    process.exit(0);
+  }
+
+  for (const finding of findings) console.log(`${finding.file}:${finding.line}: ${finding.message}`);
+  for (const entry of stale) {
+    console.log(
+      `${entry.file}: stale exemption ${entry.rule} — nothing matched it, so it no longer covers ` +
+        `anything (${entry.reason}). Remove the row from ALLOW.`,
+    );
+  }
+
+  console.error(
+    `\nVCS-neutrality gate FAILED: ${findings.length} finding${findings.length === 1 ? '' : 's'}` +
+      `${stale.length === 0 ? '' : `, ${stale.length} stale exemption${stale.length === 1 ? '' : 's'}`}. ` +
+      'Nothing outside packages/pi-vcs may write VCS state, and model-facing text must not name a ' +
+      'VCS command: route the work through the `vcs` tool (or the pi-vcs module API) instead.',
   );
-  process.exit(0);
+  process.exit(1);
 }
 
-for (const finding of findings) console.log(`${finding.file}:${finding.line}: ${finding.message}`);
-for (const entry of stale) {
-  console.log(
-    `${entry.file}: stale exemption ${entry.rule} — nothing matched it, so it no longer covers ` +
-      `anything (${entry.reason}). Remove the row from ALLOW.`,
-  );
+/**
+ * `no-vcs-writes.test.mjs` imports `JJ_COMMANDS` and `jjCommandsFromHelp` to regenerate the jj list
+ * against the pinned binary. Without this comparison that import would scan the repo and call
+ * `process.exit(0)`, ending the test run instead of answering the question — so the *run* moved
+ * behind the check, rather than the exports moving to a second file, because the rule and the
+ * proof of it belong in one readable place.
+ */
+if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main();
 }
-
-console.error(
-  `\nVCS-neutrality gate FAILED: ${findings.length} finding${findings.length === 1 ? '' : 's'}` +
-    `${stale.length === 0 ? '' : `, ${stale.length} stale exemption${stale.length === 1 ? '' : 's'}`}. ` +
-    'Nothing outside packages/pi-vcs may write VCS state, and model-facing text must not name a ' +
-    'VCS command: route the work through the `vcs` tool (or the pi-vcs module API) instead.',
-);
-process.exit(1);

@@ -80,6 +80,20 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      # The guard's test file regenerates `JJ_COMMANDS` from `jj help` and fails when the list has
+      # drifted from the floor (`jj next`, `jj restore` and ten others were missing once). Without
+      # jj that check skips visibly, which is right on a laptop and wrong here: this is the job
+      # that owns the claim, so it installs the same pinned build the package gates use.
+      - name: Install pinned jj
+        run: |
+          set -euo pipefail
+          JJV=0.47.1
+          # The release publishes no checksum asset, so the digest is pinned here: the step fails
+          # before installing anything if the tarball is not the one this line names.
+          JJSHA=d4b657f622ee50929c8916466dfa3d6a6c17a0a32b50e7b2c793707ec9ebcad7
+          curl -fsSL -o jj.tar.gz "https://github.com/jj-vcs/jj/releases/download/v${JJV}/jj-v${JJV}-x86_64-unknown-linux-musl.tar.gz"
+          echo "${JJSHA}  jj.tar.gz" | sha256sum -c -
+          tar -xzf jj.tar.gz && sudo install -m755 ./jj /usr/local/bin/jj && jj --version
       - name: Run the VCS-neutrality guard's tests
         run: node --test scripts/ci/no-vcs-writes.test.mjs
       - name: Run the VCS-neutrality guard
