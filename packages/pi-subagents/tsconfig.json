@@ -3,6 +3,19 @@
     "target": "ES2022",
     "module": "ES2022",
     "moduleResolution": "bundler",
+    // pi-vcs is a `file:` dependency whose sources are `.ts`, imported with their extensions (that
+    // package is loaded by node's type stripping and is never compiled). Typechecking pi-subagents
+    // resolves into those sources, so this program has to accept the same spelling. `typecheck` is
+    // `tsc --noEmit`, which is what permits the option.
+    //
+    // An emitting build needs one of `noEmit` / `emitDeclarationOnly` /
+    // `rewriteRelativeImportExtensions` alongside this option (TS5096), and the choice here is
+    // `rewriteRelativeImportExtensions`: it keeps `npm run build` producing `dist` JavaScript, with
+    // every relative `.ts` specifier rewritten to `.js` so the output is runnable. `pi-vcs`'s own
+    // sources are not emitted either way — they are a `file:` dependency, typechecked through
+    // their `.ts` entry point and never compiled here — which is why `rootDir: "src"` stays.
+    "allowImportingTsExtensions": true,
+    "rewriteRelativeImportExtensions": true,
     "strict": true,
     "esModuleInterop": true,
     "skipLibCheck": true,

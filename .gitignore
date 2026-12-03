@@ -1,5 +1,6 @@
 .env
 .worktrees/
+.workspaces/
 .beads/
 node_modules/
 package-lock.json

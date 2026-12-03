@@ -4,7 +4,7 @@ description: Use when executing implementation plans with independent tasks in t
 disable-model-invocation: true
 ---
 
-> **Related skills:** Need an isolated workspace? `/skill:using-git-worktrees`. Need a plan first? `/skill:writing-plans`. Done? `/skill:finishing-a-development-branch`.
+> **Related skills:** Need an isolated workspace? `/skill:using-isolated-workspaces`. Need a plan first? `/skill:writing-plans`. Done? `/skill:finishing-a-development-branch`.
 
 # Subagent-Driven Development
 
@@ -62,7 +62,7 @@ digraph when_to_use {
 
 > **Read now:** [reference/subagent-workflows.md](reference/subagent-workflows.md) — SubagentWorkflow batch semantics, wave-parallel implementation, the context budget, and the absent-workflow fallback. Read before dispatching a wave or any workflow.
 
-For plans with several ready, INDEPENDENT tasks, waves of PAIRWISE-DISJOINT file sets may run on the workflow (`scripts/wave-parallel.js`); if `SubagentWorkflow` is absent, the sequential Agent loop is unchanged — never emulate a wave with parallel `Agent` calls.
+For plans with several ready, INDEPENDENT tasks, waves of PAIRWISE-DISJOINT file sets may run on the workflow (`scripts/wave-parallel.js`) — each item in its own isolated copy, `workspace` + `baseSha` per item; if `SubagentWorkflow` is absent, the sequential Agent loop is unchanged — never emulate a wave with parallel `Agent` calls.
 
 ## The Process
 
@@ -91,7 +91,7 @@ digraph process {
         "Append completion to ledger, mark todo complete" [shape=box];
     }
 
-    "Setup: worktree, ledger check, read plan, pre-flight review" [shape=box];
+    "Setup: workspace, ledger check, read plan, pre-flight review" [shape=box];
     "More tasks remain?" [shape=diamond];
     "Stop and ask user: ready for final review?" [shape=box];
     "Dispatch final code reviewer (../requesting-code-review/code-reviewer.md)" [shape=box];
@@ -102,7 +102,7 @@ digraph process {
     "Claim verify (/skill:verification-before-completion)" [shape=box];
     "Use /skill:finishing-a-development-branch" [shape=box style=filled fillcolor=lightgreen];
 
-    "Setup: worktree, ledger check, read plan, pre-flight review" -> "Dispatch implementer subagent (./implementer-prompt.md)";
+    "Setup: workspace, ledger check, read plan, pre-flight review" -> "Dispatch implementer subagent (./implementer-prompt.md)";
     "Dispatch implementer subagent (./implementer-prompt.md)" -> "Implementer asks questions?";
     "Implementer asks questions?" -> "Answer questions, provide context" [label="yes"];
     "Answer questions, provide context" -> "Implementer implements, tests, commits, self-reviews";
@@ -142,7 +142,7 @@ digraph process {
 Call `set_phase({ phase: "development" })` at the start of the skill.
 
 Ensure the work happens in an isolated workspace: use
-`/skill:using-git-worktrees` to create one or verify the existing one.
+`/skill:using-isolated-workspaces` to create one or verify the existing one.
 Never start implementation on a main/master branch without your human
 partner's explicit consent.
 
@@ -204,7 +204,7 @@ and is re-read on every later turn. Hand artifacts over as files.
 
 ### 1. Dispatch the implementer
 
-Record BASE (`git rev-parse HEAD`) before dispatching — the review package
+Record BASE (`(await tools.vcs({ verb: "head" })).head.id`) before dispatching — the review package
 and fix-round diffs need it.
 
 - **Task bead:** before dispatching an implementer, note the task's bead id
@@ -243,7 +243,7 @@ Template: [implementer-prompt.md](implementer-prompt.md)
 
 Implementer subagents report one of four statuses. Handle each appropriately:
 
-**DONE:** Generate the review package (`scripts/review-package <implement-step-id> BASE HEAD`, from this skill's directory — it prints the unique file path it wrote; BASE is the commit you recorded before dispatching the implementer — never `HEAD~1`, which silently drops all but the last commit of a multi-commit task), then dispatch the task reviewer with the printed path.
+**DONE:** Generate the review package (`scripts/review-package <implement-step-id> <BASE_SHA> <HEAD_SHA>`, from this skill's directory — it prints the unique file path it wrote; BASE_SHA is the commit you recorded before dispatching the implementer and HEAD_SHA is `(await tools.vcs({ verb: "head" })).head.id` once the implementer has finished — never `HEAD~1`, which silently drops all but the last commit of a multi-commit task), then dispatch the task reviewer with the printed path.
 
 **DONE_WITH_CONCERNS:** The implementer completed the work but flagged doubts. Read the concerns before proceeding. If the concerns are about correctness or scope, address them before review. If they're observations (e.g., "this file is getting large"), record them on the ledger's `wrap-up` list ([reference/disposition.md](reference/disposition.md) § "Where the list lives") and proceed to review.
 
@@ -274,15 +274,16 @@ disposition policy, recorded on the ledger's `wrap-up` list the same way
 ([reference/disposition.md](reference/disposition.md) § "Where the list lives").
 
 - Hand the reviewer its diff as a file: run this skill's
-  `scripts/review-package <implement-step-id> BASE HEAD` and pass the reviewer the file path
-  it prints (or, without bash: `git log --oneline`, `git diff --stat`,
+  `scripts/review-package <implement-step-id> <BASE_SHA> <HEAD_SHA>` and pass the reviewer the
+  file path it prints (or, without bash: `git log --oneline`, `git diff --stat`,
   and `git diff -U10` for the range, redirected to one uniquely named
   file). The output never enters your own context, and the reviewer works
   from that file — the commit list, the stat summary, then the diff in
   ~400-line slices (the prompts bound it; a 700 KB package must never
-  arrive as one Read result). Use the BASE you recorded before dispatching
-  the implementer —
-  never `HEAD~1`, which silently truncates multi-commit tasks. Never
+  arrive as one Read result). Use the BASE_SHA you recorded before
+  dispatching the implementer, and the HEAD_SHA that
+  `(await tools.vcs({ verb: "head" })).head.id` gives once the implementer has
+  finished — never `HEAD~1`, which silently truncates multi-commit tasks. Never
   dispatch a task reviewer without a diff file.
 > **Read now:** [reference/task-review.md](reference/task-review.md) — reviewer inputs, the Global Constraints lens, anti-pre-judging directives, and the cannot-verify rule. Read before dispatching a task reviewer.
 > **Read now:** [reference/disposition.md](reference/disposition.md) — what happens to a finding the cycle would otherwise park: fix now, drop, or defer. Read before acting on any review finding.
@@ -324,8 +325,10 @@ Do NOT automatically dispatch final review or start the finishing skill. The use
 
 After the user confirms, call `set_phase({ phase: "development" })`.
 The final whole-branch review gets a package too:
-run `scripts/review-package <implement-step-id> MERGE_BASE HEAD` (MERGE_BASE is the
-branch point) and dispatch the `code-reviewer` agent with the
+run `scripts/review-package <implement-step-id> <BASE_SHA> <HEAD_SHA>` (BASE_SHA is the
+branch point, `(await tools.vcs({ verb: "mergeBase" })).mergeBase`, and HEAD_SHA the commit the work
+sits on, `(await tools.vcs({ verb: "head" })).head.id` — pass both as ids, never the literal `HEAD`)
+and dispatch the `code-reviewer` agent with the
 [code-reviewer.md](../requesting-code-review/code-reviewer.md) template from
 the requesting-code-review skill, passing the printed package path.
 
@@ -334,7 +337,7 @@ scoped re-review, then adjudicate any residuals with the breaker rules
 above. When the final review is clean:
 1. Confirm `executing-plans` readiness — `beads_mol_ready({ id: "<implement-step-id>" })` must return no ready steps — then close the `implement` step — `beads_close({ ids: "<implement-step-id>", reason: "all tasks complete" })` — which unblocks `wrap-up`.
 2. Work the `wrap-up` step. Resolve it with `beads_list({ label: "step:wrap-up", mol: "<root-id>" })` and claim it. Disposition every parked finding per [reference/disposition.md](reference/disposition.md): fix it now, drop it as a non-issue with a recorded reason, or put the genuine defers to your human partner as ONE batched question and file only what they approve. Then report fixes, drops (with reasons), and defers, and close `wrap-up` — `beads_close({ ids: "<wrap-up-step-id>", reason: "<fixed N, dropped M, deferred K (beads …)>" })` — which unblocks `verify`. **If the molecule has no `step:wrap-up`** (it was poured before this step existed), skip straight to step 3.
-3. Delete this plan's workspace (the record now lives in git). This runs **after the wrap-up step**: the ledger is the wrap-up step's input, so deleting it earlier destroys the list being worked.
+3. Delete this plan's workspace (it is scratch state; the work it tracked is committed and named by now). This runs **after the wrap-up step**: the ledger is the wrap-up step's input, so deleting it earlier destroys the list being worked.
 4. Claim `verify` (`beads_update({ id: "<verify-step-id>", claim: true })` — resolve `<verify-step-id>`/`<finish-step-id>` with `beads_list({ label: "step:verify" | "step:finish", mol: "<root-id>" })`) and proceed to that work before the finishing handoff below — use `/skill:verification-before-completion`, which closes `verify`, surfaces the human `smoke-test-approved` gate, and works `finish`.
 5. Then announce "I'm using the finishing-a-development-branch skill to complete this work." and hand off: **REQUIRED SUB-SKILL:** `/skill:finishing-a-development-branch` — tell the user to type `/finish` to load it.
 
@@ -350,7 +353,7 @@ After generating the package, choose the review path:
 ## Integration
 
 **Required workflow skills:**
-- **`/skill:using-git-worktrees`** - Recommended: Set up isolated workspace before starting. For small changes, branching in the current directory is acceptable with human approval.
+- **`/skill:using-isolated-workspaces`** - Recommended: Set up isolated workspace before starting. For small changes, branching in the current directory is acceptable with human approval.
 - **`/skill:writing-plans`** - Creates the plan this skill executes
 - **`/skill:requesting-code-review`** - Code review template for the final whole-branch reviewer
 - **`/skill:finishing-a-development-branch`** - Complete development after final review

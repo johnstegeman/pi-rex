@@ -33,10 +33,14 @@ Call `set_phase({ phase: "development" })` — code review is still the developm
 
 ## How to Request
 
-**1. Get git SHAs:**
-```bash
-BASE_SHA=$(git merge-base origin/main HEAD)   # branch point; adopt the repo's base branch if not main
-HEAD_SHA=$(git rev-parse HEAD)
+**1. Get the range from the vcs tool** (`vcs` has codemode exposure too, like the `beads_*` tools):
+
+```
+// in a codemode script
+// BASE_SHA: the branch point. The module prefers origin/main, then main (in a jj checkout: the
+// trunk or the `main` bookmark), and refuses loudly when neither resolves.
+const BASE_SHA = (await tools.vcs({ verb: "mergeBase" })).mergeBase
+const HEAD_SHA = (await tools.vcs({ verb: "head" })).head.id
 ```
 
 Inside `/skill:subagent-driven-development`, pass the per-task BASE recorded before the implementer was dispatched — never `HEAD~1`, which drops all but the last commit of a multi-commit task.
@@ -67,8 +71,8 @@ Dispatch a `code-reviewer` subagent, filling the template at [code-reviewer.md](
 
 You: Let me request code review before proceeding.
 
-BASE_SHA=$TASK_BASE   # the per-task base recorded before the implementer was dispatched
-HEAD_SHA=$(git rev-parse HEAD)
+const BASE_SHA = TASK_BASE   // the per-task base recorded before the implementer was dispatched
+const HEAD_SHA = (await tools.vcs({ verb: "head" })).head.id
 
 [Dispatch code reviewer subagent]
   DESCRIPTION: Added verifyIndex() and repairIndex() with 4 issue types

@@ -1,0 +1,81 @@
+{
+  "version": 1,
+  "shapes": [
+    {
+      "name": "plain-git",
+      "build": [
+        ["git", "init", "-q", "-b", "main", "."],
+        [
+          "git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+          "commit", "-q", "--allow-empty", "-m", "root"
+        ]
+      ],
+      "probe": ".",
+      "expect": { "vcs": "git", "root": ".", "base": "." }
+    },
+    {
+      "name": "linked-git-worktree",
+      "buildDir": "main",
+      "build": [
+        ["git", "init", "-q", "-b", "main", "."],
+        [
+          "git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+          "commit", "-q", "--allow-empty", "-m", "root"
+        ],
+        ["git", "worktree", "add", "-q", "../feat", "-b", "feat"]
+      ],
+      "probe": "../feat",
+      "expect": { "vcs": "git", "root": ".", "base": "../main" }
+    },
+    {
+      "name": "git-with-untracked",
+      "build": [
+        ["git", "init", "-q", "-b", "main", "."],
+        [
+          "git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+          "commit", "-q", "--allow-empty", "-m", "root"
+        ]
+      ],
+      "files": { "untracked.txt": "untracked\n" },
+      "probe": ".",
+      "expect": { "vcs": "git", "root": ".", "base": "." },
+      "expectDirty": true
+    },
+    {
+      "name": "jj-colocated",
+      "build": [
+        ["git", "init", "-q", "-b", "main", "."],
+        [
+          "git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+          "commit", "-q", "--allow-empty", "-m", "root"
+        ],
+        ["jj", "git", "init", "--colocate"]
+      ],
+      "probe": ".",
+      "expect": { "vcs": "jj", "root": ".", "base": "." }
+    },
+    {
+      "name": "jj-workspace",
+      "buildDir": "main",
+      "build": [
+        ["git", "init", "-q", "-b", "main", "."],
+        [
+          "git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+          "commit", "-q", "--allow-empty", "-m", "root"
+        ],
+        ["jj", "git", "init", "--colocate"],
+        ["jj", "workspace", "add", "--colocate", "--name", "feat", "../feat"]
+      ],
+      "probe": "../feat",
+      "expect": { "vcs": "jj", "root": ".", "base": "../main" }
+    },
+    {
+      "name": "jj-non-colocated",
+      "build": [["jj", "git", "init", "--no-colocate", "."]],
+      "probe": ".",
+      "expect": { "vcs": "jj", "root": ".", "base": "." },
+      "expectNotices": 1,
+      "expectGitVisible": true
+    }
+  ]
+}

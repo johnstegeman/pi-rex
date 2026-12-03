@@ -63,8 +63,8 @@ export function buildAgentPrompt(
 
   const envBlock = `# Environment
 Working directory: ${cwd}
-${env.isGitRepo ? `Git repository: yes\nBranch: ${env.branch}` : "Not a git repository"}
-Platform: ${env.platform}`;
+${describeCheckout(env)}
+Platform: ${env.platform}${describeNotices(env.notices)}`;
 
   // A worktree agent is told its cwd twice: by the env block above (the copy)
   // and by whatever names the main checkout — the inherited parent prompt in
@@ -72,8 +72,9 @@ Platform: ${env.platform}`;
   // works in the shared tree (#187), so resolve the contradiction explicitly.
   const worktreeBlock = extras?.worktreeBase
     ? `\n\n<worktree_isolation>
-Your working directory is an isolated git worktree copy of ${extras.worktreeBase}.
+Your working directory is an isolated workspace copy of ${extras.worktreeBase}.
 Work only inside it — never in ${extras.worktreeBase}, even if other instructions name that path as your working directory.
+The copy was created without installing dependencies, so run this project's install command before your first build or test — otherwise a gate fails on a module that is simply not installed yet.
 </worktree_isolation>`
     : "";
 
@@ -133,6 +134,47 @@ You have been invoked to handle a specific task autonomously.
 ${envBlock}`;
 
   return activeAgentTag + replaceHeader + worktreeBlock + workflowBlock + "\n\n" + config.systemPrompt + extrasSuffix;
+}
+
+/**
+ * The checkout line of the env block, in the terms the VCS itself uses.
+ *
+ * Three cases, and the reason each is spelled out rather than templated: "VCS: git, branch main"
+ * names a branch a git developer has; a jj developer has no branch, so the line names what jj
+ * does have — the workspace they are in and the bookmark at `@`; and a directory that is no
+ * checkout says exactly that, instead of asserting a git repository that is not there.
+ *
+ * A value the VCS could not name is stated as absent ("no bookmark", "detached HEAD") rather than
+ * printed empty. `bookmark ` with nothing after it is the same defect as the empty `Branch:` this
+ * line replaced: a model reads it as a fact and repeats it back to a human.
+ *
+ * Rendering only — every fact in `env` was read by `detectEnv` through pi-vcs, which is why
+ * nothing here can issue a VCS command.
+ */
+export function describeCheckout(env: EnvInfo): string {
+  if (env.vcs === "git") return `VCS: git, ${env.branch === undefined ? "detached HEAD" : `branch ${env.branch}`}`;
+  if (env.vcs === "jj") {
+    const bookmark = env.branch === undefined ? "no bookmark" : `bookmark ${env.branch}`;
+    const workspace = env.workspace === undefined ? "" : `workspace ${env.workspace}, `;
+    return `VCS: jj, ${workspace}${bookmark}`;
+  }
+  // A checkout exists and pi-vcs could not describe it (a jj repo that would not colocate, a
+  // probe that timed out). Saying "not a version-controlled checkout" here would be a false fact
+  // about the developer's directory; the module's reason is what is true.
+  if (env.unreadable !== undefined) return `VCS: unknown — ${env.unreadable}`;
+  return "Not a version-controlled checkout";
+}
+
+/**
+ * pi-vcs's notices, one line each, directly under the platform line.
+ *
+ * They are the module's own words (`colocated … with git (jj git colocation enable)`) and are
+ * carried unchanged: the point of the line is that a checkout was mutated while a prompt was being
+ * built, and paraphrasing it would be this file inventing a fact of its own.
+ */
+export function describeNotices(notices?: string[]): string {
+  if (notices === undefined || notices.length === 0) return "";
+  return notices.map((notice) => `\nNote: ${notice}`).join("");
 }
 
 /** Fallback base prompt when parent system prompt is unavailable in append mode. */

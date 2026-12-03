@@ -56,12 +56,12 @@ Read the file that covers a surface before changing its behavior; update it in t
 - `npm run bench` runs the benchmarks in `test/perf/*.bench.ts` (absolute timings, ~1 min). Opt-in: it is not part of the check suite, and `npm run test` never picks bench files up. `npm run bench:ab -- <ref>` benchmarks the working tree against another commit and prints the delta — use it for a PR's `## Performance` section. The `*.perf.test.ts` guards beside them assert operation counts, not time, and DO run in the normal suite.
 - For ad-hoc scripts, write them to a temp file (e.g. `/tmp`), run, edit if needed, remove when done. Don't embed multi-line scripts in `bash` commands.
 
-## Git
+## Version control
 
 - **Never commit.** The user commits manually. At most, suggest a concise commit message as text.
 - **Never push**, tag, or create branches unless the user explicitly asks.
-- Never run history- or worktree-destroying commands: `git reset --hard`, `git checkout .`, `git clean -fd`, `git stash`, `git add -A`, `git add .`, `git commit --no-verify`, or any force push.
-- Leave the working tree as the user left it — don't stage, stash, or revert files you didn't change.
+- Never rewrite or discard VCS state: no hard reset, no checkout of `.`, no clean of untracked files, no stash, no blanket staging (`add -A`, `add .`), no commit that skips the hooks, and no force push.
+- Leave the checkout as the user left it — never revert, stash, or undo changes you didn't make.
 
 ## Issues and PRs
 
@@ -102,7 +102,7 @@ Testing section: paste real results (`npm run lint`, `npm run typecheck`, `npm r
 
 ### Reviewing PRs
 
-- Do not run `gh pr checkout`, `git switch`, or otherwise move the worktree to the PR branch unless the user explicitly asks.
+- Do not check out the PR branch — `gh pr checkout`, a branch switch, or any other move of this checkout — unless the user explicitly asks.
 - Use `gh pr view`, `gh pr diff`, `gh api`, and local `git show`/`git diff` against fetched refs to inspect PR metadata, commits, and patches without changing branches.
 - If you need PR file contents, fetch/read them into temporary files or use `git show <ref>:<path>` without switching branches.
 

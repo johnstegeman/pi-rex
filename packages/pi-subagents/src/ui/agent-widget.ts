@@ -87,6 +87,12 @@ export interface AgentDetails {
   cost?: number;
   agentId?: string;
   error?: string;
+  /**
+   * The name an isolated agent's work exists under, when the teardown kept one (a git branch or a
+   * jj bookmark). Structured, because the closure sentence is prose for a reader and a consumer
+   * that must land the work needs the name, not a regex.
+   */
+  workspace?: string;
 }
 
 // ---- Formatting helpers ----

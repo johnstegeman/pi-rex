@@ -3,24 +3,29 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { piExec, status } from "pi-vcs";
 import { detectRepoLocalShadow, FORMULA_FILENAME, seedFormula } from "./formula-seed.mjs";
 
 /**
  * Warn when a repo-local formula at bd search path #2 shadows the packaged one seeded at path #3.
  * bd takes the FIRST hit, so a stale `<checkout-root>/.beads/formulas/` copy silently wins while our
  * user-level symlink still looks correct — this is the only place that silence gets broken. The
- * checkout root is resolved the way bd does it: `git rev-parse --git-common-dir` names the PRIMARY
- * checkout's git dir even from a linked worktree, and its dirname is the root bd reads. Advisory
- * only: never throws, never writes, and a missing git/exec/git-repo is a silent no-op.
+ * checkout root is resolved the way bd does it, through pi-vcs: `status().base` is the checkout the
+ * work is based on — the primary workspace of a git worktree or a jj workspace, never the feature
+ * copy the session stands in — in whichever VCS the developer has (a git-only probe cannot see a
+ * jj checkout at all). Advisory only: never throws, never writes (beyond the one-time colocation
+ * `detect` performs on a non-colocated jj checkout, which `status` reports in its notices), and a
+ * missing `pi` or a directory that is no checkout is a silent no-op.
  */
-export async function warnOnRepoLocalShadow({ exec, cwd, sourcePath, warn = console.warn }) {
+export async function warnOnRepoLocalShadow({ pi, cwd, sourcePath, warn = console.warn }) {
   try {
-    if (typeof exec !== "function") return; // loaded without a pi api: nothing to resolve with
-    const r = await exec("git", ["rev-parse", "--git-common-dir"], { cwd });
-    if (r?.code !== 0 || !r.stdout?.trim()) return; // not a git repo: no checkout root to check
-    // --git-common-dir is ".git" (relative) in a primary checkout and an absolute path in a worktree.
-    const root = path.dirname(path.resolve(cwd, r.stdout.trim()));
-    const shadow = await detectRepoLocalShadow(root, sourcePath);
+    if (typeof pi?.exec !== "function") return; // loaded without a pi api: nothing to resolve with
+    // The whole api object, not its `exec` method: `pi.exec` is a method, and a detached reference
+    // loses its receiver — `piExec({ exec: (...args) => exec(...args) })` calls an unbound function
+    // and a host that reads `this` inside `exec` fails in a way that only shows up at runtime.
+    const { base } = await status(piExec(pi), cwd);
+    if (!base) return; // no checkout here: no checkout root to check
+    const shadow = await detectRepoLocalShadow(base, sourcePath);
     if (!shadow) return;
     warn(
       `[pi-superpowers-plus] repo-local formula shadows the packaged one: ${shadow.path} differs from ${shadow.sourcePath}; bd reads the repo-local copy. Remove it, or symlink it to the packaged formula, to track the package.`,
@@ -47,5 +52,5 @@ export default function formulaSeed(pi?: ExtensionAPI) {
     }
   });
 
-  void warnOnRepoLocalShadow({ exec: pi?.exec, cwd: process.cwd(), sourcePath: source });
+  void warnOnRepoLocalShadow({ pi, cwd: process.cwd(), sourcePath: source });
 }

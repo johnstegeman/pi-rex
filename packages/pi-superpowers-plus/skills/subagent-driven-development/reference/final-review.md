@@ -7,7 +7,7 @@
         args: {
           packagePath: "<printed package path>",
           base: "<MERGE_BASE>",
-          head: "<HEAD>",
+          head: "<HEAD_SHA>",
           description: "<what was implemented — one paragraph from the After-All-Tasks summary>",
           gateBeadId: "<plan-approval-gate-bead-id>",
           dimensions: ["<optional — the lenses to run; see rule 2>"], // optional: omit for all five; scale to the diff

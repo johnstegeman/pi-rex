@@ -12,6 +12,7 @@
 // anywhere, so a release() that never fires waits forever. Every test that
 // exercises a path out of the queue therefore asserts the waiter RESOLVES.
 
+import { VcsError } from "pi-vcs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentManager } from "../src/agent-manager.js";
 
@@ -382,7 +383,11 @@ describe("maxConcurrentForeground", () => {
     manager = new AgentManager();
     manager.setMaxConcurrentForeground(1);
 
-    vi.mocked(createWorktree).mockReturnValue(undefined as any);
+    // The seam refuses by throwing now (pi-vcs's message is the remedy), so this
+    // is the failure a drain-time startup has to survive.
+    vi.mocked(createWorktree).mockRejectedValue(
+      new VcsError("refusing to create a workspace from a dirty tree: commit first", "workspace.new"),
+    );
 
     const first = fg(manager, "holder");
     const doomed = fg(manager, "doomed", { isolation: "worktree" });
@@ -392,7 +397,7 @@ describe("maxConcurrentForeground", () => {
     resolvers.get("holder")!();
     await first;
 
-    await expect(doomed).rejects.toThrow(/worktree/i);
+    await expect(doomed).rejects.toThrow(/dirty tree/);
     expect(recordFor(manager, "doomed").status).toBe("error");
     // The throw above IS the caller's report. Left unconsumed, the record would
     // also nudge the session — the same failure delivered twice, and only for

@@ -19,7 +19,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { displayWidth } from "../extensions/beads-molecule-widget.mjs";
+import { displayWidth, workspaceKey } from "../extensions/beads-molecule-widget.mjs";
 import widget, { createTaskChain } from "../extensions/beads-molecule-widget.ts";
 import { WIDGET_LABEL_PREFIX } from "../pane/pane-bridge.mjs";
 import { PANE_BOUNDS, PANE_ROWS } from "../pane/pane-layout.mjs";
@@ -100,11 +100,23 @@ assert.equal(rowsAt(0.2), PANE_ROWS);
 /**
  * One fake pi, one Rex window, one state directory.
  *
- * `whoami` is the body `rex whoami --json` prints (null = the call fails); `repoRoot` is what
- * `git rev-parse --show-toplevel` answers (null = not a git repo); `foreignWidget` puts a labelled block
- * belonging to somebody else in the tab; `molecules` is what `bd` answers ([] = no workflow here).
+ * `whoami` is the body `rex whoami --json` prints (null = the call fails); `repoRoot` is the checkout
+ * pi-vcs's `status` reports (null = no checkout here); `jjRoot` makes the fake a jj checkout, where
+ * the jj probes answer; `colocated` is whether git can already see it (false = a non-colocated jj
+ * repo, which `status` converts — unless `colocateRefused` makes the conversion fail); `foreignWidget`
+ * puts a labelled block belonging to somebody else in the tab; `molecules` is what `bd` answers
+ * ([] = no workflow here).
  */
-function makeHarness({ window, whoami, repoRoot = "/repo", foreignWidget = false, molecules = RAW }) {
+function makeHarness({
+  window,
+  whoami,
+  repoRoot = "/repo",
+  jjRoot = null,
+  colocated = true,
+  colocateRefused = false,
+  foreignWidget = false,
+  molecules = RAW,
+}) {
   const handlers = {};
   const subs = {};
   const offCounts = {};
@@ -112,7 +124,20 @@ function makeHarness({ window, whoami, repoRoot = "/repo", foreignWidget = false
   const execOpts = [];
   const warnings = [];
   const dir = stateDir(tmpdir(), window, process.pid);
-  const state = { repoRoot, whoami, foreignWidget, molecules, created: null, creates: 0, geometrySeq: 0 };
+  const state = {
+    repoRoot,
+    jjRoot,
+    // A non-colocated jj checkout hides itself from git until `jj git colocation enable` runs; the
+    // fake flips this exactly where the real conversion would.
+    colocated: jjRoot === null ? true : colocated,
+    colocateRefused,
+    whoami,
+    foreignWidget,
+    molecules,
+    created: null,
+    creates: 0,
+    geometrySeq: 0,
+  };
   // `reportOnCreate` makes the fake renderer report its size as it starts, which is where a fresh
   // pane's first report really lands: inside the create, before the verification read tells this
   // process the layer is its own. Null means the case reports for itself.
@@ -145,9 +170,41 @@ function makeHarness({ window, whoami, repoRoot = "/repo", foreignWidget = false
     exec: async (cmd, args, opts) => {
       execCalls.push([cmd, ...args]);
       execOpts.push({ cmd, opts });
+      // The checkout is read through pi-vcs's `status`, so the fake answers the probes that module
+      // asks — and nothing else. pi-vcs only ever reads git with `--no-optional-locks`, so a bare
+      // `git rev-parse` reaching this fake is the git-only probe the widget used to run.
       if (cmd === "git") {
-        if (state.repoRoot === null) return { code: 1, stdout: "", stderr: "Error: not a git repository" };
-        return { code: 0, stdout: `${state.repoRoot}\n`, stderr: "" };
+        const root = state.jjRoot ?? state.repoRoot;
+        const verb = args.filter((arg) => arg !== "--no-optional-locks").join(" ");
+        // A non-colocated jj checkout carries no `.git` at all: git cannot see a repository there.
+        if (root === null || !state.colocated) return { code: 128, stdout: "", stderr: "fatal: not a git repository" };
+        if (verb === "rev-parse --show-toplevel") return { code: 0, stdout: `${root}\n`, stderr: "" };
+        // The main worktree, which is also where `main` lives: this checkout is its own base.
+        if (verb === "worktree list --porcelain")
+          return { code: 0, stdout: `worktree ${root}\nHEAD 0123456789abcdef\nbare\n\n`, stderr: "" };
+        if (verb === "status --porcelain") return { code: 0, stdout: "", stderr: "" };
+        // Exit 1 is git's answer "HEAD is not a symbolic ref" — a checkout with no branch.
+        if (verb === "symbolic-ref --short HEAD") return { code: 1, stdout: "", stderr: "" };
+        return { code: 128, stdout: "", stderr: `Error: unexpected git ${verb}` };
+      }
+      if (cmd === "jj") {
+        const verb = args.join(" ");
+        if (state.jjRoot === null) return { code: 1, stdout: "", stderr: 'Error: no jj repo in "."' };
+        if (verb === "workspace root") return { code: 0, stdout: `${state.jjRoot}\n`, stderr: "" };
+        if (verb === "git colocation enable") {
+          if (state.colocateRefused) return { code: 1, stdout: "", stderr: "Error: this repo cannot be colocated" };
+          const already = state.colocated;
+          state.colocated = true;
+          return {
+            code: 0,
+            stdout: already ? "Workspace is already colocated with Git.\n" : "",
+            stderr: "",
+          };
+        }
+        if (verb.startsWith("workspace list")) return { code: 0, stdout: `default\t${state.jjRoot}\n`, stderr: "" };
+        if (verb === "diff --from @- --to @ --name-only") return { code: 0, stdout: "", stderr: "" };
+        if (verb.startsWith("log ")) return { code: 0, stdout: "\n", stderr: "" };
+        return { code: 1, stdout: "", stderr: `Error: unexpected jj ${verb}` };
       }
       if (cmd === "rex") {
         if (args[0] === "whoami") {
@@ -327,9 +384,16 @@ for (const [caseName, whoami] of [
   assert.deepEqual(h.execCalls[0], ["rex", "whoami", "--json"], "the tab's identity is asked for first");
   // A wedged Rex server must not park `session_start`: the probe has a deadline.
   assert.deepEqual(h.opts("rex")[0], { timeout: 2000 }, "the identity probe is given a two-second deadline");
+  // The scope comes out of pi-vcs now. That module reads git only through its read-only flag, so
+  // its probe — not the bare `git rev-parse` this adapter used to shell — is what reaches the fake,
+  // and the bare spelling reaching it would mean the git-only probe came back.
   assert.ok(
-    h.calls("git").some((call) => call.join(" ") === "git rev-parse --show-toplevel"),
-    "the molecule scope is still `git rev-parse --show-toplevel`",
+    h.calls("git").some((call) => call.join(" ") === "git --no-optional-locks rev-parse --show-toplevel"),
+    "the checkout root is read through pi-vcs's own git probe",
+  );
+  assert.ok(
+    !h.calls("git").some((call) => call.join(" ") === "git rev-parse --show-toplevel"),
+    "the widget no longer shells `git rev-parse` itself",
   );
 
   // THE fix: pi startup creates no layer at all. Every Rex tab in a workspace used to grow an
@@ -418,6 +482,102 @@ for (const [caseName, whoami] of [
   assert.equal(h.offCounts["beads:changed"], 1, "beads:changed unsubscribed on shutdown");
   assert.equal(h.offCounts["superpowers:phase"], 1, "superpowers:phase unsubscribed on shutdown");
   assert.deepEqual(h.warnings, [], "an owning session ends without a word");
+  h.cleanup();
+}
+
+// ---------- a jj checkout is a scope too, and its key is the jj workspace root ----------
+// A git-only probe cannot see a jj checkout (a non-colocated one has no `.git`, and this repo's own
+// copies sit under a parent `.jj`), so a jj developer's widget bound nothing at all. The scope now
+// comes from pi-vcs's `status`, whose `root` is a path in either VCS: the key stays a PATH — never a
+// branch or a bookmark, which move under the same work — so `ws:<key>` names the same molecule
+// across runs.
+{
+  const h = makeHarness({
+    window: "window:adapter-jj",
+    whoami: { session_id: "session:s", window_id: "window:adapter-jj" },
+    jjRoot: "/jj/repo",
+  });
+  warnSink = h.warnings;
+  widget(h.pi);
+  await h.start({ cwd: "/jj/repo/src", ui: h.ui() });
+  await tick();
+  assert.equal(h.subs["superpowers:phase"]?.length, 1, "a jj checkout binds the widget");
+  assert.equal(h.methods("workspace").length > 0, true, "the root is asked of jj, not only of git");
+
+  h.subs["superpowers:phase"][0]({ phase: "development" });
+  await waitFor(() => h.calls("bd").length > 0, "a jj checkout's frame to query");
+  assert.ok(
+    h.calls("bd").some((call) => call.includes(`ws:${workspaceKey("/jj/repo")}`)),
+    `the query is scoped to the jj workspace root's key: ${JSON.stringify(h.calls("bd"))}`,
+  );
+  assert.ok(
+    !h.calls("bd").some((call) => call.includes(`ws:${workspaceKey("/jj/repo/src")}`)),
+    "and never to the directory the session happens to sit in",
+  );
+  h.cleanup();
+}
+
+// ---------- a conversion the widget caused is said out loud, once ----------
+// `status` colocation-enables a non-colocated jj checkout. That is a WRITE this status surface
+// causes, and the notices are its only record: a widget that scoped itself through a conversion and
+// said nothing would be the silent mutation (and the silent degraded mode) the plan forbids. One
+// line per run of failures, latched like the missing-window warning.
+{
+  const h = makeHarness({
+    window: "window:adapter-colocate",
+    whoami: { session_id: "session:s", window_id: "window:adapter-colocate" },
+    jjRoot: "/jj/repo",
+    colocated: false,
+  });
+  warnSink = h.warnings;
+  widget(h.pi);
+  await h.start({ cwd: "/jj/repo", ui: h.ui() });
+  await tick();
+  assert.equal(h.warnings.length, 1, `one line about the conversion; got ${JSON.stringify(h.warnings)}`);
+  assert.match(h.warnings[0], /pi-vcs|colocated/, "the line is the module's own notice");
+  assert.ok(h.warnings[0].includes("/jj/repo"), "and names the checkout it converted");
+  assert.equal(h.subs["superpowers:phase"]?.length, 1, "the conversion still scopes the widget");
+
+  h.subs["superpowers:phase"][0]({ phase: "development" });
+  await waitFor(() => h.calls("bd").length > 0, "the converted checkout's frame to query");
+  assert.ok(
+    h.calls("bd").some((call) => call.includes(`ws:${workspaceKey("/jj/repo")}`)),
+    `the key is the jj workspace root, read after the conversion: ${JSON.stringify(h.calls("bd"))}`,
+  );
+
+  // A later turn re-probes nothing (the key is cached) and says nothing either.
+  await h.agentStart({ cwd: "/jj/repo", ui: h.ui() });
+  await tick();
+  assert.equal(h.warnings.length, 1, `still one line; got ${JSON.stringify(h.warnings)}`);
+  h.cleanup();
+}
+
+// ---------- a checkout pi-vcs could not read is one line, and the widget binds nothing ----------
+// The failure this guards: an old jj, or a conversion that was refused, used to be swallowed by the
+// catch-all. The widget then simply had no scope — no pane, no query, and not a word about why.
+{
+  const h = makeHarness({
+    window: "window:adapter-unreadable",
+    whoami: { session_id: "session:s", window_id: "window:adapter-unreadable" },
+    jjRoot: "/jj/repo",
+    colocated: false,
+    colocateRefused: true,
+  });
+  warnSink = h.warnings;
+  widget(h.pi);
+  await h.start({ cwd: "/jj/repo", ui: h.ui() });
+  await h.agentStart({ cwd: "/jj/repo", ui: h.ui() });
+  await h.agentStart({ cwd: "/jj/repo", ui: h.ui() });
+  await tick();
+
+  assert.equal(h.warnings.length, 1, `one line for the whole run; got ${JSON.stringify(h.warnings)}`);
+  assert.match(h.warnings[0], /could not read the checkout/);
+  assert.match(h.warnings[0], /colocat/i, "the line carries pi-vcs's own reason");
+  assert.ok(h.warnings[0].includes("/jj/repo"), "and names the checkout");
+  assert.equal(h.subs["beads:changed"], undefined, "an unreadable checkout binds nothing");
+  assert.equal(h.subs["superpowers:phase"], undefined, "an unreadable checkout binds nothing");
+  assert.equal(h.calls("bd").length, 0, "and queries nothing");
+  assert.equal(h.methods("session.new_layer").length, 0, "and makes no pane");
   h.cleanup();
 }
 

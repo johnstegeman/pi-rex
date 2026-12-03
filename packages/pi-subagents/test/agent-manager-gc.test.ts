@@ -20,6 +20,7 @@ vi.mock("../src/worktree.js", () => ({
   createWorktree: vi.fn(),
   cleanupWorktree: vi.fn(() => ({ hasChanges: false })),
   pruneWorktrees: vi.fn(),
+  closureNote: vi.fn(async (_pi, _cwd, name: string) => `Changes saved to \`${name}\`.`),
 }));
 
 import { runAgent } from "../src/agent-runner.js";

@@ -138,12 +138,13 @@ describe("worktree isolation e2e (real git, real pi-mono, faux model)", () => {
     expect(result).toContain(CHILD_MARKER);
 
     // The result names a branch and the command to merge it — the only artifact,
-    // since the worktree directory does not survive.
+    // since the copy's directory does not survive.
     const branch = /Changes saved to branch `(pi-agent-[^`]+)`/.exec(result)?.[1];
     expect(branch).toBeTruthy();
     expect(result).toContain(`git merge ${branch}`);
 
-    // That branch exists in the MAIN repo and carries the child's file.
+    // That branch exists in the MAIN repo and carries the child's file — by name, which is what
+    // the caller was told to merge and what keeps the work reachable now that the copy is gone.
     expect(git(repo, "branch", "--list", branch!)).toContain(branch!);
     expect(git(repo, "ls-tree", "--name-only", branch!)).toContain(MARKER_FILE);
 

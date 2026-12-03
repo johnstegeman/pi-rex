@@ -61,12 +61,11 @@ algorithm they do not determine.
 Run: `pytest tests/path/test.py::test_name -v`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [ ] **Step 5: Commit through the vcs tool**
 
-```bash
-git add tests/path/test.py src/path/file.py
-git commit -m "feat: add specific feature"
-```
+`await tools.vcs({ verb: "commit", where: "<workspace>", message: "feat(scope): add specific feature" })`
+— from a codemode script, like the `beads_*` tools. It records everything the workspace
+holds, so there is nothing to stage by hand, and its result names the commit it made.
 
 ### Task N+1: [Next Component Name]
 

@@ -1,0 +1,228 @@
+// Provisioning a fresh workspace copy from its lockfiles.
+//
+// Provisioning is not VCS work: it walks the copy's directories for lockfiles and runs the
+// matching install. So the trees here are real (`mkdtempSync` in `os.tmpdir()` — never the
+// real repo, whose `.git` and `node_modules` would change what the walk sees), while `exec` is
+// the table-driven double: what a test needs to pin is *which* install ran and *in which*
+// directory, and a real `npm ci` would take minutes and prove neither.
+//
+// Two rules shape this file:
+//   - the lockfile is the whole configuration. There is no config file, no environment
+//     variable and no task runner: a directory with a lockfile is provisioned, and a directory
+//     with a `package.json` and no lockfile is not (a guessed `npm install` would invent
+//     dependencies that the repo's lockfile never agreed to).
+//   - the order is deterministic — sorted by relative path — because the same copy must
+//     provision the same way twice, and the reported lines are what a caller reads back.
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+import { TIMEOUT_EXIT, VcsError, provisionWorkspace } from "../src/index.ts";
+import { fakeExec, lines } from "./helpers/fake-exec.mjs";
+
+/**
+ * A real tree in `os.tmpdir()`, removed when the test ends. `files` maps a relative path to the
+ * bytes to write there; the parent directories are created. An empty string is enough for a
+ * lockfile — nothing in this module reads one.
+ */
+function tree(t, files) {
+  const root = mkdtempSync(join(tmpdir(), "pi-vcs-provision-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const [path, contents] of Object.entries(files)) {
+    const absolute = join(root, path);
+    mkdirSync(dirname(absolute), { recursive: true });
+    writeFileSync(absolute, contents);
+  }
+  return root;
+}
+
+/**
+ * The recorded calls reduced to what most of these tests are about — the command line and the
+ * directory it ran in. The timeout is pinned once, in its own test below, so a test that only cares
+ * about "which install ran where" does not have to repeat the bound.
+ */
+const where = (calls) => calls.map(({ line, cwd }) => ({ line, cwd }));
+
+test("a package-lock.json is provisioned with npm ci, in its own directory", async (t) => {
+  const root = tree(t, { "pkg/package.json": "{}", "pkg/package-lock.json": "{}" });
+  const { exec, calls } = fakeExec({ "npm ci": {} });
+
+  assert.deepEqual(await provisionWorkspace(exec, root), ["npm ci in pkg"]);
+  // Exactly one command, with the lockfile's directory as its cwd: `calls` is deep-equal to a
+  // one-element list so a second install (or one run from the workspace root) fails the test
+  // instead of hiding behind an `includes`.
+  assert.deepEqual(where(calls), [{ line: "npm ci", cwd: join(root, "pkg") }]);
+});
+
+test("each lockfile picks its own install command", async (t) => {
+  // The exact command line is the contract: `--frozen-lockfile` / `--immutable` are what make
+  // an install reproduce the lockfile instead of quietly updating it.
+  const cases = [
+    { files: { "pkg/package.json": "{}", "pkg/pnpm-lock.yaml": "" }, command: "pnpm install --frozen-lockfile", line: "pnpm install in pkg" },
+    { files: { "pkg/package.json": "{}", "pkg/yarn.lock": "" }, command: "yarn install --immutable", line: "yarn install in pkg" },
+    { files: { "pkg/package.json": "{}", "pkg/bun.lock": "" }, command: "bun install --frozen-lockfile", line: "bun install in pkg" },
+    { files: { "pkg/package.json": "{}", "pkg/bun.lockb": "" }, command: "bun install --frozen-lockfile", line: "bun install in pkg" },
+    // uv.lock needs no package.json — a Python project has no reason to have one.
+    { files: { "pkg/uv.lock": "" }, command: "uv sync", line: "uv sync in pkg" },
+  ];
+
+  for (const { files, command, line } of cases) {
+    const root = tree(t, files);
+    const { exec, calls } = fakeExec({ [command]: {} });
+    assert.deepEqual(await provisionWorkspace(exec, root), [line], `${command} was not chosen`);
+    assert.deepEqual(where(calls), [{ line: command, cwd: join(root, "pkg") }], `${command} ran in the wrong place`);
+  }
+});
+
+test("a package.json with no lockfile provisions nothing", async (t) => {
+  const root = tree(t, { "pkg/package.json": "{}", "pkg/src/index.ts": "export {};\n" });
+  // The table is empty, so any command at all throws "unexpected command" — the assertion below
+  // is the one that reads as a failure message.
+  const { exec, calls } = fakeExec({});
+
+  assert.deepEqual(await provisionWorkspace(exec, root), []);
+  assert.equal(calls.length, 0, `provisioning guessed a command: ${lines(calls).join(" | ")}`);
+});
+
+test("a JS lockfile without a package.json provisions nothing", async (t) => {
+  // "Both" is the condition, not "either": a stray package-lock.json (a copied artifact, a
+  // deleted manifest) names a package that is not here.
+  const root = tree(t, { "pkg/package-lock.json": "{}" });
+  const { exec, calls } = fakeExec({});
+
+  assert.deepEqual(await provisionWorkspace(exec, root), []);
+  assert.equal(calls.length, 0, `provisioning guessed a command: ${lines(calls).join(" | ")}`);
+});
+
+test("nested packages are each provisioned, in sorted order by relative path", async (t) => {
+  const root = tree(t, {
+    "zeta/package.json": "{}",
+    "zeta/package-lock.json": "{}",
+    "alpha/package.json": "{}",
+    "alpha/yarn.lock": "",
+    "alpha/deep/package.json": "{}",
+    "alpha/deep/package-lock.json": "{}",
+  });
+  const { exec, calls } = fakeExec({ "npm ci": {}, "yarn install --immutable": {} });
+
+  // Sorted by path, not by command line: "yarn install in alpha" sorts first even though
+  // "npm ci …" would sort first as a string. Both the answer and the runs follow that order, so
+  // two identical copies provision identically.
+  assert.deepEqual(await provisionWorkspace(exec, root), [
+    "yarn install in alpha",
+    "npm ci in alpha/deep",
+    "npm ci in zeta",
+  ]);
+  assert.deepEqual(where(calls), [
+    { line: "yarn install --immutable", cwd: join(root, "alpha") },
+    { line: "npm ci", cwd: join(root, "alpha", "deep") },
+    { line: "npm ci", cwd: join(root, "zeta") },
+  ]);
+});
+
+test("the workspace root itself is provisioned as \".\"", async (t) => {
+  const root = tree(t, { "package.json": "{}", "package-lock.json": "{}" });
+  const { exec, calls } = fakeExec({ "npm ci": {} });
+
+  assert.deepEqual(await provisionWorkspace(exec, root), ["npm ci in ."]);
+  assert.deepEqual(where(calls), [{ line: "npm ci", cwd: root }]);
+});
+
+test("node_modules, .git, .jj, .venv, dist, build and target are not walked", async (t) => {
+  // Every one of these can hold a manifest that must not be provisioned: installed packages,
+  // VCS internals, a virtualenv, and build output. Walking them would run an install inside a
+  // dependency, or rewrite a build artifact's tree.
+  const root = tree(t, {
+    "node_modules/x/package.json": "{}",
+    "node_modules/x/package-lock.json": "{}",
+    ".git/hooks/package.json": "{}",
+    ".git/hooks/yarn.lock": "",
+    ".jj/package.json": "{}",
+    ".jj/bun.lock": "",
+    ".venv/package.json": "{}",
+    ".venv/uv.lock": "",
+    "dist/package.json": "{}",
+    "dist/pnpm-lock.yaml": "",
+    "build/package.json": "{}",
+    "build/bun.lockb": "",
+    "target/package.json": "{}",
+    "target/uv.lock": "",
+  });
+  const { exec, calls } = fakeExec({});
+
+  assert.deepEqual(await provisionWorkspace(exec, root), []);
+  assert.equal(calls.length, 0, `provisioning walked a skipped directory: ${lines(calls).join(" | ")}`);
+});
+
+test("a failing install throws, naming the directory and the command", async (t) => {
+  const root = tree(t, { "pkg/package.json": "{}", "pkg/package-lock.json": "{}" });
+  const { exec } = fakeExec({ "npm ci": { code: 1, stderr: "boom\n" } });
+
+  await assert.rejects(
+    () => provisionWorkspace(exec, root),
+    (error) =>
+      error instanceof VcsError &&
+      error.verb === "workspace.new" &&
+      /npm ci in pkg/.test(error.message) &&
+      error.message.includes(join(root, "pkg")) &&
+      /boom/.test(error.message),
+    "a failed install must name the command and the directory in the copy that is left half-provisioned",
+  );
+});
+
+test("a failing install stops the walk, so later packages are not installed over it", async (t) => {
+  const root = tree(t, {
+    "a/package.json": "{}",
+    "a/package-lock.json": "{}",
+    "b/package.json": "{}",
+    "b/package-lock.json": "{}",
+  });
+  const { exec, calls } = fakeExec({ "npm ci": { code: 127, stderr: "npm: not found" } });
+
+  await assert.rejects(() => provisionWorkspace(exec, root), (error) => error instanceof VcsError);
+  assert.deepEqual(lines(calls), ["npm ci"]);
+});
+
+test("every install is bounded by a timeout — a stalled install must not hold a slot forever", async (t) => {
+  // Provisioning happens inside workspace creation, which happens while a subagent's pool slot is
+  // held. An install with no timeout could hold that slot for the rest of the session, and nothing
+  // upstream would ever interrupt it. 15 minutes is the bound; the literal is asserted so lowering
+  // it is a visible edit rather than a quiet policy change.
+  const root = tree(t, { "package-lock.json": "", "package.json": "{}" });
+  const { exec, calls } = fakeExec({ "npm ci": {} });
+
+  await provisionWorkspace(exec, root);
+
+  assert.equal(calls[0].line, "npm ci");
+  assert.equal(calls[0].timeoutMs, 15 * 60 * 1000);
+});
+
+test("a timed-out install that left stderr still says it timed out", async (t) => {
+  // stderr usually wins the error text, but here it would hide the only signal that matters: an
+  // install killed at its bound can leave a progress line, and "npm notice: still resolving" reads
+  // as an ordinary failure rather than "this install hung".
+  const root = tree(t, { "package-lock.json": "", "package.json": "{}" });
+  const { exec } = fakeExec({ "npm ci": { code: TIMEOUT_EXIT, stderr: "npm notice: still resolving\n" } });
+
+  await assert.rejects(
+    () => provisionWorkspace(exec, root),
+    (error) =>
+      error instanceof VcsError &&
+      /npm notice: still resolving/.test(error.message) &&
+      /exited 124/.test(error.message),
+  );
+});
+
+test("an install that hits its timeout is reported as the existing 124 failure", async (t) => {
+  // The bound produces TIMEOUT_EXIT (124), not a special case: the failure text already says
+  // "exited 124", which is what every other bounded command in this package says.
+  const root = tree(t, { "package-lock.json": "", "package.json": "{}" });
+  const { exec } = fakeExec({ "npm ci": { code: TIMEOUT_EXIT, stderr: "" } });
+
+  await assert.rejects(
+    () => provisionWorkspace(exec, root),
+    (error) =>
+      error instanceof VcsError && /npm ci in \. failed/.test(error.message) && /exited 124/.test(error.message),
+  );
+});

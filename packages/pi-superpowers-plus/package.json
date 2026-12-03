@@ -40,6 +40,9 @@
       "skills"
     ]
   },
+  "dependencies": {
+    "pi-vcs": "file:../pi-vcs"
+  },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",
     "typebox": "*"

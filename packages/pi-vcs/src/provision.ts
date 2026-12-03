@@ -1,0 +1,182 @@
+/**
+ * Provisioning: install a fresh workspace copy's dependencies from the lockfiles it holds.
+ *
+ * This module is not VCS work — it never runs git or jj. It walks the copy and runs the matching
+ * install for every directory that has a lockfile, so a workspace an agent is handed is ready to
+ * build and test without a setup step the caller has to know about.
+ *
+ * The configuration is the lockfile, and nothing else: no config file, no environment variable,
+ * no task runner. Two consequences are deliberate.
+ *   - A directory with a `package.json` and no lockfile is provisioned with *nothing* and appears
+ *     nowhere in the answer. There is no install to run that would reproduce the dependency set
+ *     the repo committed — `npm install` would invent a fresh resolution and rewrite the very
+ *     tree the copy was made of. "Created, and provisioned with nothing" is the honest report.
+ *   - One lockfile wins per directory, in the fixed order below (npm, pnpm, yarn, bun, uv). A
+ *     directory holding two JS lockfiles has already agreed on one package manager somewhere, and
+ *     the first match is the same answer every run; running both would install the tree twice and
+ *     leave whichever finished last.
+ *     `uv.lock` is the exception to "both": a Python project has no `package.json`, so `uv sync`
+ *     needs only its own lockfile.
+ *
+ * The walk skips `node_modules`, `.git`, `.jj`, `.venv`, `dist`, `build` and `target`: every one of
+ * them can hold a manifest that must not be installed — a dependency's own package, VCS internals,
+ * a virtualenv baked into an image, or build output. It runs depth-first and reports sorted by
+ * relative path, so the same copy provisions identically twice and the answer is readable.
+ * Symlinks are neither followed nor read as lockfiles, so a link can neither loop the walk nor
+ * install a dependency's tree through it.
+ *
+ * Installs are sequential and stop at the first failure: a copy whose second package failed to
+ * install is not a workspace anyone should be handed, and the error names the command, the
+ * directory in the copy (and its absolute path) and the install's own *first* line — never the
+ * usage dump that follows it, which is what made this failure twenty-five lines long.
+ */
+import { readdirSync } from "node:fs";
+import { join, relative, resolve } from "node:path";
+import { VcsError } from "./errors.ts";
+import { TIMEOUT_EXIT, type Exec, type ExecResult } from "./exec.ts";
+
+interface Lockfile {
+  /** The file whose presence selects this install. */
+  file: string;
+  /** The command, as it reaches the process — no shell, so each element is one argument. */
+  argv: string[];
+  /** Whether this lockfile only means something next to a `package.json`. */
+  needsManifest: boolean;
+}
+
+/**
+ * The lockfile → command table, in precedence order (first match wins). Frozen/locked installs
+ * only: provisioning reproduces the committed resolution, it never updates a lockfile.
+ */
+const LOCKFILES: readonly Lockfile[] = [
+  { file: "package-lock.json", argv: ["npm", "ci"], needsManifest: true },
+  { file: "pnpm-lock.yaml", argv: ["pnpm", "install", "--frozen-lockfile"], needsManifest: true },
+  { file: "yarn.lock", argv: ["yarn", "install", "--immutable"], needsManifest: true },
+  { file: "bun.lock", argv: ["bun", "install", "--frozen-lockfile"], needsManifest: true },
+  { file: "bun.lockb", argv: ["bun", "install", "--frozen-lockfile"], needsManifest: true },
+  { file: "uv.lock", argv: ["uv", "sync"], needsManifest: false },
+];
+
+/** Directories the walk never enters. See the header for why each one is here. */
+const SKIPPED = new Set(["node_modules", ".git", ".jj", ".venv", "dist", "build", "target"]);
+
+const MANIFEST = "package.json";
+
+/**
+ * How long one install may take — 15 minutes.
+ *
+ * Provisioning runs inside workspace creation, i.e. while a subagent's pool slot is held, so an
+ * install that stalls (a registry that never answers, an `npm ci` prompting for something it cannot
+ * ask for) would otherwise hold the slot for the rest of the session with no timeout at all. The
+ * bound is generous on purpose — a large monorepo's cold `npm ci` takes minutes — and it is one
+ * number for every installer rather than a per-command table: the failure mode is a hang, not a
+ * slow install, and 15 minutes is far past any of them. A run that hits it comes back as
+ * `TIMEOUT_EXIT` (124), which the existing failure path already reports as "exited 124".
+ */
+const INSTALL_TIMEOUT_MS = 15 * 60 * 1000;
+
+/** One directory to install in, and how it is named in the answer. */
+interface Install {
+  dir: string;
+  relative: string;
+  argv: string[];
+}
+
+/**
+ * Provision `dir` from the lockfiles it holds, in a fresh copy.
+ *
+ * Returns one line per install that ran — `"npm ci in packages/pi-beads"` — sorted by relative
+ * path; the copy's own root is `"."`. An empty answer means the copy holds no lockfile, which is
+ * a complete answer rather than a failure. A non-zero exit throws instead of returning a partial
+ * list, so a caller never mistakes a half-installed copy for a provisioned one.
+ */
+export async function provisionWorkspace(exec: Exec, dir: string): Promise<string[]> {
+  const root = resolve(dir);
+  const installed: string[] = [];
+  for (const install of plan(root)) {
+    const label = install.argv.slice(0, 2).join(" ");
+    const result = await exec(install.argv[0], install.argv.slice(1), {
+      cwd: install.dir,
+      timeoutMs: INSTALL_TIMEOUT_MS,
+    });
+    if (result.code !== 0) {
+      // Both paths, on purpose: the relative one matches the answer's own vocabulary ("npm ci in
+      // pkg"), and the absolute one is where the half-installed tree actually is.
+      throw new VcsError(
+        `${label} in ${install.relative} failed (${install.dir}): ${detail(result)}`,
+        "workspace.new",
+      );
+    }
+    installed.push(`${label} in ${install.relative}`);
+  }
+  return installed;
+}
+
+/** Every directory in `root` that has an install to run, sorted by relative path. */
+function plan(root: string): Install[] {
+  const installs: Install[] = [];
+  collect(root, root, installs);
+  // The walk is already depth-first in sorted name order, but a name order and a full path order
+  // are not the same list ("a/deep" belongs after "a", before "b"). Sorting the finished list is
+  // what makes the reported order a property of the tree rather than of the traversal.
+  installs.sort((a, b) => (a.relative < b.relative ? -1 : a.relative > b.relative ? 1 : 0));
+  return installs;
+}
+
+function collect(dir: string, root: string, into: Install[]): void {
+  const files = new Set<string>();
+  const subdirectories: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      if (!SKIPPED.has(entry.name)) subdirectories.push(entry.name);
+    } else if (entry.isFile()) {
+      files.add(entry.name);
+    }
+  }
+
+  const argv = installFor(files);
+  if (argv !== undefined) into.push({ dir, relative: relative(root, dir) || ".", argv });
+
+  // `readdir` order is filesystem order — APFS, ext4 and a copied tree disagree — so sorting here
+  // is what keeps the walk itself reproducible.
+  subdirectories.sort();
+  for (const name of subdirectories) collect(join(dir, name), root, into);
+}
+
+/** The command this directory's lockfiles select, if any. First match wins; see the header. */
+function installFor(files: Set<string>): string[] | undefined {
+  for (const lockfile of LOCKFILES) {
+    if (!files.has(lockfile.file)) continue;
+    if (lockfile.needsManifest && !files.has(MANIFEST)) continue;
+    return lockfile.argv;
+  }
+  return undefined;
+}
+
+/**
+ * What the install said, for the error — **one line** of it.
+ *
+ * An `npm ci` failure prints roughly twenty-five lines of usage text after the one line that says
+ * what went wrong, and this message is the tool result a model reads: the reason has to survive, the
+ * usage dump does not. The first non-empty line is where every installer puts the reason. How much
+ * was dropped is stated, so a caller knows there is more to go and look at in the copy.
+ *
+ * A failure with no stderr — a spawn failure keeps its errno in the message, but an install killed by
+ * a signal can leave none — still has to explain itself, so the exit code is the fallback rather than
+ * an empty tail. A timeout is the one code that has to be spelled out even when stderr is present: an
+ * install killed at the bound can leave a progress line, and then the stderr alone reads as an
+ * ordinary install failure — hiding the only signal a caller needs (raise the bound, or the install
+ * is hanging rather than slow). So the code is appended there.
+ */
+function detail(result: ExecResult): string {
+  const lines = result.stderr
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "");
+  const [first] = lines;
+  const more = lines.length > 1 ? ` (+${lines.length - 1} more line${lines.length === 2 ? "" : "s"})` : "";
+  if (result.code === TIMEOUT_EXIT) {
+    return `${first === undefined ? "no output" : first}${more} (exited ${result.code})`;
+  }
+  return first === undefined ? `exited ${result.code} with no output` : `${first}${more}`;
+}

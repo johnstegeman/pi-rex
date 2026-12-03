@@ -32,8 +32,10 @@ function run(cwd, env) {
 // (an unparseable one, or a full manifest for the non-runtime dependency kinds), or to `null` for a
 // directory with no manifest at all.
 // `rootManifest: null` omits the root manifest entirely; `omitPackagesDir` omits the packages/
-// directory entirely (the scan has nowhere to look).
-function runInScratch({ rootDeps, packages, rootManifest, omitPackagesDir, env } = {}) {
+// directory entirely (the scan has nowhere to look). `dirs` creates empty directories (relative to
+// the scratch repo) — a `file:` spec's target has to exist as a directory, and `file` makes it a
+// regular file instead.
+function runInScratch({ rootDeps, packages, rootManifest, omitPackagesDir, dirs = [], file, env } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'depmirror-'));
   mkdirSync(join(dir, 'scripts/ci'), { recursive: true });
   if (rootManifest !== null) {
@@ -47,6 +49,8 @@ function runInScratch({ rootDeps, packages, rootManifest, omitPackagesDir, env }
       typeof deps === 'string' ? deps : JSON.stringify({ name: pkgDir, dependencies: deps }),
     );
   }
+  for (const relative of dirs) mkdirSync(join(dir, relative), { recursive: true });
+  if (file) writeFileSync(join(dir, file), "");
   cpSync(SCRIPT_SRC, join(dir, SCRIPT));
   const result = run(dir, env);
   rmSync(dir, { recursive: true, force: true });
@@ -101,12 +105,69 @@ test('an invalid range fails with INVALID RANGE <package>/<dep>', () => {
   assert.match(out, /INVALID RANGE alpha\/croner/);
 });
 
-test('an exact string mirror of a non-semver range passes', () => {
+test('a non-semver range mirror passes when both sides name the same existing directory', () => {
+  // Not textual equality: `file:` paths are relative to the manifest that declares them, so the
+  // root spells the same directory `./vendor/vendored` and the package spells it `../vendor/vendored`.
   const { code, out } = runInScratch({
-    rootDeps: { vendored: 'file:../vendor/vendored' },
+    rootDeps: { vendored: 'file:./packages/vendor/vendored' },
     packages: { alpha: { vendored: 'file:../vendor/vendored' } },
+    dirs: ['packages/vendor/vendored'],
   });
   assert.equal(code, 0, out);
+});
+
+test('a `file:` target that does not exist fails, whatever the two strings say', () => {
+  // The class this gate missed: two identical `file:../pi-vcs` strings compared equal, so the gate
+  // passed while the root's copy of that spec resolved to a sibling of the repository. `npm install`
+  // then creates the dependency as a symlink to nothing, and every import of the name fails later.
+  const { code, out } = runInScratch({
+    rootDeps: { pi_vcs_fixture: 'file:../pi_vcs_fixture' },
+    packages: { alpha: { pi_vcs_fixture: 'file:../pi_vcs_fixture' } },
+    dirs: ['packages/pi_vcs_fixture'],
+  });
+  assert.equal(code, 1, out);
+  assert.match(out, /MISSING TARGET pi_vcs_fixture: "file:\.\.\/pi_vcs_fixture" resolves to .*\/pi_vcs_fixture, which does not exist/);
+});
+
+test('a `file:` target that is a file fails with the same named reason', () => {
+  const { code, out } = runInScratch({
+    rootDeps: { vendored: 'file:./vendor' },
+    packages: { alpha: { vendored: 'file:../vendor' } },
+    file: 'vendor',
+  });
+  assert.equal(code, 1, out);
+  assert.match(out, /MISSING TARGET vendored: .* resolves to .*\/vendor, which is not a directory/);
+});
+
+test('two `file:` specs that name different directories do not mirror each other', () => {
+  const { code, out } = runInScratch({
+    rootDeps: { vendored: 'file:./vendor' },
+    packages: { alpha: { vendored: 'file:../elsewhere' } },
+    dirs: ['vendor', 'packages/elsewhere'],
+  });
+  assert.equal(code, 1, out);
+  assert.match(out, /NOT PERMITTED alpha\/vendored: root .* resolves to .*\/vendor, package .* resolves to .*\/packages\/elsewhere/);
+});
+
+test('a local path on one side and a range on the other is refused', () => {
+  const { code, out } = runInScratch({
+    rootDeps: { vendored: '^1.0.0' },
+    packages: { alpha: { vendored: 'file:../vendored' } },
+    dirs: ['packages/vendored'],
+  });
+  assert.equal(code, 1, out);
+  assert.match(out, /INVALID RANGE alpha\/vendored: .*one side is a local path/);
+});
+
+test('a dangling `file:` entry in the root alone fails, unmirrored', () => {
+  // The root installs its own `dependencies` whether or not a package declares them — a dangling
+  // one there is a broken `npm install` at the repo root, which is the documented install path.
+  const { code, out } = runInScratch({
+    rootDeps: { orphan: 'file:./nowhere' },
+    packages: { alpha: {} },
+  });
+  assert.equal(code, 1, out);
+  assert.match(out, /MISSING TARGET orphan: "file:\.\/nowhere" resolves to .*\/nowhere, which does not exist/);
 });
 
 test('an unmirrorable non-semver range fails with INVALID RANGE', () => {

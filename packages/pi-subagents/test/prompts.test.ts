@@ -4,14 +4,28 @@ import { buildAgentPrompt } from "../src/prompts.js";
 import type { AgentConfig, EnvInfo } from "../src/types.js";
 
 const env: EnvInfo = {
-  isGitRepo: true,
+  vcs: "git",
   branch: "main",
   platform: "darwin",
 };
 
-const envNoGit: EnvInfo = {
-  isGitRepo: false,
-  branch: "",
+// A colocated jj workspace: the name jj gives this checkout, and the bookmark at `@` that names
+// the work. Neither is a branch, which is why the env block must not call it one.
+const envJj: EnvInfo = {
+  vcs: "jj",
+  workspace: "default",
+  branch: "feat",
+  platform: "linux",
+};
+
+const envNotACheckout: EnvInfo = {
+  platform: "linux",
+};
+
+// A checkout pi-vcs refused to describe: it exists (jj found it), but reading it failed. Not the
+// same thing as "no checkout", and it must not be printed as one.
+const envUnreadable: EnvInfo = {
+  unreadable: "this jj repo could not be colocated with git: jj git colocation enable exited 1",
   platform: "linux",
 };
 
@@ -25,20 +39,71 @@ function getDefaultConfig(name: string): AgentConfig {
 }
 
 describe("buildAgentPrompt", () => {
-  it("includes cwd and git info", () => {
+  it("names the checkout's VCS and branch, and never asserts a git repository", () => {
     const config = getDefaultConfig("general-purpose");
     const prompt = buildAgentPrompt(config, "/workspace", env);
     expect(prompt).toContain("/workspace");
-    expect(prompt).toContain("Branch: main");
+    expect(prompt).toMatch(/^VCS: git, branch main$/m);
+    // The stamp that made every jj developer's prompt a git prompt.
+    expect(prompt).not.toMatch(/Git repository: yes/);
     expect(prompt).toContain("darwin");
   });
 
-  it("handles non-git repos", () => {
+  it("renders a jj checkout's workspace and bookmark", () => {
     const config = getDefaultConfig("Explore");
-    const prompt = buildAgentPrompt(config, "/workspace", envNoGit);
-    expect(prompt).toContain("Not a git repository");
-    expect(prompt).not.toContain("Branch:");
+    const prompt = buildAgentPrompt(config, "/workspace", envJj);
+    expect(prompt).toMatch(/^VCS: jj, workspace default, bookmark feat$/m);
+    expect(prompt).not.toMatch(/Git repository: yes/);
   });
+
+  it("says so when nothing is checked out, rather than printing an empty value", () => {
+    const config = getDefaultConfig("Explore");
+    const withoutBookmark = buildAgentPrompt(config, "/workspace", { ...envJj, branch: undefined });
+    expect(withoutBookmark).toMatch(/^VCS: jj, workspace default, no bookmark$/m);
+    // A detached git HEAD: no branch to name, and no empty `Branch:` stamp either.
+    const detached = buildAgentPrompt(config, "/workspace", { ...env, branch: undefined });
+    expect(detached).toMatch(/^VCS: git, detached HEAD$/m);
+    expect(detached).not.toMatch(/^Branch:\s*$/m);
+  });
+
+  it("renders the same checkout line in append mode, which is what Rex panes use", () => {
+    // Both prompt modes share this block; every other assertion here is replace mode, and the two
+    // place it at different offsets in the prompt.
+    const config = getDefaultConfig("general-purpose");
+    const prompt = buildAgentPrompt(config, "/workspace", envJj, "Parent prompt.");
+    expect(prompt).toMatch(/^VCS: jj, workspace default, bookmark feat$/m);
+    expect(prompt).not.toMatch(/Git repository: yes/);
+  });
+
+  it("says a checkout it could not read was not read, not that there is none", () => {
+    const config = getDefaultConfig("Explore");
+    const prompt = buildAgentPrompt(config, "/workspace", envUnreadable);
+    expect(prompt).toMatch(/^VCS: unknown — this jj repo could not be colocated with git.*$/m);
+    expect(prompt).not.toContain("Not a version-controlled checkout");
+  });
+
+  it("renders the module's notices under the platform line", () => {
+    // A conversion nobody asked for is the one mutation a prompt build can cause; the notice is
+    // the only record of it, so it has to reach the reader.
+    const config = getDefaultConfig("Explore");
+    const prompt = buildAgentPrompt(config, "/workspace", {
+      ...envJj,
+      notices: ["colocated /workspace with git (jj git colocation enable)"],
+    });
+    const lines = prompt.split("\n");
+    const platform = lines.indexOf("Platform: linux");
+    expect(platform).toBeGreaterThan(-1);
+    expect(lines[platform + 1]).toBe("Note: colocated /workspace with git (jj git colocation enable)");
+  });
+
+  it("says a plain directory is no checkout at all", () => {
+    const config = getDefaultConfig("Explore");
+    const prompt = buildAgentPrompt(config, "/workspace", envNotACheckout);
+    expect(prompt).toContain("Not a version-controlled checkout");
+    expect(prompt).not.toContain("Branch:");
+    expect(prompt).not.toMatch(/VCS:/);
+  });
+
 
   it("Explore prompt is read-only", () => {
     const config = getDefaultConfig("Explore");
@@ -419,8 +484,13 @@ describe("buildAgentPrompt", () => {
         const prompt = buildAgentPrompt(worktreeConfig(promptMode), "/wt/copy", env, "Parent.", {
           worktreeBase: "/repo",
         });
-        expect(prompt).toContain("isolated git worktree copy of /repo");
+        expect(prompt).toContain("isolated workspace copy of /repo");
         expect(prompt).toContain("never in /repo, even if other instructions name that path");
+        // The copy is created with `provision: false` (see `createWorktree`), so nothing installs
+        // its dependencies for it: a child told nothing would meet its first gate as "cannot find
+        // module", and a workflow child would never see that failure — the gate runs after it settles.
+        expect(prompt).toContain("created without installing dependencies");
+        expect(prompt).toContain("install command before your first build or test");
         expect(prompt.indexOf("<worktree_isolation>")).toBeGreaterThan(prompt.indexOf("Working directory: /wt/copy"));
       }
     });

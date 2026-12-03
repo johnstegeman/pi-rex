@@ -25,6 +25,7 @@ vi.mock("../src/worktree.js", () => ({
   cleanupWorktree: vi.fn(async () => ({ hasChanges: false })),
   pruneWorktrees: vi.fn(async () => {}),
   isWorktreeIsolationEnabled: vi.fn(() => false),
+  closureNote: vi.fn(async (_pi, _cwd, name: string) => `Changes saved to \`${name}\`.`),
 }));
 
 import { AgentManager } from "../src/agent-manager.js";

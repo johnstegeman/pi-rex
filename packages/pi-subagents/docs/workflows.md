@@ -242,7 +242,7 @@ Spawns one subagent and resolves to its final text — or, with `schema`, to a v
 | `agentType` | string | Which agent definition to use. Defaults to `general-purpose`; built-ins are `general-purpose`, `Explore`, `Plan`, plus your custom agents |
 | `model` | string | `provider/modelId`, or fuzzy like `haiku` |
 | `effort` | string | `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. Omitted, the agent definition's own `thinking` decides, then the parent's |
-| `isolation` | `"worktree"` | Run in a throwaway git worktree. Only when agents write files in parallel and would collide — it costs setup time and disk per agent |
+| `isolation` | `"worktree"` | Run in a throwaway workspace copy (a git worktree, or a jj workspace in a jj checkout). Only when agents write files in parallel and would collide — it costs setup time and disk per agent. The copy is not provisioned: the child installs at its first `gate` |
 | `gate` | string | A shell command run after the agent finishes; a non-zero exit fails the agent and its output becomes the error |
 | `resume` | string | Continue the child that ran under that label instead of starting fresh |
 | `schema` | object | A JSON Schema with an object root. Resolves to the validated object instead of text |
@@ -396,8 +396,8 @@ The agent failed terminally, or you skipped it with `s` in the inspector. These 
 **The run failed complaining about an un-awaited `agent()`.**
 A dropped `await`, usually inside a `pipeline` stage. The run would otherwise finish while children were still working and throw their results away, so it fails instead — immediately rather than draining, since an agent that ignores its abort signal would wedge the run forever.
 
-**`Cannot run with isolation: "worktree"`.**
-Not a git repo, no commits yet, or `git worktree add` failed. Isolation is a strict guarantee rather than a hint, so it fails loudly instead of quietly running in your main tree. Initialize git and commit at least once, or drop the option.
+**An isolation error when the child starts.**
+The copy could not be created: the directory is not a checkout, the repository has no commits yet, a `jj workspace add` was refused, or the source checkout holds uncommitted work. Isolation is a strict guarantee rather than a hint, so it fails loudly instead of quietly running in your main tree. The message is the module's own — it names the remedy (`commit` first, or pass a revision) in your VCS's terms. Commit at least once and clean the tree, or drop the option.
 
 **`No saved workflow named "x". Looked in: …`**
 The file is not in any of the three directories, or it is there but carries no `export const meta =` declaration, so it is not recognized as a workflow. The message lists the directories it searched and any workflows it did find.

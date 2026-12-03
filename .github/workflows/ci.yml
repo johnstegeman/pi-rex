@@ -47,6 +47,43 @@ jobs:
         env:
           NODE_PATH: /tmp/depsmirror/node_modules
         run: node --test scripts/ci/check-deps-mirror.test.mjs
+      # The manifest check above compares declarations; this proves the one that installs. A
+      # `file:` entry can be misspelled into a path outside the repository, and `npm install` does
+      # not complain — it creates the dependency as a symlink to nothing, and every `import` of the
+      # name fails later, on the documented install path, naming no manifest. pi-vcs has no
+      # dependencies of its own, so a throwaway package that installs the root's declared spec and
+      # resolves it costs seconds and no registry tree.
+      - name: Prove the root's pi-vcs entry installs and resolves
+        run: |
+          set -euo pipefail
+          target="$(node -e "
+            const path = require('node:path');
+            const spec = require('./package.json').dependencies['pi-vcs'];
+            if (!spec.startsWith('file:')) { throw new Error('pi-vcs is not a file: dependency: ' + spec); }
+            process.stdout.write(path.resolve(process.cwd(), spec.slice('file:'.length)));
+          ")"
+          test -d "$target" || { echo "::error::the root's pi-vcs entry resolves to $target, which is not a directory"; exit 1; }
+          probe="$(mktemp -d)"
+          cd "$probe" || exit 1
+          printf '{"name":"pi-vcs-probe","private":true}' > package.json
+          npm install --ignore-scripts --no-audit --no-fund --no-package-lock --silent "pi-vcs@file:$target"
+          # `require.resolve` of the package itself, not of a subpath: pi-vcs's `exports` maps the
+          # package to its `.ts` entry, so only the entry is resolvable — and the entry resolving is
+          # exactly the claim (a symlink to a directory that is not there resolves to nothing).
+          node -e "console.log('resolved pi-vcs to', require.resolve('pi-vcs'))"
+
+  vcs-neutrality:
+    name: No VCS writes outside pi-vcs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run the VCS-neutrality guard's tests
+        run: node --test scripts/ci/no-vcs-writes.test.mjs
+      - name: Run the VCS-neutrality guard
+        run: node scripts/ci/no-vcs-writes.mjs
 
   gate-selftest:
     name: Package gate self-test
@@ -111,5 +148,15 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: packages/${{ matrix.package }}/package-lock.json
+      - name: Install pinned jj
+        run: |
+          set -euo pipefail
+          JJV=0.47.1
+          # The release publishes no checksum asset, so the digest is pinned here: the step fails
+          # before installing anything if the tarball is not the one this line names.
+          JJSHA=d4b657f622ee50929c8916466dfa3d6a6c17a0a32b50e7b2c793707ec9ebcad7
+          curl -fsSL -o jj.tar.gz "https://github.com/jj-vcs/jj/releases/download/v${JJV}/jj-v${JJV}-x86_64-unknown-linux-musl.tar.gz"
+          echo "${JJSHA}  jj.tar.gz" | sha256sum -c -
+          tar -xzf jj.tar.gz && sudo install -m755 ./jj /usr/local/bin/jj && jj --version
       - name: Gate ${{ matrix.package }}
         run: node scripts/ci/package-gate.mjs "${{ matrix.package }}"

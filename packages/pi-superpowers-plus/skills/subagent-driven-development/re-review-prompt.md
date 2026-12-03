@@ -46,7 +46,8 @@ Dispatch a subagent with this prompt:
     offset/limit), never re-reading a slice you already have. One huge Read result is the
     failure to avoid here.
     If the diff file is missing, fetch the diff yourself — bounded the same
-    way: git diff --stat [FIX_BASE_SHA]..[HEAD_SHA] first, then a per-file
+    way, as a plain git read of the range (it works in either checkout):
+    git diff --stat [FIX_BASE_SHA]..[HEAD_SHA] first, then a per-file
     git diff for each file you must judge.
 
     Your review is read-only on this checkout. Do not mutate the working
@@ -122,8 +123,8 @@ Dispatch a subagent with this prompt:
   previous review, copied verbatim, one per bullet
 - `[REPORT_FILE]` — the implementer's report file (fix reports appended)
 - `[FIX_BASE_SHA]` — the head the previous review saw
-- `[HEAD_SHA]` — current commit
-- `[DIFF_FILE]` — the path `scripts/review-package <implement-step-id> FIX_BASE HEAD` printed
+- `[HEAD_SHA]` — current commit, from `(await tools.vcs({ verb: "head" })).head.id`
+- `[DIFF_FILE]` — the path `scripts/review-package <implement-step-id> <FIX_BASE_SHA> <HEAD_SHA>` printed
 
 **Re-reviewer returns:** per-finding verdicts (ADDRESSED / NOT ADDRESSED),
 new breakage in the fix diff, out-of-scope observations, and a round verdict.

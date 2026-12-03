@@ -13,6 +13,7 @@
 // The fixture answers are mode-dependent (read from FAKE_BD_MODE) so one suite
 // drives both single-repo and umbrella topology.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, existsSync, rmSync } from "node:fs";
 import { dirname, join, delimiter } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -495,6 +496,14 @@ process.env.PATH = `${binDir}${delimiter}${process.env.PATH}`;
 process.env.FAKE_BD_LOG = logFile;
 
 const { default: piBeadsLean, getBeadsRuntime, workspaceKey } = await import("../src/index.ts");
+/** jj's version string, or nothing when there is no binary: a test that needs it prints SKIP. */
+const jj = (() => {
+  try {
+    return { version: execFileSync("jj", ["--version"], { encoding: "utf8" }).trim() };
+  } catch {
+    return {};
+  }
+})();
 const { DEP_LINK_TYPES, GATE_TYPES } = await import("../src/index.ts");
 
 // ---------------------------------------------------------------------------
@@ -2895,6 +2904,62 @@ test("single-repo: beads_mol_pour still succeeds when the ws label write fails",
     15,
     "step labels still applied",
   );
+});
+
+// The `ws:` key names the CHECKOUT, not whatever directory the session happens to sit in: the pour
+// guard compares `ws:<key>` labels across runs, so the key must be the same in every subdirectory of
+// a checkout and stable from one run to the next (a path, never a branch).
+//
+// The checkout used here is a real non-colocated jj repo: a git-only probe answers nothing there, so
+// the old `git rev-parse --show-toplevel` fell back to the cwd and keyed the subdirectory.
+test("single-repo: the ws: key is the checkout root, in a jj checkout too", async () => {
+  if (jj.version === undefined) {
+    console.log("SKIP: jj not installed - the jj workspace key needs the real jj");
+    return;
+  }
+  // Under `workspace`, so the fixture's topology answers this cwd exactly as it answers a
+  // subdirectory of the workspace (bd resolves the DB from the cwd, which is the shape under test).
+  mkdirSync(join(workspace, "jjrepo", "sub"), { recursive: true });
+  const jjRoot = realpathSync(join(workspace, "jjrepo"));
+  const jjSub = join(jjRoot, "sub");
+  execFileSync("jj", ["git", "init", "--no-colocate", jjRoot], { stdio: "ignore" });
+
+  const s = await openSession("single-dashed", jjSub);
+  resetLog();
+  const r = await s.byName.get("beads_mol_pour").execute("c", { proto: "superpowers-workflow", vars: "topic=x" });
+  assert.ok(okResult(r), JSON.stringify(r));
+  findInvocation(["update", "proj-m1", "--add-label", `ws:${workspaceKey(jjRoot)}`]);
+  assertNoInvocation(["update", "proj-m1", "--add-label", `ws:${workspaceKey(jjSub)}`]);
+});
+
+// A probe that never answers must not become a hung tool. The single `git rev-parse` this key used
+// to come from was bounded at five seconds; `status` runs several subprocesses on the same question,
+// so the bound goes on the exec. A `jj` that hangs therefore costs the pour a fallback to the
+// session's directory, not the session.
+test("single-repo: a wedged jj probe is bounded, so a pour still completes", async () => {
+  // `exec` so the shell is replaced by the sleep: the timeout kills the process it started, and no
+  // stray child outlives the test.
+  const slowDir = join(root, "slow-bin");
+  mkdirSync(slowDir, { recursive: true });
+  writeFileSync(join(slowDir, "jj"), "#!/bin/sh\nexec sleep 60\n", { mode: 0o755 });
+  const prevPath = process.env.PATH;
+  process.env.PATH = `${slowDir}${delimiter}${prevPath}`;
+  try {
+    const s = await openSession("single", repoDir);
+    resetLog();
+    const started = Date.now();
+    const r = await s.byName.get("beads_mol_pour").execute("c", {
+      proto: "superpowers-workflow",
+      vars: "topic=x",
+    });
+    const elapsed = Date.now() - started;
+    assert.ok(okResult(r), JSON.stringify(r));
+    assert.ok(elapsed < 30000, `the pour waited ${elapsed} ms on a wedged jj: the probe must be bounded`);
+    // A timeout is a failed probe, not an empty answer: no root is claimed, so the key is the cwd.
+    findInvocation(["update", "proj-m1", "--add-label", `ws:${workspaceKey(repoDir)}`]);
+  } finally {
+    process.env.PATH = prevPath;
+  }
 });
 
 // ---------------------------------------------------------------------------

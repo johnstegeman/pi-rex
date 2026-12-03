@@ -18,18 +18,17 @@
  *   - **agent type and model.** Resolved through `resolveSpawnType` and
  *     `getAgentConfig` — the same dispatch the `Agent` tool uses — so a
  *     workflow and a tool call disagree about nothing.
- *   - **failure.** A strict worktree-isolation failure throws out of
- *     `spawnAndWait`; the script must see that as an agent that failed
- *     (`{ok: false}` → `null`), not as an unhandled rejection that takes the
- *     run down.
+ *   - **failure.** A strict isolation failure throws out of `spawnAndWait`; the
+ *     script must see that as an agent that failed (`{ok: false}` → `null`), not
+ *     as an unhandled rejection that takes the run down.
  *   - **when a `gate` runs.** For an isolated child it cannot wait until the
- *     spawn resolves: the manager commits the worktree to a branch and deletes
- *     the copy inside the child's own settle, so by then the only tree left to
- *     run `npm test` in is the main one — which would report on code the child
- *     never wrote. So the gate runs from `onBeforeWorktreeCleanup`, inside that
+ *     spawn resolves: the manager preserves the copy's work and deletes the copy
+ *     inside the child's own settle, so by then the only tree left to run
+ *     `npm test` in is the main one — which would report on code the child never
+ *     wrote. So the gate runs from `onBeforeWorktreeCleanup`, inside that
  *     settle, and the verdict travels back on the spawn result. `runGate` still
- *     exists for a child that had no worktree; the runtime uses whichever of
- *     the two happened, never both.
+ *     exists for a child that had no copy; the runtime uses whichever of the two
+ *     happened, never both.
  */
 
 import { existsSync } from "node:fs";
@@ -74,12 +73,12 @@ export interface WorkflowHostOptions {
  * Where the child worked, when that directory still exists.
  *
  * The guard is not defensive padding. `cleanupWorktree` commits the child's
- * changes to a branch and *removes* the copy before `spawnAndWait` resolves, so
- * an isolated child's worktree is normally already gone by the time a result is
+ * changes under a name and *removes* the copy before `spawnAndWait` resolves, so
+ * an isolated child's copy is normally already gone by the time a result is
  * built. That is exactly why a gate cannot wait until here — it runs from
  * `onBeforeWorktreeCleanup` instead — and why this reports nothing rather than
  * a path that no longer exists: handing a stale path to a command would fail
- * every gated worktree agent with a spawn error instead of a test result.
+ * every gated isolated agent with a spawn error instead of a test result.
  */
 function childCwd(record: AgentRecord): string | undefined {
   // `path`, not `workPath`: a workflow spawn never passes a cwd, so the manager

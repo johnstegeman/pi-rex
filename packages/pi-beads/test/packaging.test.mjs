@@ -9,7 +9,7 @@
 // catches what the regex walk misses. Both halves derive their inputs from the manifest.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -119,6 +119,27 @@ await test("every module the entry points import transitively is packed", () => 
   assert.deepEqual(missing, [], "modules are imported but not packed");
 });
 
+/**
+ * Give the extracted tarball the runtime dependencies the TARBALL's manifest declares.
+ *
+ * Read from the extracted `package.json`, not from the dev checkout's: the assertion below is about
+ * what shipped, so a dependency that is declared only before `npm pack` (or dropped by it) must not
+ * change what this test installs. A `file:` range names a workspace sibling (pi-vcs) and
+ * `npm install <tarball>` is what resolves it for a consumer, so the sibling is linked in its place -
+ * resolved from THIS checkout, which is where that relative range was written. A registry range is
+ * not linkable and is left alone: an entry point that needs one still fails here, loudly, which is
+ * the point of the assertion.
+ */
+function linkPackedDependencies(packageDir) {
+  const shipped = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8"));
+  const modules = join(packageDir, "node_modules");
+  for (const [name, range] of Object.entries(shipped.dependencies ?? {})) {
+    if (typeof range !== "string" || !range.startsWith("file:")) continue;
+    mkdirSync(modules, { recursive: true });
+    symlinkSync(resolve(pkgRoot, range.slice("file:".length)), join(modules, name), "dir");
+  }
+}
+
 await test("every packed entry point imports without a module-not-found error", async () => {
   const tmp = mkdtempSync(join(tmpdir(), "pi-beads-pack-"));
   try {
@@ -130,6 +151,7 @@ await test("every packed entry point imports without a module-not-found error", 
     // a misleading ERR_MODULE_NOT_FOUND, and every declared one must load - cost-tracking.ts
     // is the second entry point and imports ./index.ts, not the reverse, so importing index
     // alone would never evaluate it.
+    linkPackedDependencies(join(tmp, "package"));
     const entries = entryPoints().map(posixRelative);
     assert.ok(entries.length > 0, "the manifest declares no entry point to load");
     for (const entry of entries) {

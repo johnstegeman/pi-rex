@@ -78,6 +78,12 @@ function makePi(gate: (command: string) => ExecResult | Promise<ExecResult> = ()
           return { stdout: err.stdout ?? "", stderr: err.stderr ?? "", code: err.status ?? 1, killed: false };
         }
       }
+      // The isolation seam asks the module which VCS owns the checkout, so a jj probe reaches
+      // this fake too. It models a git repository and nothing else — answering a jj probe with
+      // the gate's canned success would claim this repo IS a jj workspace, root "3 passing".
+      if (command === "jj") {
+        return { stdout: "", stderr: "Error: no jj repo found", code: 1, killed: false };
+      }
       const cwd = options?.cwd ?? "";
       gateRuns.push({
         command: args[args.length - 1],
@@ -104,6 +110,11 @@ function initRepo(): string {
   execFileSync("git", ["add", "README.md"], { cwd: dir, stdio: "pipe" });
   execFileSync("git", ["commit", "-m", "initial"], { cwd: dir, stdio: "pipe" });
   return dir;
+}
+
+/** `git branch --list <name>` in the main repository: the branch the teardown reported, if it exists. */
+function gitBranch(repo: string, name: string): string {
+  return execFileSync("git", ["branch", "--list", name], { cwd: repo, encoding: "utf-8" }).trim();
 }
 
 /**
@@ -340,9 +351,13 @@ describe("an isolated child with no gate", () => {
     expect(result.ok).toBe(true);
     const record = manager.listAgents()[0];
     expect(record.worktreeResult?.hasChanges).toBe(true);
-    // The child's file survives the copy's removal, on the branch.
-    const branch = record.worktreeResult!.branch!;
-    const files = execFileSync("git", ["show", "--name-only", "--format=", branch], {
+
+    // The child's file survives the copy's removal, on the ref teardown reported — looked up BY
+    // NAME, which is the whole point: a name is what a caller can merge, and what keeps the commit
+    // reachable after the checkout that recorded it is gone.
+    const saved = record.worktreeResult!.workspace!;
+    expect(gitBranch(repo, saved)).toContain(saved);
+    const files = execFileSync("git", ["show", "--name-only", "--format=", saved], {
       cwd: repo,
       encoding: "utf-8",
     });

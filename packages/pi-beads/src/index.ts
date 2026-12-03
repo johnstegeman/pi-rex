@@ -33,9 +33,25 @@ import { tmpdir } from "node:os";
 import { promisify } from "node:util";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { type Exec, nodeExec, status } from "pi-vcs";
 import { classifyBdFailure, formatBdTimeout, withTransientRetry } from "./lock-retry.ts";
 
 const pexec = promisify(execFile);
+
+/**
+ * How long one probe of the checkout may take, for the workspace key.
+ *
+ * The one probe this replaced was given five seconds; pi-vcs's `status` issues five or six
+ * subprocesses on the same question, and an unbounded one would hang a pour on a wedged jj or git
+ * with nothing to report. The bound goes on the exec, not on a verb, because `status` decides for
+ * itself which commands to run.
+ */
+const WORKSPACE_KEY_TIMEOUT_MS = 5000;
+
+/** pi-vcs's `Exec`, with every probe bounded — the caller's own bound wins if it set one. */
+function bounded(exec: Exec, timeoutMs: number): Exec {
+  return (cmd, argv, opts) => exec(cmd, argv, { ...opts, timeoutMs: opts.timeoutMs ?? timeoutMs });
+}
 
 // Skill ships INSIDE this plugin (../skills relative to src/index.ts) and is
 // registered via the `resources_discover` event — so it travels with the package
@@ -275,14 +291,19 @@ export default function piBeadsLean(pi: any) {
     }
   }
 
+  // The key names the CHECKOUT, never the directory a session happens to sit in: the pour guard
+  // compares `ws:<key>` labels across runs, so it has to be the same in every subdirectory and
+  // stable from one run to the next. pi-vcs's `status` answers `root` for either VCS (a branch or a
+  // bookmark would move under the same work, so the key stays a path), and this module owns its own
+  // subprocess boundary (`nodeExec`, never a shell) exactly as `bd` above does — bounded, so a wedged
+  // probe costs a fallback rather than a hung tool.
   async function resolveWorkspaceKey(cwd: string): Promise<string> {
     let top = canonicalWorkspacePath(cwd);
     try {
-      const r = await pexec("git", ["-C", cwd, "rev-parse", "--show-toplevel"], { timeout: 5000 });
-      const out = (r.stdout ?? "").trim();
-      if (out) top = canonicalWorkspacePath(out);
+      const { root } = await status(bounded(nodeExec, WORKSPACE_KEY_TIMEOUT_MS), cwd);
+      if (root) top = canonicalWorkspacePath(root);
     } catch {
-      // not a git repo: fall back to the session cwd
+      // no checkout here (or one that could not be read): fall back to the session cwd
     }
     return workspaceKey(top);
   }

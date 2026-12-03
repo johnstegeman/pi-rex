@@ -76,7 +76,7 @@ export interface AgentConfig {
   /** Persistent memory scope — agents with memory get a persistent directory and MEMORY.md */
   memory?: MemoryScope;
   /**
-   * Isolation mode — "worktree" runs the agent in a temporary git worktree,
+   * Isolation mode — "worktree" runs the agent in a temporary isolated workspace copy,
    * "off" refuses one even when the caller asks (frontmatter outranks params).
    */
   isolation?: IsolationMode;
@@ -220,9 +220,9 @@ export interface AgentRecord {
   /** Steering messages queued before the session was ready. */
   pendingSteers?: string[];
   /** Worktree info if the agent is running in an isolated worktree. */
-  worktree?: { path: string; branch: string; baseSha: string; workPath: string };
+  worktree?: { path: string; workspace: string; baseSha: string; workPath: string };
   /** Worktree cleanup result after agent completion. */
-  worktreeResult?: { hasChanges: boolean; branch?: string };
+  worktreeResult?: { hasChanges: boolean; workspace?: string; path?: string };
   /** The tool_use_id from the original Agent tool call. */
   toolCallId?: string;
   /** Path to the streaming output transcript file. */
@@ -409,9 +409,35 @@ export interface NotificationDetails {
   others?: NotificationDetails[];
 }
 
+/**
+ * What the agent's working directory is, as the prompt reports it.
+ *
+ * Every field comes from pi-vcs's `status`, so a jj checkout is described in jj's terms: the
+ * workspace it is, and the bookmark at `@` when one resolves. There is deliberately no `branch`
+ * on jj and no `workspace` on git — a field that cannot be answered is absent rather than empty,
+ * because an empty one is printed to the model as though it were a fact.
+ *
+ * Three shapes, and the difference between the last two is load-bearing: a checkout that was read
+ * (`vcs` set), a checkout that could not be read (`unreadable` set — a jj repo that would not
+ * colocate, a probe that timed out), and a directory that is no checkout at all (neither set). The
+ * middle one must never be printed as the last: it would state a false fact about the developer's
+ * directory in every prompt.
+ */
 export interface EnvInfo {
-  isGitRepo: boolean;
-  branch: string;
+  /** The VCS that owns this checkout. Absent when it could not be read, or there is none. */
+  vcs?: "git" | "jj";
+  /** jj only: the name of the workspace this agent is working in (`jj workspace list`). */
+  workspace?: string;
+  /** git: the checked-out branch. jj: the bookmark at `@`. Absent when nothing resolves. */
+  branch?: string;
+  /**
+   * pi-vcs's notices for this checkout — a conversion it just made, or a parent repo covering it.
+   * Absent when it produced none; the prompt renders each one under the platform line, because a
+   * mutation nobody asked for is otherwise invisible.
+   */
+  notices?: string[];
+  /** Why the checkout exists but could not be described, in one line. Absent when it was read. */
+  unreadable?: string;
   platform: string;
 }
 

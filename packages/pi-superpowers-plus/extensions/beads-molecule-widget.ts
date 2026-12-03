@@ -4,7 +4,7 @@
 // pane bridge, and the pane is where the widget is drawn. So this file is only wiring:
 //
 //   `rex whoami --json` -> the tab this process is in      (the widget's dedupe key: one per tab)
-//   `git rev-parse --show-toplevel` -> the repo the molecule lives in (unchanged; the molecule's scope)
+//   pi-vcs `status`     -> the checkout root the molecule lives in (unchanged; the molecule's scope)
 //   the pane bridge     -> assert, publish, retire, close, calibrate
 //   the controller      -> the bd queries, the coalescer, the per-turn backstop
 //
@@ -21,10 +21,12 @@
 // throws into the session - the widget is a status surface, and the work it reports on must not
 // stop for it. It is not final either: every turn boundary re-probes while the tab is unnamed,
 // and the one warning it may print describes the current run of failures rather than the session.
+
 import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import type { ExecResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { type Exec, piExec, status, VcsError, type VcsStatus } from "pi-vcs";
 import { createPaneBridge, namesTopic } from "../pane/pane-bridge.mjs";
 import { PANE_FALLBACK_COLS } from "../pane/pane-layout.mjs";
 import { readGeometry, stateDir } from "../pane/pane-protocol.mjs";
@@ -47,6 +49,11 @@ const OWNER_GRACE_MS = 250;
 // never answers) would otherwise park `session_start`, and pi startup is not the widget's to
 // hold up: two seconds is far longer than a healthy whoami and short enough to be a hiccup.
 const WHOAMI_TIMEOUT_MS = 2000;
+
+// How long one probe of the checkout may take. `status` issues five or six subprocesses and a wedged
+// jj or git would park `session_start`; five seconds is the bound pi-subagents' own checkout read
+// has had since it moved to the module, and far longer than any healthy probe.
+const SCOPE_TIMEOUT_MS = 5000;
 
 // How long a widget with nothing to show keeps its pane before giving it up. Back-to-back pours are
 // the case this grace exists for: a workflow that finishes and is re-poured is a second or two, not
@@ -130,6 +137,17 @@ export function createTaskChain() {
   };
 }
 
+/**
+ * pi-vcs's `Exec`, with every probe bounded — the caller's own bound wins if it set one.
+ *
+ * Bounding here rather than per verb is deliberate: `status` decides for itself which commands to
+ * run (two or three probes, a conversion, a reprobe), so the only place a deadline can cover all of
+ * them is the exec it is handed.
+ */
+function bounded(exec: Exec, timeoutMs: number): Exec {
+  return (cmd, argv, opts) => exec(cmd, argv, { ...opts, timeoutMs: opts.timeoutMs ?? timeoutMs });
+}
+
 /** The rows a geometry report names, or null: the values in that file arrive as text as well. */
 function rowsOf(geometry: unknown): number | null {
   const n = Number((geometry as { rows?: unknown } | null)?.rows);
@@ -146,6 +164,8 @@ export default function (pi: ExtensionAPI, options: { idleGraceMs?: number } = {
   /** The tab's identity, once `rex whoami` has named one. */
   let identity: WindowIdentity | null = null;
   let warnedNoWindow = false;
+  /** Whether the widget has already said its one line about the checkout its scope comes from. */
+  let warnedNoScope = false;
   /** The tab's pane, made once: the frame feed, the ownership check and the teardown all go through it. */
   let pane: PaneBridge | null = null;
   /** Whether the last ownership check said this process owns the tab's widget - the only case that draws. */
@@ -222,20 +242,54 @@ export default function (pi: ExtensionAPI, options: { idleGraceMs?: number } = {
     );
   }
 
-  // The scope is the REPO root (`git rev-parse --show-toplevel` answers from
-  // any subdirectory). There is deliberately no `cwd` fallback: a failed probe
-  // returns null and a null key binds nothing, so the widget never scopes its
-  // molecule query to a root bd does not read.
+  /**
+   * One line, once per run, about the checkout the widget's scope is read from.
+   *
+   * Two things reach here and neither may be silent. A conversion notice is the one mutation this
+   * status surface can cause — `status` colocation-enables a non-colocated jj checkout — and the
+   * notices are its only record. A failure that is not "no checkout" (an old jj, a refused or
+   * unconfirmed conversion, a probe that timed out) leaves the widget unscoped, which is exactly the
+   * quiet degraded mode this package refuses. Both are one line, latched like the missing-window
+   * warning and cleared by a probe that has nothing to report: the warning describes the run the
+   * human is in, not the session.
+   */
+  function warnNoScope(detail: string) {
+    if (warnedNoScope) return;
+    warnedNoScope = true;
+    console.warn(`[pi-superpowers-plus] ${detail}`);
+  }
+
+  // The scope is the CHECKOUT root, read through pi-vcs: `status` answers for a git checkout and for
+  // a jj one (colocating a non-colocated jj repo on the way), from any subdirectory. `root` is a
+  // path in either VCS, and it has to stay one: the key is the molecule's `ws:<key>` label, which
+  // must name the same molecule on every run — a branch or a bookmark moves under the same work.
+  // There is deliberately no `cwd` fallback: a failed probe returns null and a null key binds
+  // nothing, so the widget never scopes its molecule query to a root bd does not read.
   async function resolveWorkspaceKey(cwd: string): Promise<string | null> {
     if (cwd === cachedKeyCwd && cachedKey !== null) return cachedKey;
-    let top: string;
+    let scoped: VcsStatus;
     try {
-      const r = await pi.exec("git", ["rev-parse", "--show-toplevel"], { cwd });
-      if (r?.code !== 0 || !r.stdout?.trim()) return null; // not a git repo: no scope
-      top = r.stdout.trim();
-    } catch {
-      return null; // git unavailable: no scope to resolve
+      scoped = await status(bounded(piExec(pi), SCOPE_TIMEOUT_MS), cwd);
+    } catch (error) {
+      // A directory that is no checkout is the ordinary case for a session started outside one, and
+      // it says nothing. Every other refusal is a checkout this widget could not read, and going
+      // quiet there would leave the widget unscoped with no record of why.
+      if (!(error instanceof VcsError) || error.code !== "no-checkout") {
+        const reason = String((error as Error)?.message ?? error)
+          .split("\n")[0]
+          .trim();
+        warnNoScope(
+          `the superpowers widget could not read the checkout at ${cwd}, so it has no molecule scope: ${reason}`,
+        );
+      }
+      return null;
     }
+    if (scoped.notices.length > 0) {
+      warnNoScope(`the superpowers widget's checkout: ${scoped.notices.join("; ")}`);
+    } else {
+      warnedNoScope = false; // a probe with nothing to report clears the latch
+    }
+    let top = scoped.root;
     try {
       top = realpathSync(top);
     } catch {
