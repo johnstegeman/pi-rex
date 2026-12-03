@@ -26,7 +26,7 @@ import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import type { ExecResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { type Exec, piExec, status, VcsError, type VcsStatus } from "pi-vcs";
+import { bounded, piExec, status, VcsError, type VcsStatus } from "pi-vcs";
 import { createPaneBridge, namesTopic } from "../pane/pane-bridge.mjs";
 import { PANE_FALLBACK_COLS } from "../pane/pane-layout.mjs";
 import { readGeometry, stateDir } from "../pane/pane-protocol.mjs";
@@ -50,9 +50,12 @@ const OWNER_GRACE_MS = 250;
 // hold up: two seconds is far longer than a healthy whoami and short enough to be a hiccup.
 const WHOAMI_TIMEOUT_MS = 2000;
 
-// How long one probe of the checkout may take. `status` issues five or six subprocesses and a wedged
-// jj or git would park `session_start`; five seconds is the bound pi-subagents' own checkout read
-// has had since it moved to the module, and far longer than any healthy probe.
+// How long one probe of the checkout may take. `status` issues several subprocesses and a wedged jj
+// or git would park `session_start`; five seconds is the bound pi-subagents' own checkout read has
+// had since it moved to the module, and far longer than any healthy probe. The wrapper is pi-vcs's,
+// so the one mutating command `status` can reach — a first `jj git colocation enable` — is exempt
+// from it: a conversion killed mid-write leaves a repository half-colocated, which is worse than a
+// widget that takes a second longer to appear.
 const SCOPE_TIMEOUT_MS = 5000;
 
 // How long a widget with nothing to show keeps its pane before giving it up. Back-to-back pours are
@@ -135,17 +138,6 @@ export function createTaskChain() {
       return chain;
     },
   };
-}
-
-/**
- * pi-vcs's `Exec`, with every probe bounded — the caller's own bound wins if it set one.
- *
- * Bounding here rather than per verb is deliberate: `status` decides for itself which commands to
- * run (two or three probes, a conversion, a reprobe), so the only place a deadline can cover all of
- * them is the exec it is handed.
- */
-function bounded(exec: Exec, timeoutMs: number): Exec {
-  return (cmd, argv, opts) => exec(cmd, argv, { ...opts, timeoutMs: opts.timeoutMs ?? timeoutMs });
 }
 
 /** The rows a geometry report names, or null: the values in that file arrive as text as well. */

@@ -31,7 +31,7 @@
  * five or six subprocesses, and an unbounded one hangs a subagent spawn with nothing to report.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { type Exec, piExec, status, VcsError } from "pi-vcs";
+import { bounded, piExec, status, VcsError } from "pi-vcs";
 import type { EnvInfo } from "./types.js";
 
 /** What the two `git` probes this replaced allowed themselves, applied to every read now. */
@@ -42,7 +42,7 @@ const REASON_LIMIT = 200;
 
 export async function detectEnv(pi: ExtensionAPI, cwd: string): Promise<EnvInfo> {
   try {
-    const at = await status(bounded(piExec(pi)), cwd);
+    const at = await status(bounded(piExec(pi), READ_TIMEOUT_MS), cwd);
     return {
       vcs: at.vcs,
       // jj names the workspace the agent stands in; git has no such name to report.
@@ -62,11 +62,6 @@ export async function detectEnv(pi: ExtensionAPI, cwd: string): Promise<EnvInfo>
     if (error.code === "no-checkout") return { platform: process.platform };
     return { unreadable: oneLine(error.message), platform: process.platform };
   }
-}
-
-/** The module's `Exec`, with every call bounded — the caller's own bound wins if it set one. */
-function bounded(exec: Exec): Exec {
-  return (cmd, argv, opts) => exec(cmd, argv, { ...opts, timeoutMs: opts.timeoutMs ?? READ_TIMEOUT_MS });
 }
 
 /**

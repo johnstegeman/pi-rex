@@ -2984,10 +2984,45 @@ test("single-repo: the ws: key is the checkout root, in a jj checkout too", asyn
   assertNoInvocation(["update", "proj-m1", "--add-label", `ws:${workspaceKey(jjSub)}`]);
 });
 
+// The probe reads the root and nothing else. `detect` answers it with the two root probes; the
+// `status` call this used to make also read the branch, the dirty diff and the workspace list, and
+// threw all three away. A `jj` that answers `workspace root` and wedges on `diff` is therefore a
+// pour that still keys the checkout — the reads it does not need are the ones that would have hung.
+test("single-repo: the ws: key does not pay for reads it discards", async () => {
+  mkdirSync(join(workspace, "jjroot", "sub"), { recursive: true });
+  const jjRoot = realpathSync(join(workspace, "jjroot"));
+  execFileSync("jj", ["git", "init", "--colocate", jjRoot], { stdio: "ignore" });
+
+  // A jj that answers the root probe and sleeps on everything else — `diff` above all, which is
+  // where a `status`-based key would have spent its deadline.
+  const shimDir = join(root, "root-only-bin");
+  mkdirSync(shimDir, { recursive: true });
+  writeFileSync(
+    join(shimDir, "jj"),
+    `#!/bin/sh\nif [ "$1" = "workspace" ] && [ "$2" = "root" ]; then echo "${jjRoot}"; exit 0; fi\n` +
+      "exec sleep 60\n",
+    { mode: 0o755 },
+  );
+  const prevPath = process.env.PATH;
+  process.env.PATH = `${shimDir}${delimiter}${prevPath}`;
+  try {
+    const s = await openSession("single-dashed", join(jjRoot, "sub"));
+    resetLog();
+    const started = Date.now();
+    const r = await s.byName.get("beads_mol_pour").execute("c", { proto: "superpowers-workflow", vars: "topic=x" });
+    const elapsed = Date.now() - started;
+    assert.ok(okResult(r), JSON.stringify(r));
+    assert.ok(elapsed < 3000, `the pour waited ${elapsed} ms: the key must not read what it discards`);
+    findInvocation(["update", "proj-m1", "--add-label", `ws:${workspaceKey(jjRoot)}`]);
+  } finally {
+    process.env.PATH = prevPath;
+  }
+});
+
 // A probe that never answers must not become a hung tool. The single `git rev-parse` this key used
-// to come from was bounded at five seconds; `status` runs several subprocesses on the same question,
-// so the bound goes on the exec. A `jj` that hangs therefore costs the pour a fallback to the
-// session's directory, not the session.
+// to come from was bounded at five seconds; `detect` runs more than one subprocess on the same
+// question, so the bound goes on the exec. A `jj` that hangs therefore costs the pour a fallback to
+// the session's directory, not the session.
 test("single-repo: a wedged jj probe is bounded, so a pour still completes", async () => {
   // `exec` so the shell is replaced by the sleep: the timeout kills the process it started, and no
   // stray child outlives the test.
