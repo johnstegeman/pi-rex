@@ -62,6 +62,7 @@ import { readOrFail } from "./read.ts";
 import {
   baseHead,
   COMMIT_ID,
+  type CommitFacts,
   commitFacts,
   GIT_WORKTREE_LIST_ARGV,
   type Listed,

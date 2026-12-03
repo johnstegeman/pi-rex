@@ -25,14 +25,12 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import type { VcsStatus } from "pi-vcs";
 import { VcsError } from "pi-vcs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   cleanupWorktree,
   closureNote,
   createWorktree,
-  describeClosure,
   isWorktreeIsolationEnabled,
   pruneWorktrees,
   setWorktreeIsolationEnabled,
@@ -597,66 +595,11 @@ describe("worktree isolation switch", () => {
  * This is the one place a human is told what to do next with the agent's work, so it has to be
  * true of the VCS the checkout actually has: `git merge <branch>` on a jj checkout hands a
  * developer a command that cannot work, and it names an artifact ("branch") the copy never made.
- * The sentence is derived from pi-vcs's `status`, which is also where the current bookmark comes
- * from — never from a fixed string.
+ * The sentence is pi-vcs's `closureSentence`, rendered from the `status` read here — the sentences
+ * themselves are tested in `packages/pi-vcs/test/closure.test.mjs`, next to the code that writes
+ * them, and these cases cover the half this package owns: reading the status and the fallback.
  */
 describe("closure note", () => {
-  /** The fields of a status that shape the sentence; the rest is not what this renders. */
-  function at(vcs: "git" | "jj", ref?: string): VcsStatus {
-    return {
-      vcs,
-      root: "/r",
-      base: "/r",
-      dirty: false,
-      worktree: vcs === "git" ? "/r" : "default",
-      notices: [],
-      ...(ref === undefined ? {} : { ref }),
-    };
-  }
-
-  it("names the git branch and the merge command that brings it in", () => {
-    expect(describeClosure(at("git", "feat-0qhx"), "pi-agent-a")).toBe(
-      "Changes saved to branch `pi-agent-a`. Merge with: `git merge pi-agent-a`",
-    );
-  });
-
-  it("says which repo the merge runs in when the caller named one", () => {
-    const note = describeClosure(at("git", "feat-0qhx"), "pi-agent-a", " in `/other`");
-    expect(note).toContain("Changes saved to branch `pi-agent-a` in `/other`");
-    expect(note).toContain("Merge with: `git merge pi-agent-a`");
-  });
-
-  it("names the jj bookmark and a landing step jj can run, never a git command", () => {
-    const note = describeClosure(at("jj", "feat"), "pi-agent-a");
-
-    expect(note).toContain("Changes saved to bookmark `pi-agent-a`");
-    // The landing step is the verb, with the ref this note just named: `land merge` takes exactly
-    // that. A rebase would not be the same operation — it rewrites the commit this note names, so
-    // the id the implementer reported would stop pointing at anything — so it is not offered, by
-    // name or as the fallback.
-    expect(note).toContain("`vcs land merge` and ref `pi-agent-a`");
-    expect(note).not.toContain("rebase");
-    // The manual fallback spells the same merge for a human at a shell: a merge commit on the base
-    // checkout's head, the bookmark moved onto it, then an empty working copy above it.
-    expect(note).toContain("`jj new <base-head> pi-agent-a`");
-    expect(note).toContain("`jj bookmark set feat -r @`");
-    expect(note).toContain("`jj new`");
-    // The obligation carried out of Task 9's review: a jj developer is never handed a git command.
-    expect(note).not.toMatch(/git merge/);
-    expect(note).not.toContain("branch");
-  });
-
-  it("still names a landing step when the jj workspace has no bookmark to move", () => {
-    const note = describeClosure(at("jj"), "pi-agent-a");
-
-    expect(note).toContain("Changes saved to bookmark `pi-agent-a`");
-    expect(note).toContain("`vcs land merge` and ref `pi-agent-a`");
-    expect(note).toContain("`jj new <base-head> pi-agent-a`");
-    expect(note).toContain("point a bookmark at the merge commit");
-    expect(note).not.toMatch(/git merge/);
-    expect(note).not.toContain("rebase");
-  });
-
   it("renders the checkout it was given, from pi-vcs's status", async () => {
     // The double answers pi-vcs's commands and throws on anything else, so a note that arrives
     // without `git merge` proves both halves: the status came from the module, and the sentence

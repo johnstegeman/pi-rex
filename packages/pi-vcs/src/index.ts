@@ -37,6 +37,7 @@ export { detect } from "./detect.ts";
 export type { Vcs, VcsState } from "./detect.ts";
 export { status } from "./status.ts";
 export type { VcsStatus } from "./status.ts";
+export { closureSentence } from "./closure.ts";
 export { changed } from "./changed.ts";
 export type { ChangedOptions } from "./changed.ts";
 export { head } from "./head.ts";

@@ -74,25 +74,23 @@
 //   non-pi-vcs file that makes the phrase "git worktree" a *verb* finding, which is the same fix
 //   (`git worktree` is a mutating git form, so the verb rule owns it there); the phrase rule earns
 //   its place on the text the verb rules skip — pi-vcs's own model-facing strings.
-// THE ALLOWLIST (one mechanism, five rows)
+// THE ALLOWLIST (one mechanism, two rows)
 //   `ALLOW` below is the whole mechanism: a reviewed (file, rule, reason) table. It is not a path
-//   wildcard — it names the *verb* too, so `git commit` added to a file that is allowed `git merge`
+//   wildcard — it names the *verb* too, so `git commit` added to a file that is allowed `git init`
 //   still fails. Every suppression is counted and reported; a row that suppresses nothing is itself
-//   a finding, so a stale exemption cannot sit there looking like coverage. Rows exist for exactly
-//   one product behaviour:
-//   - `packages/pi-subagents/src/worktree.ts` — `describeClosure` renders the sentence that tells a
-//     human how to bring the work back, and by design it names the command of *that* checkout:
-//     `git merge` on git, and on jj the verb (`vcs land merge`) plus the merge spelled by hand —
-//     `jj new <base-head> <ref>` and `jj bookmark set <branch> -r @`. Handing a jj developer a git
-//     command is the bug this epic fixed, so these strings are branch-on-vcs product behaviour and
-//     not a violation. `pi-vcs` is where they would ideally live; that move is out of this task's
-//     scope, and the rows keep the surface visible until it happens. (The `jj:rebase` row that used
-//     to sit here was removed with the sentence it excused: a rebase rewrites the commit the note
-//     names, so the note points at the verb and spells the merge instead.)
+//   a finding, so a stale exemption cannot sit there looking like coverage. Both remaining rows are
+//   the same lesson, in one file each:
 //   - the two `systematic-debugging` reference files, for `git init` only: they teach a bug class
 //     ("a constructor that ran `git init` in the source tree") about the *reader's own* codebase.
 //     They are not instructions for this checkout, and rewriting the example would delete the
 //     lesson. Scoped to `git:init`, so anything else in those files still fails.
+//
+//   Three rows used to sit above them, for `packages/pi-subagents/src/worktree.ts`, because the
+//   closure sentence named the command of *that* checkout (`git merge`, `jj new`, `jj bookmark
+//   set`). An allowlist row for legitimate product behaviour is a permanent exemption from the rule
+//   rather than a fix, so the sentence moved: `packages/pi-vcs/src/closure.ts` renders it now, in
+//   the one package this scan does not judge, and pi-subagents calls it. Nothing about the scan
+//   changed to make that possible — only where the VCS knowledge lives.
 //
 // THE STRAY `.jj` ABOVE THIS CHECKOUT
 //   This tree sits under /Users/jstegeman/Projects/_ai/.jj. The guard is immune by construction: it
@@ -258,22 +256,6 @@ const PROSE = [
  * here and why the list is this short. `rule` is `git:<verb>`, `jj:<command>` or a `PROSE` id.
  */
 const ALLOW = [
-  {
-    file: 'packages/pi-subagents/src/worktree.ts',
-    rule: 'git:merge',
-    reason: 'describeClosure names the command of the checkout the work came from; on git that is the merge',
-  },
-  {
-    file: 'packages/pi-subagents/src/worktree.ts',
-    rule: 'jj:bookmark',
-    reason: 'the same sentence on jj moves the bookmark; branch-on-vcs product behaviour',
-  },
-  {
-    file: 'packages/pi-subagents/src/worktree.ts',
-    rule: 'jj:new',
-    reason:
-      'the same sentence spells the jj merge by hand (a merge commit on the base head); branch-on-vcs product behaviour',
-  },
   {
     file: 'packages/pi-superpowers-plus/skills/systematic-debugging/defense-in-depth.md',
     rule: 'git:init',

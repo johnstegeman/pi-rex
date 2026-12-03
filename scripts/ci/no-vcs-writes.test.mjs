@@ -355,13 +355,14 @@ test('the real repo is clean and the pass line reports what it scanned', () => {
 });
 
 test('an exemption that suppresses nothing is a finding, not coverage', () => {
-  // The three rows for worktree.ts point at a file the scan read; a file that no longer contains
-  // the exempted verb means the row excuses nothing, and the guard says so instead of passing.
+  // Every row points at a file the scan read; a file that no longer contains the exempted verb
+  // means the row excuses nothing, and the guard says so instead of passing.
   const { code, out } = runInScratch({
-    'packages/pi-subagents/src/worktree.ts': 'export const nothing = 1;\n',
+    'packages/pi-superpowers-plus/skills/systematic-debugging/defense-in-depth.md':
+      'A worked example with no command in it.\n',
   });
   assert.equal(code, 1, out);
-  assert.match(out, /packages\/pi-subagents\/src\/worktree\.ts: stale exemption git:merge/);
+  assert.match(out, /defense-in-depth\.md: stale exemption git:init/);
 });
 
 const ROOT = typeof process.getuid === 'function' && process.getuid() === 0;
