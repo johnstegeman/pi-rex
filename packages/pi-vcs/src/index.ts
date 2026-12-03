@@ -55,7 +55,7 @@ export { nameTip } from "./name.ts";
 export type { WorkspaceInfo, WorkspaceNewOptions } from "./workspace.ts";
 export { VCS_VERBS, registerVcsTool } from "./tool.ts";
 export type { VcsVerb } from "./tool.ts";
-export { DEFAULT_BUILD_DIR } from "./shapes.ts";
+export { DEFAULT_BUILD_DIR, EXPECT_FIELDS, FIELD_LISTS_MATCH, SHAPE_FIELDS } from "./shapes.ts";
 export type { ShapeExpectation, ShapeRecipe, ShapesArtifact } from "./shapes.ts";
 
 /**
