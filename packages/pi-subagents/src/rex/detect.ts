@@ -110,13 +110,19 @@ export function rexTerminalMarkers(
   env: NodeJS.ProcessEnv = process.env,
   isTTY: boolean = process.stdout.isTTY === true,
 ): boolean {
-  // A child `pi` launched in a pane inherits REX_SESSION, REX_BLOCK and its own
-  // TTY, so without this marker every child would try to spawn panes of its
-  // own. `index.ts` sets it on the pane child and the child mode deletes it, so
-  // its presence means "I am already somebody's subagent".
+  // A child `pi` launched in a pane inherits REX_BLOCK and its own TTY, so
+  // without this marker every child would try to spawn panes of its own.
+  // `index.ts` sets it on the pane child and the child mode deletes it, so its
+  // presence means "I am already somebody's subagent".
   if (env.PI_SUBAGENTS_CHILD_SPEC) return false;
-  // Empty counts as absent: `REX_SESSION=` in a wrapper script is not a session.
-  if (!env.REX_SESSION || !env.REX_BLOCK) return false;
+  // REX_BLOCK is the one marker Rex sets on a terminal it opens, and it is the
+  // whole question this function is asked: it names the pane, and Rex answers
+  // which session holds that pane (`pane-target.ts` asks, through `block
+  // inspect`). REX_SESSION was required here too and must not be: Rex
+  // 0.1.0-preview.26 stopped exporting it, and gating on a marker the server no
+  // longer sets turned every spawn inside Rex into a silent in-process run.
+  // Empty counts as absent: `REX_BLOCK=` in a wrapper script is not a pane.
+  if (!env.REX_BLOCK) return false;
   // A print-mode or RPC-driven parent has nobody watching capsules and may exit
   // mid-run, leaving an orphan pane behind.
   return isTTY;

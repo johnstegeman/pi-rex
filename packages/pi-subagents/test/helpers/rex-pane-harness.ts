@@ -206,7 +206,9 @@ function fakeRexSource(): string {
     "}",
     'if (args[0] === "api" && args[1] === "call") apiCall(args[4], args[5] ?? "{}");',
     'else if (args[0] === "block" && args[1] === "call") blockCall(flagValue("-b"), args[args.length - 1]);',
-    'else if (args[0] === "block" && args[1] === "inspect") out({ block: { block_id: positionals()[1], window_id: "window:1" } });',
+    // `block inspect -s BLOCK BLOCK --json`: the block's own session and window,
+    // which is where the pane path now gets BOTH ids — nothing reads REX_SESSION.
+    'else if (args[0] === "block" && args[1] === "inspect") out({ session_id: "rex-session", block: { block_id: positionals()[2], window_id: "window:1" } });',
     'else if (args[0] === "capture") {',
     '  if (!recordFor(flagValue("-b"))) fail("block target " + flagValue("-b") + " not found", 3);',
     '  process.stdout.write(env.REX_FAKE_CAPTURE_TEXT || "");',

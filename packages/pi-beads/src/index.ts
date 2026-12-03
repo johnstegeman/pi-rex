@@ -1233,7 +1233,15 @@ export default function piBeadsLean(pi: any) {
   // ---- lean prime block (injected once per segment) ----
   async function buildPrimeBlock(): Promise<string | null> {
     await ensureFresh();
-    const prime = await bd(["prime", "--mcp"], umbrella);
+    // Asked from the session's own directory, not the aggregate: the block bd
+    // prints is chosen by where it runs. A linked git worktree gets the
+    // profile-aware close protocol, while the primary checkout gets a template
+    // that asserts there is no git remote at all (bd 1.3.4) even when one is
+    // configured — so the rules an agent reads have to come from the checkout it
+    // is working in. The umbrella answers only for a session that is not inside
+    // any workspace, where a prime from cwd has nothing to say.
+    let prime = await bd(["prime", "--mcp"], activeCwd);
+    if (!prime.ok && activeCwd !== umbrella) prime = await bd(["prime", "--mcp"], umbrella);
     if (!prime.ok) return null;
     let focus = "none";
     const inProgress = await bd(

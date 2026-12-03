@@ -38,7 +38,7 @@ import { installChildMode, readChildSpec } from "./rex/child-mode.js";
 import { type RexPanesSetting, rexPaneDecision, rexTerminalMarkers } from "./rex/detect.js";
 import { createPaneRunner } from "./rex/pane-run.js";
 import { discoverPaneTarget } from "./rex/pane-target.js";
-import { execRex, resolveWindowId } from "./rex/rex-cli.js";
+import { execRex, resolvePaneLocation } from "./rex/rex-cli.js";
 import { SubagentScheduler } from "./schedule.js";
 import { resolveStorePath, ScheduleStore } from "./schedule-store.js";
 import { applyAndEmitLoaded, getWorkflowStallTimeoutSecs, loadSettings, parseStallTimeoutSecs, STALL_TIMEOUT_SECS_CEILING, type SubagentsSettings, saveAndEmitChanged, setWorkflowStallTimeout, type ToolDescriptionMode } from "./settings.js";
@@ -657,7 +657,10 @@ export default function (pi: ExtensionAPI) {
     // nothing to ask, and this spawn starts in-process in this tick exactly as
     // it always has. Inside Rex the probe is a subprocess, so it is awaited.
     if (!rexTerminalMarkers()) return undefined;
-    const rootSessionId = currentCtx?.sessionManager.getSessionId() ?? process.env.REX_SESSION;
+    // pi's own session, which keys the runner and the child transcript store — not
+    // a Rex id: the environment carries no session marker to fall back to, and the
+    // Rex session a pane goes in comes from Rex (`askRexForPaneTarget`).
+    const rootSessionId = currentCtx?.sessionManager.getSessionId();
     if (rootSessionId === undefined) return undefined;
     const known = paneRunners.get(rootSessionId);
     if (known !== undefined) return known;
@@ -693,7 +696,7 @@ export default function (pi: ExtensionAPI) {
     return discoverPaneTarget({
       env: process.env,
       decision: () => rexPaneDecision(),
-      resolveWindowId: (input) => resolveWindowId({ exec: execRex, sessionId: input.sessionId }, input.blockId),
+      resolvePane: (input) => resolvePaneLocation({ exec: execRex }, input.blockId),
     });
   }
 

@@ -249,7 +249,7 @@ Opening a capsule shows that agent's plain `pi` session: the task it was given, 
 | Situation | What happens |
 |---|---|
 | Default (`"auto"`), and pi is itself inside Rex | A pane per agent |
-| Not inside Rex — no `REX_SESSION`/`REX_BLOCK`, or no terminal (`pi -p`, an RPC-driven parent) | In-process, exactly as before |
+| Not inside Rex — no `REX_BLOCK`, or no terminal (`pi -p`, an RPC-driven parent) | In-process, exactly as before |
 | `rex whoami --json` fails, hangs past 1.5 s, or prints something that is not whoami JSON | The spawn **fails**, naming the probe: Rex is reachable enough to want a pane and not answering enough to make one |
 | `runInRexPanes: "off"` | In-process, always |
 | The pi settings file cannot be read, so the session cannot tell whether panes were wanted | The spawn **fails**, naming that reason — not knowing is not a "no" |

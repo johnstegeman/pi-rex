@@ -51,7 +51,7 @@ repositories — the extension finds it on its own. It can also be named explici
 `PI_BEADS_ROOT`.
 
 Reads (`beads_ready`, `beads_list`, `beads_show`, `beads_deps`,
-`beads_comments`, `beads_stale`, `beads_lint` and the prime) run
+`beads_comments`, `beads_stale`, `beads_lint`) run
 against the aggregate, so the agent sees the issues of every repository at once, and an
 issue's owner is read off its id prefix: `crmback-1a2` belongs to `crm-backend`.
 
@@ -69,7 +69,12 @@ current mode and the routing table are always one `/beads-mode` away.
 
 **Prime.** Instead of a full `bd prime` on every turn, the extension injects a short
 `bd prime --mcp` block once per context segment, plus one line naming the id prefixes
-and the repositories they route to.
+and the repositories they route to. It is asked from the **session's own directory**, not
+the aggregate: `bd` picks the block by the workspace it runs in, and a linked git worktree
+gets a different close-protocol paragraph than the primary checkout (which asserts there is
+no git remote at all). Injecting the primary's version into an agent working in a worktree
+would state a rule about someone else's checkout. The aggregate answers only when the
+session's directory is in no workspace at all, where a prime from cwd has nothing to say.
 
 **Reads.** Every read runs `bd` in-process and returns a digest — the fields an agent
 acts on — rather than raw JSON.

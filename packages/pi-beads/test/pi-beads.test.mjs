@@ -142,6 +142,19 @@ case "$1" in
       esac
     fi
     echo "bd 1.2.2 (fixture)"; exit 0 ;;
+  prime)
+    # The real prime answers from the workspace its cwd resolves to, so a session
+    # outside every workspace has no prime of its own. This is the shape the
+    # umbrella fallback exists for.
+    if [ "$MODE" = "env-root" ]; then
+      case "$CWD" in
+        ${shellQuote(envRootDir)}*) echo "[bd prime] fixture prime at $CWD"; exit 0 ;;
+        *) echo "Error: no beads workspace here: $CWD" >&2; exit 1 ;;
+      esac
+    fi
+    echo "[bd prime] fixture prime at $CWD"
+    exit 0
+    ;;
   ready)
     if [ "$2" = "--mol" ]; then
       MOLP="proj"; [ "$MODE" = "umbrella" ] && MOLP="umb"
@@ -808,6 +821,45 @@ test("env-root: PI_BEADS_ROOT unrelated to cwd still resolves at startup", async
     const probe = invocationsWithCwd().find((iv) => iv.args[0] === "info");
     assert.ok(probe, `expected an info probe; got ${JSON.stringify(invocationsWithCwd())}`);
     assert.equal(probe.cwd, envRootDir, "the usable-DB probe runs at PI_BEADS_ROOT, not cwd");
+  } finally {
+    delete process.env.PI_BEADS_ROOT;
+    delete process.env.FAKE_BD_MODE;
+  }
+});
+
+test("prime: the block is asked from the session's cwd, not the umbrella aggregate", async () => {
+  // bd picks the prime text by the workspace it runs in: a linked git worktree
+  // gets the profile-aware close protocol, while the primary checkout gets one
+  // that asserts there is no git remote at all (bd 1.3.4) even when one is
+  // configured. So the rules an agent reads have to come from the checkout it is
+  // actually working in, not from whichever directory happens to hold the DB.
+  const s = await openSession("umbrella", projDir);
+  resetLog();
+  const out = await s.handlers.before_agent_start[0]({ systemPrompt: "SYS" }, {});
+  assert.ok(out?.systemPrompt?.startsWith("SYS"), "the prime is appended to the system prompt");
+  const primes = invocationsWithCwd().filter((iv) => iv.args[0] === "prime");
+  assert.equal(primes.length, 1, `exactly one prime, from cwd: ${JSON.stringify(primes)}`);
+  assert.deepEqual(primes[0].args, ["prime", "--mcp"]);
+  assert.equal(primes[0].cwd, realpathSync(projDir), "asked from the session cwd, not the aggregate");
+  assert.match(out.systemPrompt, /fixture prime at .*proj/, "the cwd's own text is what gets injected");
+});
+
+test("prime: a session outside every workspace still gets the aggregate's prime", async () => {
+  // The fallback, and the reason it exists: from a cwd with no workspace above it
+  // bd has nothing to say, and dropping the block would lose the only place the
+  // workflow rules are injected at all.
+  process.env.PI_BEADS_ROOT = envRootDir;
+  try {
+    const s = await openSession("env-root", outsideDir);
+    resetLog();
+    const out = await s.handlers.before_agent_start[0]({ systemPrompt: "SYS" }, {});
+    assert.ok(out?.systemPrompt, "the block is still injected");
+    const primes = invocationsWithCwd().filter((iv) => iv.args[0] === "prime");
+    assert.deepEqual(
+      primes.map((iv) => iv.cwd),
+      [outsideDir, envRootDir],
+      "cwd first, then the aggregate as the fallback",
+    );
   } finally {
     delete process.env.PI_BEADS_ROOT;
     delete process.env.FAKE_BD_MODE;

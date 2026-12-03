@@ -53,7 +53,7 @@ import {
 import { type CompiledSchema, compileJsonSchema } from "../workflow/json-schema.js";
 import type { ChildSpec } from "./launcher.js";
 import { createPaneRunner } from "./pane-run.js";
-import { execRex, resolveWindowId } from "./rex-cli.js";
+import { execRex, resolvePaneLocation } from "./rex-cli.js";
 
 /** The variable the parent sets to the child's `spec.json` path. */
 export const CHILD_SPEC_ENV = "PI_SUBAGENTS_CHILD_SPEC";
@@ -394,18 +394,20 @@ export function childPaneProvider(spec: ChildSpec): RunnerProvider {
       );
     }
     if (runner !== undefined) return runner;
-    const windowId = await resolveWindowId({ exec: execRex, sessionId: spec.pane.sessionId }, blockId);
-    if (windowId === undefined) {
+    // The block names its own session, so Rex is asked rather than an exported
+    // marker: this child inherits REX_BLOCK and nothing else it can trust.
+    const location = await resolvePaneLocation({ exec: execRex }, blockId);
+    if (location === undefined) {
       throw new Error(
-        `Rex did not report a window for block ${blockId} in session ${spec.pane.sessionId}, ` +
+        `Rex did not report a session and window for block ${blockId}, ` +
           "so there is no Rex pane to place this child's own subagents in — and in-process is not a substitute for it.",
       );
     }
     runner = createPaneRunner({
       exec: execRex,
       // A pane is never created in anyone else's session.
-      sessionId: spec.pane.sessionId,
-      windowId,
+      sessionId: location.sessionId,
+      windowId: location.windowId,
       // The cascade and the transcript store belong to the session that started
       // it, so a grandchild's transcript is filed beside its parent's.
       rootSessionId: spec.rootSessionId,
