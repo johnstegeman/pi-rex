@@ -413,8 +413,8 @@ export interface NotificationDetails {
  * What the agent's working directory is, as the prompt reports it.
  *
  * Every field comes from pi-vcs's `status`, so a jj checkout is described in jj's terms: the
- * workspace it is, and the bookmark at `@` when one resolves. There is deliberately no `branch`
- * on jj and no `workspace` on git — a field that cannot be answered is absent rather than empty,
+ * workspace it is, and the bookmark the work carries when one resolves. There is deliberately no
+ * `workspace` on git — a field that cannot be answered is absent rather than empty,
  * because an empty one is printed to the model as though it were a fact.
  *
  * Three shapes, and the difference between the last two is load-bearing: a checkout that was read
@@ -428,8 +428,11 @@ export interface EnvInfo {
   vcs?: "git" | "jj";
   /** jj only: the name of the workspace this agent is working in (`jj workspace list`). */
   workspace?: string;
-  /** git: the checked-out branch. jj: the bookmark at `@`. Absent when nothing resolves. */
-  branch?: string;
+  /**
+   * The name the work in this checkout carries, in pi-vcs's one definition of it: git's checked-out
+   * branch, jj's bookmark on the commit the work holds. Absent when there is no single name.
+   */
+  ref?: string;
   /**
    * pi-vcs's notices for this checkout — a conversion it just made, or a parent repo covering it.
    * Absent when it produced none; the prompt renders each one under the platform line, because a

@@ -17,10 +17,21 @@
  *     act on, so it must be derived from the VCS itself, never inferred;
  *   - `worktree` is the workspace name on jj (what `jj workspace forget` takes) and the root path
  *     on git (what `git worktree remove` takes);
- *   - `branch` is optional on purpose: a detached git HEAD and a jj checkout with no bookmark at
- *     `@` resolve to nothing, and a made-up name would be printed to a model as fact;
- *   - `notices` are `detect`'s, carried through unchanged: a parent `.jj` that covers this checkout
- *     is the only signal of that shape, and dropping it here would hide it from every consumer.
+ *   - `ref` is **the name the work in this checkout carries**, which is one question on both
+ *     VCSs and is answered in each VCS's own words: on git it is the checked-out branch, because
+ *     a branch is how git names work; on jj there is no checked-out name at all — jj has "no
+ *     concept of an active/current/checked-out bookmark" — so it is the bookmark the work holds.
+ *     That is `@` when `@` carries a name (`jj edit main` puts the checkout *on* main), and `@-`
+ *     when `@` is the empty working copy above the work — the shape `commit` leaves behind, where
+ *     naming `@` would name an empty commit and naming nothing would call named work unnamed. A
+ *     copy that committed nothing sits on the base's own head, whose names are the *base's*, so
+ *     that read must not report them (see `workName`). Absent rather than invented, always: a
+ *     detached git HEAD, work nobody has committed, and a commit carrying several bookmarks all
+ *     have no single name to report, and a made-up one is printed to a model as fact;
+ *   - `notices` are `detect`'s, carried through unchanged, plus any status had to add — a commit
+ *     carrying more names than one field can report is the one so far: a parent `.jj` that
+ *     covers this checkout is the only signal of that shape, and dropping either would hide it
+ *     from every consumer;
  *
  * The one rule that shapes this file: a probe that never answered (a timeout, a command that could
  * not be started) is not an empty answer. Reading a timed-out `git status` as "no output" would
@@ -42,9 +53,16 @@ export interface VcsStatus {
   dirty: boolean;
   /** jj: this workspace's name. git: the root path. */
   worktree: string;
-  /** The checked-out branch (git) or the bookmark at `@` (jj); absent when nothing resolves. */
-  branch?: string;
-  /** `detect`'s notices for this checkout — empty when it found nothing worth saying. */
+  /**
+   * The name the work in this checkout carries: git's checked-out branch, or jj's bookmark on the
+   * commit the work holds. Absent when there is no single name — see the header.
+   */
+  ref?: string;
+  /**
+   * `detect`'s notices for this checkout, plus any this file had to add — empty when there was
+   * nothing worth saying. A commit carrying several bookmarks is the one case so far: the work
+   * has no single name, and a consumer that is about to act on a name has to know why it has none.
+   */
   notices: string[];
 }
 
@@ -74,7 +92,21 @@ const GIT_BRANCH_ARGV = ["symbolic-ref", "--short", "HEAD"];
 // Exported for `workspace`, which resolves a workspace's name by root from the same listing.
 export const JJ_WORKSPACE_LIST_ARGV = ["workspace", "list", "-T", 'name ++ "\\t" ++ root ++ "\\n"'];
 const JJ_DIFF_ARGV = ["diff", "--from", "@-", "--to", "@", "--name-only"];
-const JJ_BOOKMARK_ARGV = ["log", "--no-graph", "-r", "@", "-T", 'bookmarks ++ "\\n"'];
+/** A full commit id: 40 hex characters, which is what `head` and the SDD ledger carry. */
+export const COMMIT_ID = /^[0-9a-f]{40}$/;
+
+/**
+ * One revision's three facts — its id, whether it is empty, and the bookmarks that name it — in
+ * one read, because every question this package asks about a commit needs two of the three.
+ */
+const JJ_COMMIT_FACTS_ARGV = (rev: string): string[] => [
+  "log",
+  "--no-graph",
+  "-r",
+  rev,
+  "-T",
+  'commit_id ++ " " ++ empty ++ " " ++ bookmarks ++ "\\n"',
+];
 
 export async function status(exec: Exec, where: string = process.cwd()): Promise<VcsStatus> {
   const { vcs, root, notices } = await detect(exec, where);
@@ -82,14 +114,20 @@ export async function status(exec: Exec, where: string = process.cwd()): Promise
   const listed = vcs === "git" ? await gitWorktrees(exec, root) : await jjWorkspaces(exec, root);
   const primary = await primaryCheckout(exec, vcs, root, listed);
   const dirty = await isDirty(exec, vcs, root);
-  const branch = await branchOf(exec, vcs, root);
-
   const base = resolveBase(root, listed, primary);
+  const ref = await workName(exec, vcs, root, base, notices);
   const worktree = vcs === "git" ? root : workspaceName(root, listed);
 
-  return { vcs, root, base, dirty, worktree, notices, ...(branch === undefined ? {} : { branch }) };
+  return {
+    vcs,
+    root,
+    base,
+    dirty,
+    worktree,
+    notices,
+    ...(ref === undefined ? {} : { ref }),
+  };
 }
-
 /**
  * The base directory: the primary checkout, then a workspace at `<root>/main` (or one named
  * `main`), then the root. `primary` is git's main worktree — in a jj checkout, the primary
@@ -167,21 +205,106 @@ async function isDirty(exec: Exec, vcs: Vcs, root: string): Promise<boolean> {
   return (await read(exec, vcs, root, argv)).stdout.trim() !== "";
 }
 
-async function branchOf(exec: Exec, vcs: Vcs, root: string): Promise<string | undefined> {
-  if (vcs === "git") {
-    // Exactly one non-zero exit is the answer "there is no branch": 1, "ref HEAD is not a symbolic
-    // ref" (a detached HEAD). A bare repository and an unborn branch are not that — both print a
-    // branch name and exit 0 — so 128 here means git could not read the repository, and calling
-    // that "no branch" would print a merge recipe for a branch that exists.
-    const result = await read(exec, vcs, root, GIT_BRANCH_ARGV, { answerExits: [1] });
-    const name = result.stdout.trim();
-    return name === "" ? undefined : name;
+/**
+ * One revision's three facts. The shape every reader here needs: a commit id, whether the commit
+ * is empty, and the names it carries — `land`'s fold destination asks all three, and a name asked
+ * alone cannot tell an empty working copy from work nobody committed (`empty` alone cannot tell a
+ * commit a bookmark names from one that has none).
+ */
+export interface CommitFacts {
+  id: string;
+  /** True when the commit changes nothing — jj's own `empty`, asked rather than inferred. */
+  empty: boolean;
+  /** The bookmarks on it, in jj's order. Empty means unnamed; two means no single name. */
+  names: string[];
+}
+
+/**
+ * Read one revision's facts, through the shared read rule and under the asking verb's name.
+ *
+ * Exported because `land` asks the same question about the same commits — the base checkout's
+ * head and the fold destination — and a second spelling of this read is how two verbs start
+ * disagreeing about which commit a name points at.
+ */
+export async function commitFacts(
+  exec: Exec,
+  dir: string,
+  rev: string,
+  verb: string = "status",
+): Promise<CommitFacts> {
+  const result = await readOrFail(exec, "jj", dir, JJ_COMMIT_FACTS_ARGV(rev), {
+    verb,
+    consequence: `the commit at ${rev} in ${dir} could not be read`,
+    stopped: `${verb} stopped rather than report a commit it could not identify`,
+  });
+  const [id, empty, ...names] = result.stdout.trim().split(/\s+/).filter((field) => field !== "");
+  if (id === undefined || !COMMIT_ID.test(id) || (empty !== "true" && empty !== "false")) {
+    throw new VcsError(
+      `jj log -r ${rev} answered ${JSON.stringify(result.stdout.trim())} in ${dir}, which is not ` +
+        `"<commit id> <empty> <names…>"; ${verb} stopped rather than guess what the commit is`,
+      verb,
+    );
   }
-  const result = await read(exec, vcs, root, JJ_BOOKMARK_ARGV);
-  // `bookmarks` renders the names at `@` space-separated; a workspace with no bookmark renders
-  // nothing, and the template's own "\n" is all that is left.
-  const [name] = result.stdout.trim().split(/\s+/);
-  return name === undefined || name === "" ? undefined : name;
+  return { id, empty: empty === "true", names };
+}
+
+/**
+ * The commit the base checkout is **on** — the sibling of `land`'s fold destination, and the reason
+ * a fresh copy's `@-` is not mistaken for named work.
+ *
+ * `jj edit main` is the jj-idiomatic way to be on main: `@` **is** main, so `@` carrying a name (or
+ * carrying work) is the answer. In jj's ordinary shape `@` is only the working copy, so `@-` is.
+ * `land` refuses the third shape (a working-copy commit nobody named); here it is still an answer,
+ * because a comparison can use it safely — a copy built on uncommitted work is nobody's landed head.
+ */
+export async function baseHead(exec: Exec, base: string, verb: string = "status"): Promise<string> {
+  const working = await commitFacts(exec, base, "@", verb);
+  if (working.names.length > 0 || !working.empty) return working.id;
+  return (await commitFacts(exec, base, "@-", verb)).id;
+}
+
+async function workName(
+  exec: Exec,
+  vcs: Vcs,
+  root: string,
+  base: string,
+  notices: string[],
+): Promise<string | undefined> {
+  if (vcs === "git") return gitBranchOf(exec, root);
+  const working = await commitFacts(exec, root, "@");
+  if (working.names.length > 0) return oneName(working.names, "@", root, notices);
+  // `@` holds work nobody committed: it has no name, and `@-` is somebody else's commit.
+  if (!working.empty) return undefined;
+  const tip = await commitFacts(exec, root, "@-");
+  if (tip.names.length === 0) return undefined;
+  // A copy that has committed nothing sits on the base's own head, so those names are the base's.
+  if (tip.id === (await baseHead(exec, base))) return undefined;
+  return oneName(tip.names, "@-", root, notices);
+}
+
+/** git's answer, unchanged: the branch HEAD is on, or nothing at all on a detached HEAD. */
+async function gitBranchOf(exec: Exec, root: string): Promise<string | undefined> {
+  // Exactly one non-zero exit is the answer "there is no branch": 1, "ref HEAD is not a symbolic
+  // ref" (a detached HEAD). A bare repository and an unborn branch are not that — both print a
+  // branch name and exit 0 — so 128 here means git could not read the repository, and calling
+  // that "no branch" would print a merge recipe for a branch that exists.
+  const result = await read(exec, "git", root, GIT_BRANCH_ARGV, { answerExits: [1] });
+  const name = result.stdout.trim();
+  return name === "" ? undefined : name;
+}
+
+/**
+ * The single name, or none — with the reason recorded, because "the work has no name" and "the work
+ * has three" are different facts, and a caller about to land under one has to know which it is.
+ */
+function oneName(names: string[], rev: string, root: string, notices: string[]): string | undefined {
+  if (names.length === 1) return names[0];
+  notices.push(
+    `the commit at ${rev} in ${root} carries ${names.length} bookmarks (${names.join(", ")}), so ` +
+      "status reports no ref: a name is picked when the work is landed, and an ambiguous one is " +
+      "refused there",
+  );
+  return undefined;
 }
 
 /**

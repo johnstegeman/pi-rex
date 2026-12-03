@@ -130,7 +130,7 @@ function describeStatus(state: VcsStatus): string {
     `base: ${state.base}`,
     `dirty: ${state.dirty ? "true" : "false"}`,
     `workspace: ${state.worktree}`,
-    ...(state.branch === undefined ? [] : [`branch: ${state.branch}`]),
+    ...(state.ref === undefined ? [] : [`ref: ${state.ref}`]),
     ...state.notices,
   ].join("\n");
 }

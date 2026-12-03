@@ -267,8 +267,8 @@ async function holdsNoWork(exec: Exec, worktree: WorktreeInfo): Promise<boolean>
  *     has just named, so the id the implementer reported stops pointing at anything, and it leaves
  *     the item's bookmark on the head it rebased onto, so `main` then names the item rather than
  *     the merged result. `jj new <base-head> <name>` is a merge commit: the note's name keeps
- *     naming the item's own commit. `status.branch` is where the name the fallback advances comes
- *     from; when nothing is checked out, it says to point a bookmark at the merge commit rather
+ *     naming the item's own commit. `status.ref` is where the name the fallback advances comes
+ *     from; when the work carries no name, it says to point a bookmark at the merge commit rather
  *     than inventing one.
  *
  * Nothing is guessed: a value the module did not report is described as absent, and `<base-head>`
@@ -279,9 +279,9 @@ export function describeClosure(at: VcsStatus, name: string, repoNote = ""): str
   if (at.vcs === "git") {
     return `Changes saved to branch \`${name}\`${repoNote}. Merge with: \`git merge ${name}\``;
   }
-  const move = at.branch === undefined
+  const move = at.ref === undefined
     ? "then point a bookmark at the merge commit (`jj bookmark set <bookmark> -r @`)"
-    : `then \`jj bookmark set ${at.branch} -r @\``;
+    : `then \`jj bookmark set ${at.ref} -r @\``;
   return (
     `Changes saved to bookmark \`${name}\`${repoNote}. Land it with \`vcs land merge\` and ref ` +
     `\`${name}\` — or by hand in the checkout main lives in: \`jj new <base-head> ${name}\` (a merge ` +

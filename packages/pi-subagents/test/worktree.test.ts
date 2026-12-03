@@ -602,7 +602,7 @@ describe("worktree isolation switch", () => {
  */
 describe("closure note", () => {
   /** The fields of a status that shape the sentence; the rest is not what this renders. */
-  function at(vcs: "git" | "jj", branch?: string): VcsStatus {
+  function at(vcs: "git" | "jj", ref?: string): VcsStatus {
     return {
       vcs,
       root: "/r",
@@ -610,7 +610,7 @@ describe("closure note", () => {
       dirty: false,
       worktree: vcs === "git" ? "/r" : "default",
       notices: [],
-      ...(branch === undefined ? {} : { branch }),
+      ...(ref === undefined ? {} : { ref }),
     };
   }
 
@@ -667,7 +667,11 @@ describe("closure note", () => {
       'jj workspace list -T name ++ "\\t" ++ root ++ "\\n"': { code: 0, stdout: "default\t/w\n" },
       "git --no-optional-locks worktree list --porcelain": { code: 0, stdout: "worktree /w\n" },
       "jj diff --from @- --to @ --name-only": { code: 0, stdout: "" },
-      'jj log --no-graph -r @ -T bookmarks ++ "\\n"': { code: 0, stdout: "feat\n" },
+      // One revision's three facts: the commit at `@`, whether it is empty, and the bookmark on it.
+      'jj log --no-graph -r @ -T commit_id ++ " " ++ empty ++ " " ++ bookmarks ++ "\\n"': {
+        code: 0,
+        stdout: `${"a".repeat(40)} false feat\n`,
+      },
     };
     const pi = {
       exec: async (command: string, args: string[]) => {

@@ -47,9 +47,9 @@ export async function detectEnv(pi: ExtensionAPI, cwd: string): Promise<EnvInfo>
       vcs: at.vcs,
       // jj names the workspace the agent stands in; git has no such name to report.
       ...(at.vcs === "jj" ? { workspace: at.worktree } : {}),
-      // Absent rather than empty: a detached git HEAD and a jj workspace with no bookmark both
-      // resolve to nothing, and `Branch: ` printed to a model reads as a fact.
-      ...(at.branch === undefined ? {} : { branch: at.branch }),
+      // Absent rather than empty: a detached git HEAD, uncommitted work and a commit carrying
+      // several bookmarks all resolve to nothing, and `Branch: ` printed to a model reads as a fact.
+      ...(at.ref === undefined ? {} : { ref: at.ref }),
       // Carried only when there is something to carry, so "no notice" is the absence of the field
       // rather than an empty array to render around.
       ...(at.notices.length === 0 ? {} : { notices: at.notices }),

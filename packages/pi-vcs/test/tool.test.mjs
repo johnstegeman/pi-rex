@@ -193,6 +193,9 @@ test("status routes through the module and reports the checkout in the text", as
   // and the prose rule for this package is "isolated workspace copy".
   assert.match(text, /^workspace: \/r$/m);
   assert.doesNotMatch(text, /worktree/i);
+  // The name the work carries prints under the module's own word, `ref`: `branch` is a git word,
+  // and the same field answers with a bookmark on a jj checkout — the label may not pick a side.
+  assert.match(text, /^ref: main$/m);
 });
 
 test("changed routes through the module and lists the paths", async () => {
