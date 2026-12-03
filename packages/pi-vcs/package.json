@@ -29,6 +29,6 @@
     "node": ">=22.18.0"
   },
   "scripts": {
-    "test": "node --test test/bound.test.mjs test/closure.test.mjs test/commit.test.mjs test/detect.test.mjs test/exec.test.mjs test/land.test.mjs test/name.test.mjs test/packaging.test.mjs test/provision.test.mjs test/reads.test.mjs test/shapes.test.mjs test/status.test.mjs test/tool.test.mjs test/workspace.test.mjs"
+    "test": "node --test test/*.test.mjs"
   }
 }

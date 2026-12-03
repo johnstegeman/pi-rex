@@ -205,10 +205,38 @@ function jjAlone(extra = {}) {
   };
 }
 
-/** The git commands that write VCS state — the ones a jj checkout must never see. */
+/**
+ * The git commands that write VCS state — the ones a jj checkout must never see.
+ *
+ * The verb has to be the whole word: `\b` matches at a hyphen too, so `merge` used to match
+ * `merge-base --is-ancestor`, and the guard reported a *read-only* identity check as a mutation.
+ * A detector that cannot tell the two apart fails on correct behaviour, which is worse than not
+ * having it — the assertion is here to catch a `git merge` inside a jj checkout, and it has to be
+ * empty for a run that only asked git questions.
+ */
 function gitMutations(recorded) {
-  return recorded.filter((line) => /^git --no-optional-locks (merge|push|checkout|reset|branch|commit)\b/.test(line));
+  return recorded.filter((line) => /^git --no-optional-locks (merge|push|checkout|reset|branch|commit)(?:\s|$)/.test(line));
 }
+
+test("the mutation detector counts writes, and not the read-only identity guard", () => {
+  // The whole reason the regex is spelled this way: `merge-base --is-ancestor` is a read that the
+  // fold runs in a git checkout, and `branch --show-current` would be a read too. A prefix match
+  // calls both a write.
+  assert.deepEqual(
+    gitMutations([
+      "git --no-optional-locks merge-base --is-ancestor abc HEAD",
+      "git --no-optional-locks rev-parse HEAD",
+      "git --no-optional-locks worktree list --porcelain",
+    ]),
+    [],
+    "no read may be classified as a write",
+  );
+  assert.deepEqual(
+    gitMutations(["git --no-optional-locks merge --no-edit feat-x", "git --no-optional-locks commit -m x"]),
+    ["git --no-optional-locks merge --no-edit feat-x", "git --no-optional-locks commit -m x"],
+    "every write must still be found",
+  );
+});
 
 /**
  * A cwd-aware `Exec` double: `routes[cwd][command line]`.

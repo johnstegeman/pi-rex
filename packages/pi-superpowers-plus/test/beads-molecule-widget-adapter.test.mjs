@@ -1130,6 +1130,10 @@ for (const [caseName, whoami] of [
   assert.equal(h.subs["beads:changed"], undefined, "no scope, nothing bound");
   assert.equal(h.methods("session.new_layer").length, 0, "no scope, no pane");
   assert.equal(h.methods("session.view").length, 0, "and the tab is not even asked about");
+  // Silent, not merely idle: a session started outside any checkout is the ordinary case, and the
+  // noisiest regression of this fix is a warning line on every one of them. Only a checkout that
+  // exists and could not be read earns a line (see the unreadable-checkout case above).
+  assert.deepEqual(h.warnings, [], "no checkout is ordinary, and says nothing");
 
   // The first good probe binds the controller, whose first frame is the one that makes the pane.
   h.state.repoRoot = "/repo";

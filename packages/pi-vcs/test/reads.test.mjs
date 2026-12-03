@@ -123,6 +123,9 @@ test("changed throws when the diff timed out instead of reporting a clean checko
 });
 
 test("changed reports a diff that failed, naming the command and its exit code", async () => {
+  // Both VCSs, because the two probes fail in different ways and only one of them was pinned: an
+  // ordinary non-zero exit is not a timeout, and the message has to carry the command, the code and
+  // the VCS's own words. A git that cannot read the index (128) must not read as "nothing changed".
   const { exec } = fakeExec(jjCheckout({ [JJ_DIFF]: { code: 2, stderr: "error: unexpected argument '--name-only'" } }));
   await assert.rejects(
     () => changed(exec, "/r"),
@@ -132,6 +135,20 @@ test("changed reports a diff that failed, naming the command and its exit code",
       error.message.includes(JJ_DIFF) &&
       /exited 2/.test(error.message) &&
       /unexpected argument '--name-only'/.test(error.message),
+  );
+
+  const git = fakeExec(
+    gitCheckout({ [GIT_STATUS]: { code: 128, stderr: "fatal: index file smaller than expected" } }),
+  );
+  await assert.rejects(
+    () => changed(git.exec, "/r"),
+    (error) =>
+      error instanceof VcsError &&
+      error.verb === "changed" &&
+      error.message.includes(GIT_STATUS) &&
+      /exited 128/.test(error.message) &&
+      /index file smaller than expected/.test(error.message),
+    "a broken index is a failed read, not a clean checkout",
   );
 });
 

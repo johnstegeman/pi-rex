@@ -184,13 +184,15 @@ for (const shape of artifact.shapes) {
     // Pinned on every shape, not only on the dirty one: a clean recipe that reports dirty would
     // break the teardown refusal this field exists for, and nothing else here would notice.
     assert.equal(actual.dirty, shape.expectDirty ?? false, `${shape.name}: dirty`);
-    if (shape.expectNotices !== undefined) {
-      assert.equal(
-        actual.notices.length,
-        shape.expectNotices,
-        `${shape.name}: expected ${shape.expectNotices} notice(s), got ${JSON.stringify(actual.notices)}`,
-      );
-    }
+    // Pinned on every shape, the way `dirty` is: a clean recipe that converts something — or that
+    // starts converting a repository nobody asked it to touch — would otherwise pass every assertion
+    // here while telling a later consumer about a mutation it never declared. A shape that expects a
+    // notice says how many; every other shape expects none.
+    assert.equal(
+      actual.notices.length,
+      shape.expectNotices ?? 0,
+      `${shape.name}: expected ${shape.expectNotices ?? 0} notice(s), got ${JSON.stringify(actual.notices)}`,
+    );
     if (shape.expectGitVisible === true) {
       // After detection has done whatever conversion the shape needs, git must resolve the same
       // root — every later git read in a jj checkout is stood on this.

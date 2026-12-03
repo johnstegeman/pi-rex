@@ -3024,6 +3024,10 @@ test("single-repo: the ws: key does not pay for reads it discards", async () => 
 // question, so the bound goes on the exec. A `jj` that hangs therefore costs the pour a fallback to
 // the session's directory, not the session.
 test("single-repo: a wedged jj probe is bounded, so a pour still completes", async () => {
+  // Run from a SUBDIRECTORY of the repo, not from the repo root: from the root the fallback key
+  // and the root key are the same string, so a probe that never answered and a probe that answered
+  // `root` would produce the same label and this test could not tell them apart.
+  mkdirSync(join(repoDir, "sub"), { recursive: true });
   // `exec` so the shell is replaced by the sleep: the timeout kills the process it started, and no
   // stray child outlives the test.
   const slowDir = join(root, "slow-bin");
@@ -3032,7 +3036,7 @@ test("single-repo: a wedged jj probe is bounded, so a pour still completes", asy
   const prevPath = process.env.PATH;
   process.env.PATH = `${slowDir}${delimiter}${prevPath}`;
   try {
-    const s = await openSession("single", repoDir);
+    const s = await openSession("single", join(repoDir, "sub"));
     resetLog();
     const started = Date.now();
     const r = await s.byName.get("beads_mol_pour").execute("c", {
@@ -3041,9 +3045,14 @@ test("single-repo: a wedged jj probe is bounded, so a pour still completes", asy
     });
     const elapsed = Date.now() - started;
     assert.ok(okResult(r), JSON.stringify(r));
-    assert.ok(elapsed < 30000, `the pour waited ${elapsed} ms on a wedged jj: the probe must be bounded`);
-    // A timeout is a failed probe, not an empty answer: no root is claimed, so the key is the cwd.
-    findInvocation(["update", "proj-m1", "--add-label", `ws:${workspaceKey(repoDir)}`]);
+    // The probe's own bound is five seconds; the ceiling is the pour around it, not a second
+    // budget for the probe. A wedged binary can only ever cost this much, and a hang would blow
+    // past it by an order of magnitude rather than by a little.
+    assert.ok(elapsed < 15000, `the pour waited ${elapsed} ms on a wedged jj: the probe must be bounded`);
+    // A timeout is a failed probe, not an empty answer: no root is claimed, so the key is the
+    // directory the session stands in — and that is now a different string from the checkout root.
+    findInvocation(["update", "proj-m1", "--add-label", `ws:${workspaceKey(join(repoDir, "sub"))}`]);
+    assertNoInvocation(["update", "proj-m1", "--add-label", `ws:${workspaceKey(repoDir)}`]);
   } finally {
     process.env.PATH = prevPath;
   }

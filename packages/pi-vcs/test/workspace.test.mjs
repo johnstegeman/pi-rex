@@ -32,9 +32,36 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { test } from "node:test";
+import { afterEach, test } from "node:test";
 import { TIMEOUT_EXIT, VcsError, nodeExec, prune, workspaceNew, workspaceRm } from "../src/index.ts";
-import { fakeExec, lines } from "./helpers/fake-exec.mjs";
+import { fakeExec as tableExec, lines } from "./helpers/fake-exec.mjs";
+
+/**
+ * The file-wide invariant: every git invocation carries `--no-optional-locks`.
+ *
+ * In a jj checkout git is the intersection the whole package reads through, and a read that takes
+ * the index lock is a write — so the flag is not decoration, it is what makes "git is read-only
+ * here" true rather than intended. Asserted once, for every case in this file, because the
+ * per-test calls it complements were missing from half the refusal cases: a stray unbounded git
+ * call on a path that was supposed to stop early is exactly the one nobody writes an assertion for.
+ */
+const recorded = [];
+function fakeExec(table) {
+  const double = tableExec(table);
+  recorded.push(double.calls);
+  return double;
+}
+
+afterEach(() => {
+  const calls = recorded.splice(0).flat();
+  for (const call of calls) {
+    if (!call.line.startsWith("git ")) continue;
+    assert.ok(
+      call.line.startsWith("git --no-optional-locks "),
+      `git invocation must be --no-optional-locks: ${call.line}`,
+    );
+  }
+});
 
 const JJ_ROOT = "jj workspace root";
 const GIT_TOPLEVEL = "git --no-optional-locks rev-parse --show-toplevel";
