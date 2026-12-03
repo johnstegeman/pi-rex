@@ -13,8 +13,12 @@
  * is not here".
  *
  * jj has no `merge-base`; the same commit is the head of the commits that are both ancestors of
- * `@-` and on the trunk (or at the `main` bookmark), which is the revset the plan pins. `heads(...)`
- * can answer with several commits and the first line is the answer, as specified.
+ * `@-` and on the trunk (or at the `main` bookmark), which is the revset the plan pins.
+ *
+ * `heads(...)` can answer with **several** commits — a merge commit on the trunk gives every merged
+ * head at once — and picking one would measure the range against a base the caller never chose,
+ * silently. So several heads is a refusal that names them, the same rule `land` applies to a commit
+ * carrying several bookmarks: only the caller knows which line the work is based on.
  *
  * Neither VCS may answer with "". A range against nothing is not a smaller range, it is a wrong
  * one, so an unmatched revset, a ref that does not resolve and a probe that never answered are all
@@ -56,10 +60,20 @@ async function jjMergeBase(exec: Exec, root: string): Promise<string> {
     consequence: `the base commit for ${root} could not be read`,
     stopped: "mergeBase stopped rather than report a range with no base",
   });
-  const [first] = result.stdout
+  const heads = result.stdout
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line !== "");
+  const [first] = heads;
+  if (heads.length > 1) {
+    throw new VcsError(
+      `${JJ_BASE_COMMAND} answered ${heads.length} heads in ${root} (${heads.join(", ")}): a trunk ` +
+        "with a merge on it has no single base, and measuring from one of them would report a range " +
+        "against a commit the caller never chose. Nothing was measured — merge the trunk, or " +
+        "measure the range from the commit you mean",
+      "mergeBase",
+    );
+  }
   if (first === undefined) {
     throw new VcsError(
       `no base branch: ${JJ_BASE_COMMAND} matched nothing in ${root} ` +

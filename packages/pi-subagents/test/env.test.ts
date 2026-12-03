@@ -90,6 +90,7 @@ const GIT_WORKTREES = "git --no-optional-locks worktree list --porcelain";
 const GIT_STATUS = "git --no-optional-locks status --porcelain";
 const GIT_BRANCH = "git --no-optional-locks symbolic-ref --short HEAD";
 const GIT_BARE = "git --no-optional-locks rev-parse --is-bare-repository";
+const GIT_COMMON_DIR = "git --no-optional-locks rev-parse --git-common-dir";
 const JJ_COLOCATE = "jj git colocation enable";
 const JJ_WORKSPACES = 'jj workspace list -T name ++ "\\t" ++ root ++ "\\n"';
 const JJ_DIFF = "jj diff --from @- --to @ --name-only";
@@ -111,6 +112,9 @@ function jjTable(names: string): Answers {
     [GIT_TOPLEVEL]: { code: 0, stdout: "/w\n" },
     [JJ_WORKSPACES]: { code: 0, stdout: "default\t/w\n" },
     [GIT_WORKTREES]: { code: 0, stdout: "worktree /w\nHEAD 1111111\nbranch refs/heads/main\n" },
+    // Where `main` lives: the jj checkout is the primary workspace, so its own common git dir is
+    // the answer — status asks this of a colocated jj checkout too.
+    [GIT_COMMON_DIR]: { code: 0, stdout: "/w/.git\n" },
     [JJ_DIFF]: { code: 0, stdout: "" },
     [jjFacts("@")]: { code: 0, stdout: `${AT_ID} false${names === "" ? "" : ` ${names}`}\n` },
   };
@@ -122,6 +126,7 @@ function gitTable(branch: { code: number; stdout?: string; stderr?: string }): A
     [JJ_ROOT]: { code: 1, stderr: "Error: no jj repo found" },
     [GIT_TOPLEVEL]: { code: 0, stdout: "/g\n" },
     [GIT_WORKTREES]: { code: 0, stdout: "worktree /g\nHEAD 1111111\nbranch refs/heads/main\n" },
+    [GIT_COMMON_DIR]: { code: 0, stdout: ".git\n" },
     [GIT_STATUS]: { code: 0, stdout: "" },
     [GIT_BRANCH]: branch,
   };
@@ -223,6 +228,7 @@ describe("detectEnv", () => {
       [JJ_COLOCATE]: { code: 0, stdout: "Workspace is now colocated with Git\n" },
       [JJ_WORKSPACES]: { code: 0, stdout: "default\t/w\n" },
       [GIT_WORKTREES]: { code: 0, stdout: "worktree /w\n" },
+      [GIT_COMMON_DIR]: { code: 0, stdout: "/w/.git\n" },
       [JJ_DIFF]: { code: 0, stdout: "" },
       [jjFacts("@")]: { code: 0, stdout: `${AT_ID} false feat\n` },
     });

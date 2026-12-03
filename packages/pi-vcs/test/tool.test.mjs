@@ -27,6 +27,9 @@ import { fakeExec, lines } from "./helpers/fake-exec.mjs";
 const JJ_ROOT = "jj workspace root";
 const GIT_TOPLEVEL = "git --no-optional-locks rev-parse --show-toplevel";
 const GIT_WORKTREES = "git --no-optional-locks worktree list --porcelain";
+// Which checkout is the main one: the common git dir, whose parent it is. Every verb that reads
+// `status` (or tears a workspace down) spends this one read, so the fixtures carry it.
+const GIT_COMMON_DIR = "git --no-optional-locks rev-parse --git-common-dir";
 const GIT_STATUS = "git --no-optional-locks status --porcelain";
 const GIT_BRANCH = "git --no-optional-locks symbolic-ref --short HEAD";
 const GIT_HEAD = "git --no-optional-locks rev-parse HEAD";
@@ -35,9 +38,14 @@ const JJ_DIFF = "jj diff --from @- --to @ --name-only";
 
 const JJ_ABSENT = { code: 1, stderr: "Error: no jj repo found" };
 
-/** A plain git checkout at `/r`, clean unless `extra` says otherwise. */
+/** A plain git checkout at `/r` that is its own main checkout, clean unless `extra` says otherwise. */
 function gitCheckout(extra = {}) {
-  return { [JJ_ROOT]: JJ_ABSENT, [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" }, ...extra };
+  return {
+    [JJ_ROOT]: JJ_ABSENT,
+    [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
+    [GIT_COMMON_DIR]: { code: 0, stdout: ".git\n" },
+    ...extra,
+  };
 }
 
 /** A colocated jj checkout at `/r`, which is git's main worktree. */
@@ -45,9 +53,9 @@ function jjCheckout(extra = {}) {
   return {
     [JJ_ROOT]: { code: 0, stdout: "/r\n" },
     [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
-    // Creating a workspace from a jj checkout asks git which worktree is the primary one; `/r` is
-    // it here, so no second probe is spent on the store's workspace list.
-    [GIT_WORKTREES]: { code: 0, stdout: "worktree /r\nHEAD 1111\nbranch refs/heads/main\n" },
+    // Creating a workspace from a jj checkout asks git which checkout is the primary one — the
+    // common dir's parent, `/r` here — so no second probe is spent on the store's workspace list.
+    [GIT_COMMON_DIR]: { code: 0, stdout: ".git\n" },
     // Clean, so a create without `from` passes the dirty-source refusal instead of being stopped by
     // a command the table does not answer.
     [JJ_DIFF]: { code: 0, stdout: "" },
@@ -368,7 +376,9 @@ test("workspace.rm reports the workspace it removed", async () => {
       [JJ_ROOT]: JJ_ABSENT,
       [GIT_TOPLEVEL]: { code: 0, stdout: "/w\n" },
       [GIT_STATUS]: { code: 0, stdout: "" },
-      [GIT_WORKTREES]: { code: 0, stdout: "worktree /primary\nHEAD 1111\nbranch refs/heads/main\n\nworktree /w\nHEAD 1111\nbranch refs/heads/feat\n" },
+      // `/w` is a linked worktree of the repository whose main checkout is `/primary` — where the
+      // removal and the prune both have to run.
+      [GIT_COMMON_DIR]: { code: 0, stdout: "/primary/.git\n" },
       "git --no-optional-locks worktree remove --force /w": { code: 0 },
       "git --no-optional-locks worktree prune": { code: 0 },
     },

@@ -37,7 +37,7 @@
  * not be started) is not an empty answer. Reading a timed-out `git status` as "no output" would
  * report a dirty workspace as clean and the whole flow would act on it.
  */
-import { join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { VcsError } from "./errors.ts";
 import { detect, type Vcs } from "./detect.ts";
 import type { Exec, ExecResult } from "./exec.ts";
@@ -83,8 +83,8 @@ export interface Listed {
   branch?: string;
 }
 
-// Exported for `workspace`, which asks git the same "which worktree is the main one" question (is
-// this checkout the primary one? where can teardown run once the worktree is gone?).
+// Exported for `land`, which is the only remaining consumer of the list: a bare base cannot be
+// merged into, so the fold follows the `branch` line to the checkout that has `main` checked out.
 export const GIT_WORKTREE_LIST_ARGV = ["worktree", "list", "--porcelain"];
 const GIT_STATUS_ARGV = ["status", "--porcelain"];
 const GIT_BRANCH_ARGV = ["symbolic-ref", "--short", "HEAD"];
@@ -109,10 +109,10 @@ const JJ_COMMIT_FACTS_ARGV = (rev: string): string[] => [
 ];
 
 export async function status(exec: Exec, where: string = process.cwd()): Promise<VcsStatus> {
-  const { vcs, root, notices } = await detect(exec, where);
+  const { vcs, root, colocated, notices } = await detect(exec, where);
 
   const listed = vcs === "git" ? await gitWorktrees(exec, root) : await jjWorkspaces(exec, root);
-  const primary = await primaryCheckout(exec, vcs, root, listed);
+  const primary = await primaryCheckout(exec, vcs, root, colocated);
   const dirty = await isDirty(exec, vcs, root);
   const base = resolveBase(root, listed, primary);
   const ref = await workName(exec, vcs, root, base, notices);
@@ -142,10 +142,40 @@ function resolveBase(root: string, listed: Listed[], primary?: string): string {
   return nested?.path ?? root;
 }
 
-// Exported for `workspace`: whether a jj checkout is the primary one is git's answer, and git's
-// main worktree is resolved here once.
-export function mainWorktreeOf(listed: Listed[]): string | undefined {
-  return (listed.find((entry) => entry.bare === true) ?? listed[0])?.path;
+const GIT_COMMON_DIR_ARGV = ["rev-parse", "--git-common-dir"];
+
+/**
+ * git's main worktree for the repository `root` belongs to — asked of the common git dir, never of
+ * a position in `git worktree list`.
+ *
+ * The list's order is not a contract: a `worktree` file layout can put the feature checkout first,
+ * and a repository with no bare entry then resolves its "main worktree" to the feature checkout
+ * itself — which makes `status.base` the copy being worked in, and points `land` at it. The common
+ * dir is definitional instead: every worktree of one repository shares it, and it is either
+ * `<repo>/.git` (whose parent is the main checkout) or the repository directory itself (a repository
+ * whose git dir *is* the repository, whether or not `core.bare` is set — this repo's own shape sets
+ * it and still has a `.git`, which is why the `.git` name and not the flag decides).
+ *
+ * Exported for `workspace`, which asks git the same question twice: whether this checkout is the
+ * primary one, and where teardown can run once the worktree it removes has gone.
+ */
+export async function gitMainWorktree(exec: Exec, root: string, verb: string = "status"): Promise<string> {
+  const result = await readOrFail(exec, "git", root, GIT_COMMON_DIR_ARGV, {
+    verb,
+    consequence: `the common git dir of ${root} could not be read`,
+    stopped: `${verb} stopped rather than guess which checkout is the main one`,
+  });
+  const answer = result.stdout.trim();
+  if (answer === "") {
+    throw new VcsError(
+      `git rev-parse --git-common-dir answered nothing in ${root}; ${verb} stopped rather than ` +
+        "guess which checkout is the main one",
+      verb,
+    );
+  }
+  // A relative answer is relative to the directory the read ran in, which is `root`.
+  const commonDir = isAbsolute(answer) ? answer : join(root, answer);
+  return basename(commonDir) === ".git" ? dirname(commonDir) : commonDir;
 }
 
 /**
@@ -192,10 +222,21 @@ async function primaryCheckout(
   exec: Exec,
   vcs: Vcs,
   root: string,
-  listed: Listed[],
+  colocated: boolean,
 ): Promise<string | undefined> {
-  if (vcs === "git") return mainWorktreeOf(listed);
-  return mainWorktreeOf(await gitWorktrees(exec, root));
+  if (vcs === "git") return gitMainWorktree(exec, root);
+  // In a jj checkout git's answer is the primary *workspace*: `detect` leaves every jj checkout
+  // colocated, a secondary workspace is created `--colocate` and is therefore a linked git worktree
+  // of the primary, so git names it — which is what keeps a jj workspace from naming itself as its
+  // own base (a workspace is not where `main` lives).
+  //
+  // Except when git's answer is about a *different* repository. `detect` reports `colocated: false`
+  // for exactly one shape: a jj repo that git does not see, nested inside a git repo. There git's
+  // common dir is the enclosing repository's, so the main worktree it names is outside this
+  // checkout — and `base` outside the checkout is a merge destination nobody asked for. Absent is
+  // the honest answer; `resolveBase` then falls back to `<root>/main`, then to the root.
+  if (!colocated) return undefined;
+  return gitMainWorktree(exec, root);
 }
 
 async function isDirty(exec: Exec, vcs: Vcs, root: string): Promise<boolean> {

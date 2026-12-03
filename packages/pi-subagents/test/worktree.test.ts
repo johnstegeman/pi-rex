@@ -666,6 +666,7 @@ describe("closure note", () => {
       "git --no-optional-locks rev-parse --show-toplevel": { code: 0, stdout: "/w\n" },
       'jj workspace list -T name ++ "\\t" ++ root ++ "\\n"': { code: 0, stdout: "default\t/w\n" },
       "git --no-optional-locks worktree list --porcelain": { code: 0, stdout: "worktree /w\n" },
+      "git --no-optional-locks rev-parse --git-common-dir": { code: 0, stdout: "/w/.git\n" },
       "jj diff --from @- --to @ --name-only": { code: 0, stdout: "" },
       // One revision's three facts: the commit at `@`, whether it is empty, and the bookmark on it.
       'jj log --no-graph -r @ -T commit_id ++ " " ++ empty ++ " " ++ bookmarks ++ "\\n"': {

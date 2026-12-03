@@ -104,11 +104,17 @@ registrations); git is read-only there and every git command is spelled
 - `root` is the **absolute** checkout root: jj's workspace root, or git's toplevel.
 - `base` is a **directory**, never a revision: where `main` lives, so a caller can compare work
   against it. Resolution order:
-  1. the **main worktree of the common git dir** — the **first** entry of `git worktree list
-     --porcelain`, which carries a `bare` line when that main worktree is a bare repository (git
-     emits no other marker; position is the signal). In a jj checkout the primary workspace is that
-     main worktree, so a secondary workspace — `jj-workspace` — is based on the primary, never on
-     itself, exactly as a linked git worktree is (`linked-git-worktree`);
+  1. the **main worktree of the common git dir** — `git --no-optional-locks rev-parse
+     --git-common-dir`, whose parent is the main checkout (or, when that path's basename is not
+     `.git`, the path itself, which is how a repository whose git dir *is* the repository answers).
+     Never a position in `git worktree list --porcelain`: that order is not a contract, and a
+     repository with no `bare` entry read positionally makes the base the copy being worked in. In
+     a jj checkout the primary workspace is that main worktree, so a secondary workspace —
+     `jj-workspace` — is based on the primary, never on itself, exactly as a linked git worktree
+     is (`linked-git-worktree`). A jj checkout git does not see (a jj repo nested inside a git
+     repo, the one shape detection reports as not colocated) resolves no main checkout at all:
+     git's answer there belongs to the enclosing repository, so the base falls through to rule 2
+     and never leaves the checkout;
   2. a directory at `<root>/main`, or a jj workspace named `main` — the wrapper layout, where the
      repository is the parent and the checkout is `<root>/main`;
   3. otherwise `root` itself, which is the plain-git, `jj-colocated` and `jj-non-colocated` answer.
@@ -125,9 +131,9 @@ A revision for a range never comes from `base`; it comes from the VCS's own merg
 (git `merge-base`, jj's equivalent revset). `base` names a directory so that both repositories can
 agree on it without agreeing on how ranges are computed.
 
-The result also carries `worktree` (the jj workspace name, or the git root path) and, when one
-resolves, `branch`. Those are local to this repository's consumers and are not part of the shared
-contract.
+The result also carries `worktree` (the jj workspace name, or the git root path) and, when the work
+has a single name, `ref` — the git branch that is checked out, or the jj bookmark the work carries.
+Those are local to this repository's consumers and are not part of the shared contract.
 
 ## Names
 

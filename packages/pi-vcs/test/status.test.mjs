@@ -6,11 +6,14 @@
 //   - a plain git checkout, where the base is the root itself;
 //   - git's wrapper layout (`<root>/main` exists) and the linked-worktree shape this repo's own
 //     checkouts are in, where `main` is a *sibling* and the base must be the main worktree — never
-//     the feature checkout naming itself as its own base (Review Focus 3);
+//     the feature checkout naming itself as its own base (Review Focus 3). The main checkout is
+//     what the common git dir names, never a position in `git worktree list` — that order is not a
+//     contract, and a repository with no `bare` entry read positionally makes the base the copy;
 //   - a jj checkout whose workspace named `main` is the base, and a jj *secondary* workspace,
 //     which is a linked git worktree of the primary, so its base is the primary — the jj side of
 //     the same rule, and the one the real shapes test found (`fixtures/vcs-shapes.json`,
-//     `jj-workspace`);
+//     `jj-workspace`) — except in the one shape git's answer is about another repository, where
+//     `base` may not leave the checkout at all;
 //   - the name that does not resolve (a detached git HEAD, work nobody committed, a commit carrying
 //     several bookmarks) is omitted, not faked.
 //
@@ -26,6 +29,11 @@ import { fakeExec, lines } from "./helpers/fake-exec.mjs";
 const JJ_ROOT = "jj workspace root";
 const GIT_TOPLEVEL = "git --no-optional-locks rev-parse --show-toplevel";
 const GIT_WORKTREES = "git --no-optional-locks worktree list --porcelain";
+// The one answer to "which checkout is the main one": every worktree of a repository shares the
+// common git dir, whose parent is the main checkout. `.git` is the relative answer a main
+// checkout gives; a linked worktree is answered with the absolute path, so both shapes are
+// spelled out per case rather than assumed.
+const GIT_COMMON_DIR = "git --no-optional-locks rev-parse --git-common-dir";
 const GIT_STATUS = "git --no-optional-locks status --porcelain";
 const GIT_BRANCH = "git --no-optional-locks symbolic-ref --short HEAD";
 // The template text reaches jj with the backslash escapes intact (there is no shell in the way),
@@ -73,6 +81,7 @@ test("plain git: base is the root, worktree is the root path, ref is HEAD's bran
     [JJ_ROOT]: JJ_ABSENT,
     [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
     [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/r" }]) },
+    [GIT_COMMON_DIR]: { code: 0, stdout: ".git\n" },
     [GIT_STATUS]: { code: 0, stdout: "" },
     [GIT_BRANCH]: { code: 0, stdout: "main\n" },
   });
@@ -95,6 +104,7 @@ test("status carries the notice when a parent jj repo covers this checkout", asy
     [JJ_ROOT]: { code: 0, stdout: "/p\n" },
     [GIT_TOPLEVEL]: { code: 0, stdout: "/p/repo\n" },
     [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/p/repo" }]) },
+    [GIT_COMMON_DIR]: { code: 0, stdout: ".git\n" },
     [GIT_STATUS]: { code: 0, stdout: "" },
     [GIT_BRANCH]: { code: 0, stdout: "main\n" },
   });
@@ -114,6 +124,7 @@ test("probed from a subdirectory, every status read runs at the root", async () 
     [JJ_ROOT]: JJ_ABSENT,
     [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
     [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/r" }]) },
+    [GIT_COMMON_DIR]: { code: 0, stdout: ".git\n" },
     [GIT_STATUS]: { code: 0, stdout: "" },
     [GIT_BRANCH]: { code: 0, stdout: "main\n" },
   });
@@ -161,6 +172,7 @@ test("git wrapper: a checkout at <main>/main is based on the main worktree", asy
     [JJ_ROOT]: JJ_ABSENT,
     [GIT_TOPLEVEL]: { code: 0, stdout: "/w/main\n" },
     [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/w" }, { path: "/w/main", branch: "feat" }]) },
+    [GIT_COMMON_DIR]: { code: 0, stdout: "/w/.git\n" },
     [GIT_STATUS]: { code: 0, stdout: "" },
     [GIT_BRANCH]: { code: 0, stdout: "feat\n" },
   });
@@ -175,6 +187,7 @@ test("the wrapper case of that rule: a workspace at <root>/main is the base", as
     [JJ_ROOT]: JJ_ABSENT,
     [GIT_TOPLEVEL]: { code: 0, stdout: "/w\n" },
     [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/w" }, { path: "/w/main", branch: "main" }]) },
+    [GIT_COMMON_DIR]: { code: 0, stdout: ".git\n" },
     [GIT_STATUS]: { code: 0, stdout: "" },
     [GIT_BRANCH]: { code: 0, stdout: "feat\n" },
   });
@@ -183,13 +196,16 @@ test("the wrapper case of that rule: a workspace at <root>/main is the base", as
 });
 
 test("a linked worktree is based on the main checkout, never on itself", async () => {
-  // This repo's own shape: the main worktree is a bare repository, and the feature checkout is a
-  // sibling. `<root>/main` never exists here, so the main-worktree clause is the only one that can
-  // answer — and the answer must not be the feature checkout (Review Focus 3).
+  // This repo's own shape: the main checkout is a repository whose `core.bare` is set — which git
+  // reports as a `bare` entry — and the feature checkout is a sibling. `<root>/main` never exists
+  // here, so the main-checkout clause is the only one that can answer, and the answer must not be
+  // the feature checkout (Review Focus 3): the common dir `/w/.git` names `/w`, whichever entry
+  // git happens to list.
   const { exec } = fakeExec({
     [JJ_ROOT]: JJ_ABSENT,
     [GIT_TOPLEVEL]: { code: 0, stdout: "/w/feat\n" },
     [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/w", bare: true }, { path: "/w/feat", branch: "feat" }]) },
+    [GIT_COMMON_DIR]: { code: 0, stdout: "/w/.git\n" },
     [GIT_STATUS]: { code: 0, stdout: "" },
     [GIT_BRANCH]: { code: 0, stdout: "feat\n" },
   });
@@ -204,14 +220,17 @@ test("a linked worktree is based on the main checkout, never on itself", async (
   });
 });
 
-test("the main worktree is found by git's flag, not by its position in the list", async () => {
+test("the main worktree is the common dir's parent, not an entry's position or flag", async () => {
   // Same shape with the entries reversed, which git may do in a future version and a `worktree`
-  // file layout can produce today. Reading the *first* entry as the main worktree would name the
-  // feature checkout as its own base here.
+  // file layout can produce today. The top entry is now the feature checkout, so anything that
+  // read the list positionally would name the copy as its own base; the `bare` flag is in the
+  // table and is *still* not what decides — `/w/.git` is, which is the same answer for every
+  // worktree of the repository.
   const { exec } = fakeExec({
     [JJ_ROOT]: JJ_ABSENT,
     [GIT_TOPLEVEL]: { code: 0, stdout: "/w/feat\n" },
     [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/w/feat", branch: "feat" }, { path: "/w", bare: true }]) },
+    [GIT_COMMON_DIR]: { code: 0, stdout: "/w/.git\n" },
     [GIT_STATUS]: { code: 0, stdout: "" },
     [GIT_BRANCH]: { code: 0, stdout: "feat\n" },
   });
@@ -220,11 +239,35 @@ test("the main worktree is found by git's flag, not by its position in the list"
   assert.equal(result.worktree, "/w/feat");
 });
 
+test("a reversed worktree list with no bare entry still resolves the base to the main checkout", async () => {
+  // The shape the position rule got wrong: with no `bare` flag to find, "the main worktree" was
+  // the top entry — the feature checkout itself — so `status.base` was the copy being worked in
+  // and a landing run there would have folded the work into itself. The old code answered
+  // /w/feat here; the common dir answers /w from every worktree of the repository, so neither
+  // the flag nor the order can move it.
+  const { exec, calls } = fakeExec({
+    [JJ_ROOT]: JJ_ABSENT,
+    [GIT_TOPLEVEL]: { code: 0, stdout: "/w/feat\n" },
+    [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/w/feat", branch: "feat" }, { path: "/w" }]) },
+    [GIT_COMMON_DIR]: { code: 0, stdout: "/w/.git\n" },
+    [GIT_STATUS]: { code: 0, stdout: "" },
+    [GIT_BRANCH]: { code: 0, stdout: "feat\n" },
+  });
+  const result = await status(exec, "/w/feat");
+  assert.equal(result.base, "/w", "the base is where main lives, not the checkout being worked in");
+  assert.equal(result.worktree, "/w/feat");
+  assert.ok(
+    lines(calls).includes(GIT_COMMON_DIR),
+    `the main checkout must be read from the common dir: ${lines(calls).join(" | ")}`,
+  );
+});
+
 test("jj: the workspace named main is the base, and worktree is this workspace's name", async () => {
   const { exec, calls } = fakeExec({
     [JJ_ROOT]: { code: 0, stdout: "/r\n" },
     [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
     [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/r" }]) },
+    [GIT_COMMON_DIR]: { code: 0, stdout: ".git\n" },
     [JJ_WORKSPACES]: { code: 0, stdout: "default\t/r\nmain\t/r/main\n" },
     [JJ_DIFF]: { code: 0, stdout: "" },
     [jjFacts("@")]: { code: 0, stdout: `${AT_ID} true\n` },
@@ -245,11 +288,28 @@ test("jj: the workspace named main is the base, and worktree is this workspace's
   assertGitReadOnly(calls);
 });
 
+test("a repository whose git dir is the repository is its own main checkout", async () => {
+  // The other shape the common dir answers: a repository whose git dir *is* the repository — a
+  // bare repository answers `.` — so the path itself is the main checkout, not its parent. Taking
+  // the parent unconditionally would put this checkout's base one directory above the repository,
+  // which on `land merge` is a directory outside the repository the work belongs to.
+  const { exec } = fakeExec({
+    [JJ_ROOT]: JJ_ABSENT,
+    [GIT_TOPLEVEL]: { code: 0, stdout: "/repo\n" },
+    [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/repo" }]) },
+    [GIT_COMMON_DIR]: { code: 0, stdout: ".\n" },
+    [GIT_STATUS]: { code: 0, stdout: "" },
+    [GIT_BRANCH]: { code: 0, stdout: "feat\n" },
+  });
+  assert.equal((await status(exec, "/repo")).base, "/repo", "the git dir *is* the main checkout here");
+});
+
 test("jj with only a default workspace: base is the root", async () => {
   const { exec } = fakeExec({
     [JJ_ROOT]: { code: 0, stdout: "/r\n" },
     [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
     [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/r" }]) },
+    [GIT_COMMON_DIR]: { code: 0, stdout: ".git\n" },
     [JJ_WORKSPACES]: { code: 0, stdout: "default\t/r\n" },
     [JJ_DIFF]: { code: 0, stdout: "" },
     [jjFacts("@")]: { code: 0, stdout: `${AT_ID} false work\n` },
@@ -267,13 +327,14 @@ test("jj with only a default workspace: base is the root", async () => {
 
 test("a jj secondary workspace is based on its primary, never on itself", async () => {
   // The jj half of Review Focus 3. `jj workspace add --colocate` creates a linked git worktree of
-  // the primary, so git's main worktree *is* the primary workspace — and the workspace's own root
-  // is not where `main` lives. Found by the real shapes test (`fixtures/vcs-shapes.json`): without
-  // this clause a jj workspace named itself as its own base.
+  // the primary, so the common dir answers the primary workspace's checkout — and the workspace's
+  // own root is not where `main` lives. Found by the real shapes test (`fixtures/vcs-shapes.json`):
+  // without this clause a jj workspace named itself as its own base.
   const { exec, calls } = fakeExec({
     [JJ_ROOT]: { code: 0, stdout: "/w/feat\n" },
     [GIT_TOPLEVEL]: { code: 0, stdout: "/w/feat\n" },
     [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/w" }, { path: "/w/feat", branch: "feat" }]) },
+    [GIT_COMMON_DIR]: { code: 0, stdout: "/w/.git\n" },
     [JJ_WORKSPACES]: { code: 0, stdout: "default\t/w\nfeat\t/w/feat\n" },
     [JJ_DIFF]: { code: 0, stdout: "" },
     [jjFacts("@")]: { code: 0, stdout: `${AT_ID} true\n` },
@@ -290,6 +351,31 @@ test("a jj secondary workspace is based on its primary, never on itself", async 
   assertGitReadOnly(calls);
 });
 
+test("the nested-jj shape never resolves its base outside the checkout", async () => {
+  // `colocated: false` is exactly one shape: a jj repo git does not see, nested inside a git repo.
+  // There the common dir belongs to the *enclosing* repository, so git's answer is that repository's
+  // main worktree — a base outside this checkout, which on jj is a merge destination nobody asked
+  // for (`land merge` would fold the work into an unrelated repo). The table carries that answer on
+  // purpose, so a read of it is visible: this case fails loudly instead of passing because git was
+  // never asked. The base may only be the checkout itself.
+  const { exec, calls } = fakeExec({
+    [JJ_ROOT]: { code: 0, stdout: "/p/repo\n" },
+    [GIT_TOPLEVEL]: { code: 0, stdout: "/p\n" },
+    [GIT_COMMON_DIR]: { code: 0, stdout: "/p/.git\n" },
+    [JJ_WORKSPACES]: { code: 0, stdout: "default\t/p/repo\n" },
+    [JJ_DIFF]: { code: 0, stdout: "" },
+    [jjFacts("@")]: { code: 0, stdout: `${AT_ID} false work\n` },
+  });
+  const result = await status(exec, "/p/repo");
+  assert.equal(result.base, "/p/repo", "the base may not be the git repo that merely covers this checkout");
+  assert.deepEqual(result.notices, ["the git repo at /p above this checkout; using jj for /p/repo"]);
+  assert.equal(
+    lines(calls).includes(GIT_COMMON_DIR),
+    false,
+    `git is not asked which checkout is main here, because its answer is about /p: ${lines(calls).join(" | ")}`,
+  );
+});
+
 test("jj: a workspace list that does not contain this root is an error, not a guessed name", async () => {
   // `worktree` is what teardown hands to `jj workspace forget`, so a name resolved to the wrong
   // workspace would forget somebody else's work. Say what was seen and stop.
@@ -297,6 +383,7 @@ test("jj: a workspace list that does not contain this root is an error, not a gu
     [JJ_ROOT]: { code: 0, stdout: "/r\n" },
     [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
     [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/r" }]) },
+    [GIT_COMMON_DIR]: { code: 0, stdout: ".git\n" },
     [JJ_WORKSPACES]: { code: 0, stdout: "default\t/somewhere-else\n" },
     [JJ_DIFF]: { code: 0, stdout: "" },
     [jjFacts("@")]: { code: 0, stdout: `${AT_ID} true\n` },
@@ -317,6 +404,7 @@ test("a detached git HEAD omits the ref", async () => {
     [JJ_ROOT]: JJ_ABSENT,
     [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
     [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/r" }]) },
+    [GIT_COMMON_DIR]: { code: 0, stdout: ".git\n" },
     [GIT_STATUS]: { code: 0, stdout: "" },
     // `git symbolic-ref` exits 1 on a detached HEAD: that is the answer "there is no branch".
     [GIT_BRANCH]: { code: 1, stderr: "fatal: ref HEAD is not a symbolic ref" },
@@ -331,6 +419,7 @@ test("symbolic-ref: only \"not a symbolic ref\" means no branch", async () => {
     [JJ_ROOT]: JJ_ABSENT,
     [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
     [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/r" }]) },
+    [GIT_COMMON_DIR]: { code: 0, stdout: ".git\n" },
     [GIT_STATUS]: { code: 0, stdout: "" },
     [GIT_BRANCH]: branch,
   });
@@ -363,6 +452,7 @@ test("dirty is true when git status --porcelain has anything in it", async () =>
     [JJ_ROOT]: JJ_ABSENT,
     [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
     [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/r" }]) },
+    [GIT_COMMON_DIR]: { code: 0, stdout: ".git\n" },
     [GIT_STATUS]: { code: 0, stdout: " M src/a.ts\n?? src/b.ts\n" },
     [GIT_BRANCH]: { code: 0, stdout: "main\n" },
   });
@@ -374,6 +464,7 @@ test("dirty is true when jj diff --name-only has anything in it", async () => {
     [JJ_ROOT]: { code: 0, stdout: "/r\n" },
     [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
     [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/r" }]) },
+    [GIT_COMMON_DIR]: { code: 0, stdout: ".git\n" },
     [JJ_WORKSPACES]: { code: 0, stdout: "default\t/r\n" },
     [JJ_DIFF]: { code: 0, stdout: "src/a.ts\n" },
     [jjFacts("@")]: { code: 0, stdout: `${AT_ID} true\n` },
@@ -385,11 +476,12 @@ test("dirty is true when jj diff --name-only has anything in it", async () => {
 test("a git read that failed is an error naming the command and its exit code", async () => {
   // An ordinary failure, not a timeout: git refused to answer, and the message has to carry which
   // command, which exit code and git's own words, or the reader cannot tell what went wrong.
-  for (const probe of [GIT_WORKTREES, GIT_STATUS]) {
+  for (const probe of [GIT_WORKTREES, GIT_COMMON_DIR, GIT_STATUS]) {
     const { exec } = fakeExec({
       [JJ_ROOT]: JJ_ABSENT,
       [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
       [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/r" }]) },
+      [GIT_COMMON_DIR]: { code: 0, stdout: ".git\n" },
       [GIT_STATUS]: { code: 0, stdout: "" },
       [GIT_BRANCH]: { code: 0, stdout: "main\n" },
       [probe]: { code: 128, stderr: "fatal: not a git repository" },
@@ -414,6 +506,7 @@ test("jj: a workspace named main is the base wherever it lives", async () => {
     [JJ_ROOT]: { code: 0, stdout: "/r\n" },
     [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
     [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/r" }]) },
+    [GIT_COMMON_DIR]: { code: 0, stdout: ".git\n" },
     [JJ_WORKSPACES]: { code: 0, stdout: "default\t/r\nmain\t/elsewhere/main\n" },
     [JJ_DIFF]: { code: 0, stdout: "" },
     [jjFacts("@")]: { code: 0, stdout: `${AT_ID} true\n` },
@@ -427,6 +520,7 @@ test("jj probed from a subdirectory: reads at the root and names the workspace",
     [JJ_ROOT]: { code: 0, stdout: "/r\n" },
     [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
     [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/r" }]) },
+    [GIT_COMMON_DIR]: { code: 0, stdout: ".git\n" },
     [JJ_WORKSPACES]: { code: 0, stdout: "default\t/r\n" },
     [JJ_DIFF]: { code: 0, stdout: "" },
     [jjFacts("@")]: { code: 0, stdout: `${AT_ID} true\n` },
@@ -447,11 +541,12 @@ test("jj probed from a subdirectory: reads at the root and names the workspace",
 });
 
 test("a git probe that timed out is an error, never an empty answer", async () => {
-  for (const probe of [GIT_WORKTREES, GIT_STATUS, GIT_BRANCH]) {
+  for (const probe of [GIT_WORKTREES, GIT_COMMON_DIR, GIT_STATUS, GIT_BRANCH]) {
     const { exec } = fakeExec({
       [JJ_ROOT]: JJ_ABSENT,
       [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
       [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/r" }]) },
+      [GIT_COMMON_DIR]: { code: 0, stdout: ".git\n" },
       [GIT_STATUS]: { code: 0, stdout: "" },
       [GIT_BRANCH]: { code: 0, stdout: "main\n" },
       [probe]: { code: TIMEOUT_EXIT, stderr: "" },
@@ -468,11 +563,11 @@ test("a git probe that timed out is an error, never an empty answer", async () =
 test("a jj probe that timed out is an error, never an empty answer", async () => {
   // Every jj read that can answer "no name" is here: a timeout in any of them must throw rather
   // than leave the field it answers for looking like an honest absence.
-  for (const probe of [GIT_WORKTREES, JJ_WORKSPACES, JJ_DIFF, jjFacts("@"), jjFacts("@-")]) {
+  for (const probe of [GIT_COMMON_DIR, JJ_WORKSPACES, JJ_DIFF, jjFacts("@"), jjFacts("@-")]) {
     const { exec } = fakeExec({
       [JJ_ROOT]: { code: 0, stdout: "/r\n" },
       [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
-      [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/r" }]) },
+      [GIT_COMMON_DIR]: { code: 0, stdout: ".git\n" },
       [JJ_WORKSPACES]: { code: 0, stdout: "default\t/r\n" },
       [JJ_DIFF]: { code: 0, stdout: "" },
       [jjFacts("@")]: { code: 0, stdout: `${AT_ID} true\n` },
@@ -491,6 +586,7 @@ test("a jj diff that fails is an error naming the command and its exit code", as
     [JJ_ROOT]: { code: 0, stdout: "/r\n" },
     [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
     [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/r" }]) },
+    [GIT_COMMON_DIR]: { code: 0, stdout: ".git\n" },
     [JJ_WORKSPACES]: { code: 0, stdout: "default\t/r\n" },
     [JJ_DIFF]: { code: 2, stderr: "error: unexpected argument '--name-only'" },
     [jjFacts("@")]: { code: 0, stdout: `${AT_ID} true\n` },
@@ -512,6 +608,7 @@ test("status defaults to the current directory", async () => {
     [JJ_ROOT]: JJ_ABSENT,
     [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
     [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/r" }]) },
+    [GIT_COMMON_DIR]: { code: 0, stdout: ".git\n" },
     [GIT_STATUS]: { code: 0, stdout: "" },
     [GIT_BRANCH]: { code: 0, stdout: "main\n" },
   });
@@ -549,6 +646,7 @@ function jjCheckout(root, base) {
     [JJ_ROOT]: { code: 0, stdout: `${root}\n` },
     [GIT_TOPLEVEL]: { code: 0, stdout: `${root}\n` },
     [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: base }, { path: root, branch: "feature" }]) },
+    [GIT_COMMON_DIR]: { code: 0, stdout: `${base}/.git\n` },
     [JJ_WORKSPACES]: { code: 0, stdout: `default\t${base}\ncopy\t${root}\n` },
     [JJ_DIFF]: { code: 0, stdout: "" },
   };
@@ -562,6 +660,7 @@ test("jj: a checkout whose @ carries a bookmark reports that bookmark as the ref
     [JJ_ROOT]: { code: 0, stdout: "/r\n" },
     [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
     [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/r" }]) },
+    [GIT_COMMON_DIR]: { code: 0, stdout: ".git\n" },
     [JJ_WORKSPACES]: { code: 0, stdout: "default\t/r\n" },
     [JJ_DIFF]: { code: 0, stdout: "" },
     [jjFacts("@")]: { code: 0, stdout: `${AT_ID} false main\n` },
@@ -623,6 +722,7 @@ test("jj: work nobody committed has no name to report", async () => {
     [JJ_ROOT]: { code: 0, stdout: "/r\n" },
     [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
     [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/r" }]) },
+    [GIT_COMMON_DIR]: { code: 0, stdout: ".git\n" },
     [JJ_WORKSPACES]: { code: 0, stdout: "default\t/r\n" },
     [JJ_DIFF]: { code: 0, stdout: "a.ts\n" },
     [jjFacts("@")]: { code: 0, stdout: `${AT_ID} false\n` },

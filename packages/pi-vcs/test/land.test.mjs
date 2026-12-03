@@ -45,6 +45,10 @@ const JJ_CONFLICT_PATHS = "jj resolve --list -r @";
 
 const GIT_TOPLEVEL = "git --no-optional-locks rev-parse --show-toplevel";
 const GIT_WORKTREES = "git --no-optional-locks worktree list --porcelain";
+// Where `main` lives: every worktree of a repository shares the common git dir, whose parent is the
+// main checkout, so this one read answers what the old "first or bare entry of `git worktree list`"
+// rule answered — and answers it the same way whichever order that list comes in.
+const GIT_COMMON_DIR = "git --no-optional-locks rev-parse --git-common-dir";
 const GIT_STATUS = "git --no-optional-locks status --porcelain";
 const GIT_BRANCH = "git --no-optional-locks symbolic-ref --short HEAD";
 
@@ -63,6 +67,7 @@ function gitCopy(extra = {}) {
     [JJ_ROOT]: JJ_ABSENT,
     [GIT_TOPLEVEL]: { code: 0, stdout: "/w\n" },
     [GIT_WORKTREES]: GIT_WORKTREE_LIST,
+    [GIT_COMMON_DIR]: { code: 0, stdout: "/main/.git\n" },
     [GIT_STATUS]: { code: 0, stdout: "" },
     [GIT_BRANCH]: { code: 0, stdout: "feat-x\n" },
     // The no-op guard's reads, answering "feat-x is not in the base checkout's history yet".
@@ -76,7 +81,7 @@ function jjCopy(extra = {}) {
   return {
     [JJ_ROOT]: { code: 0, stdout: "/w\n" },
     [GIT_TOPLEVEL]: { code: 0, stdout: "/w\n" },
-    [GIT_WORKTREES]: { code: 0, stdout: "worktree /main\nHEAD 1111\nbranch refs/heads/main\n" },
+    [GIT_COMMON_DIR]: { code: 0, stdout: "/main/.git\n" },
     [JJ_WORKSPACE_LIST]: { code: 0, stdout: "default\t/main\nw\t/w\n" },
     [JJ_DIFF]: { code: 0, stdout: "" },
     // `@` holds no bookmark: this is a copy that committed through the tool, so its working-copy
@@ -184,7 +189,7 @@ function jjAlone(extra = {}) {
   return {
     [JJ_ROOT]: { code: 0, stdout: "/r\n" },
     [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
-    [GIT_WORKTREES]: { code: 0, stdout: "worktree /r\nHEAD 1111\nbranch refs/heads/main\n" },
+    [GIT_COMMON_DIR]: { code: 0, stdout: "/r/.git\n" },
     [JJ_WORKSPACE_LIST]: { code: 0, stdout: "default\t/r\n" },
     [JJ_DIFF]: { code: 0, stdout: "" },
     [jjFacts("@")]: { code: 0, stdout: `${WORK_AT} false main\n` },
@@ -647,6 +652,7 @@ test("merge lands where main is checked out when the base has no work tree", asy
         "worktree /repo\nbare\n\nworktree /repo/copy\nHEAD 2222\nbranch refs/heads/feat-x\n\n" +
         "worktree /repo/main\nHEAD 1111\nbranch refs/heads/main\n",
     },
+    [GIT_COMMON_DIR]: { code: 0, stdout: "/repo/.git\n" },
     [GIT_STATUS]: { code: 0, stdout: "" },
     [GIT_BRANCH]: { code: 0, stdout: "feat-x\n" },
     ...guardReads("feat-x"),
@@ -670,6 +676,7 @@ test("merge refuses a bare base whose main no checkout holds", async () => {
       stdout:
         "worktree /repo\nbare\n\nworktree /repo/copy\nHEAD 2222\nbranch refs/heads/feat-x\n",
     },
+    [GIT_COMMON_DIR]: { code: 0, stdout: "/repo/.git\n" },
     [GIT_STATUS]: { code: 0, stdout: "" },
     [GIT_BRANCH]: { code: 0, stdout: "feat-x\n" },
   });
@@ -686,6 +693,7 @@ function plainClone(extra = {}) {
     [JJ_ROOT]: JJ_ABSENT,
     [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
     [GIT_WORKTREES]: { code: 0, stdout: "worktree /r\nHEAD 1111\nbranch refs/heads/feat-x\n" },
+    [GIT_COMMON_DIR]: { code: 0, stdout: ".git\n" },
     [GIT_STATUS]: { code: 0, stdout: "" },
     [GIT_BRANCH]: { code: 0, stdout: "feat-x\n" },
     ...guardReads("feat-x"),
@@ -838,7 +846,7 @@ test("discard removes the copy's directory on jj, after forgetting the workspace
   const { exec, calls } = fakeExec({
     [JJ_ROOT]: { code: 0, stdout: `${dir}\n` },
     [GIT_TOPLEVEL]: { code: 0, stdout: `${dir}\n` },
-    [GIT_WORKTREES]: { code: 0, stdout: "worktree /main\nHEAD 1111\nbranch refs/heads/main\n" },
+    [GIT_COMMON_DIR]: { code: 0, stdout: "/main/.git\n" },
     [JJ_WORKSPACE_LIST]: { code: 0, stdout: `default\t/main\nw\t${dir}\n` },
     [JJ_DIFF]: { code: 0, stdout: "" },
     [jjFacts("@")]: { code: 0, stdout: `${WORK_AT} false feat-x\n` },
@@ -860,7 +868,7 @@ test("discard removes a copy that holds work, because the confirmation is the au
   const { exec, calls } = fakeExec({
     [JJ_ROOT]: { code: 0, stdout: `${dir}\n` },
     [GIT_TOPLEVEL]: { code: 0, stdout: `${dir}\n` },
-    [GIT_WORKTREES]: { code: 0, stdout: "worktree /main\nHEAD 1111\nbranch refs/heads/main\n" },
+    [GIT_COMMON_DIR]: { code: 0, stdout: "/main/.git\n" },
     [JJ_WORKSPACE_LIST]: { code: 0, stdout: `default\t/main\nw\t${dir}\n` },
     // The copy holds uncommitted work: exactly what the teardown refuses and `discard` must not.
     [JJ_DIFF]: { code: 0, stdout: "a.ts\n" },
@@ -882,6 +890,7 @@ test("discard refuses the checkout main lives in, and removes nothing", async ()
     [JJ_ROOT]: JJ_ABSENT,
     [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
     [GIT_WORKTREES]: { code: 0, stdout: "worktree /r\nHEAD 1111\nbranch refs/heads/main\n" },
+    [GIT_COMMON_DIR]: { code: 0, stdout: ".git\n" },
     [GIT_STATUS]: { code: 0, stdout: "" },
     [GIT_BRANCH]: { code: 0, stdout: "feat-x\n" },
   });
