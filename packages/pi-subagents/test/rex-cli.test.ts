@@ -31,7 +31,7 @@ import {
   execRex,
   type PaneDeps,
   readProcessState,
-  resolveWindowId,
+  resolvePaneLocation,
   rexReply,
 } from "../src/rex/rex-cli.js";
 
@@ -52,6 +52,7 @@ const FAKE_ENV_KEYS = [
   "REX_FAKE_CAPTURE",
   "REX_FAKE_CAPTURE_TEXT",
   "REX_FAKE_INSPECT",
+  "REX_FAKE_SESSION_ID",
   "REX_FAKE_WINDOW_ID",
 ] as const;
 
@@ -110,8 +111,13 @@ function fakeRexSource(): string {
     'if (args[0] === "api" && args[1] === "call") apiCall(args[4], args[5] ?? "{}");',
     'else if (args[0] === "block" && args[1] === "call") blockCall(args[args.length - 1]);',
     'else if (args[0] === "block" && args[1] === "inspect") {',
-    '  if (env.REX_FAKE_INSPECT === "missing") fail("block target " + args[2] + " not found", 3);',
-    '  out({ session_id: args[args.indexOf("-s") + 1], block: { block_id: args[2], window_id: env.REX_FAKE_WINDOW_ID ?? "window:9" } });',
+    // `block inspect -s BLOCK BLOCK --json`: the block id names its own session,
+    // which is the whole reason the pane path asks Rex instead of reading
+    // REX_SESSION. The reply shape is the real one: `session_id` beside `block`.
+    '  const blockId = args[4];',
+    '  if (env.REX_FAKE_INSPECT === "missing") fail("block target " + blockId + " not found", 3);',
+    '  if (env.REX_FAKE_INSPECT === "no_session") { out({ block: { block_id: blockId, window_id: env.REX_FAKE_WINDOW_ID ?? "window:9" } }); }',
+    '  else out({ session_id: env.REX_FAKE_SESSION_ID ?? "session:from-inspect", block: { block_id: blockId, window_id: env.REX_FAKE_WINDOW_ID ?? "window:9" } });',
     '} else if (args[0] === "capture") {',
     '  if (env.REX_FAKE_CAPTURE === "missing") fail("block target " + args[4] + " not found", 3);',
     '  process.stdout.write(env.REX_FAKE_CAPTURE_TEXT || "");',
@@ -639,23 +645,43 @@ describe("captureTail — the pane's last lines, for a run that ended without a 
   });
 });
 
-describe("resolveWindowId — the parent block's window, where its panes float", () => {
-  it("reports the window the parent block sits in", async () => {
+describe("resolvePaneLocation — the parent block's session and window, where its panes float", () => {
+  it("reports the session and window the block sits in, asking by block rather than by session", async () => {
     process.env.REX_FAKE_WINDOW_ID = "window:parent";
+    process.env.REX_FAKE_SESSION_ID = "session:parent";
 
-    await expect(resolveWindowId(deps(), "block:a")).resolves.toBe("window:parent");
-    expect(calls()).toEqual([["block", "inspect", "-s", SESSION, "block:a", "--json"]]);
+    await expect(resolvePaneLocation(deps(), "block:a")).resolves.toEqual({
+      sessionId: "session:parent",
+      windowId: "window:parent",
+    });
+    // The block id goes in BOTH slots: Rex resolves a pane's id to the session
+    // that holds it, so nothing here depends on REX_SESSION being exported.
+    expect(calls()).toEqual([["block", "inspect", "-s", "block:a", "block:a", "--json"]]);
   });
 
-  it("is undefined when the block is gone, so no pane is created in a window nobody named", async () => {
+  it("is undefined when the block is gone, so no pane is created in a session nobody named", async () => {
     process.env.REX_FAKE_INSPECT = "missing";
 
-    await expect(resolveWindowId(deps(), "block:a")).resolves.toBeUndefined();
+    await expect(resolvePaneLocation(deps(), "block:a")).resolves.toBeUndefined();
+  });
+
+  // Half an answer is no answer: `session.new_layer` needs both ids, and creating
+  // a layer in a session Rex did not name is how a pane lands in someone else's.
+  it("is undefined when the reply names a window but no session", async () => {
+    process.env.REX_FAKE_INSPECT = "no_session";
+
+    await expect(resolvePaneLocation(deps(), "block:a")).resolves.toBeUndefined();
+  });
+
+  it("is undefined when the reply names a session but no window", async () => {
+    process.env.REX_FAKE_WINDOW_ID = "";
+
+    await expect(resolvePaneLocation(deps(), "block:a")).resolves.toBeUndefined();
   });
 
   it("is undefined when rex is not installed at all", async () => {
     process.env.PATH = emptyDir;
 
-    await expect(resolveWindowId(deps(), "block:a")).resolves.toBeUndefined();
+    await expect(resolvePaneLocation(deps(), "block:a")).resolves.toBeUndefined();
   });
 });

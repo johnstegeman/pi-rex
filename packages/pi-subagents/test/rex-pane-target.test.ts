@@ -14,14 +14,15 @@ import { describe, expect, it, vi } from "vitest";
 import type { RexPaneDecision } from "../src/rex/detect.js";
 import { discoverPaneTarget, type PaneTargetDeps } from "../src/rex/pane-target.js";
 
-const env = { REX_SESSION: "sess-1", REX_BLOCK: "block-1" };
+// The real Rex shape: a block, and no session marker (0.1.0-preview.26).
+const env = { REX_BLOCK: "block-1" };
 
 /** Deps for the ordinary case: inside Rex, panes on, a window to put them in. */
 function target(overrides: Partial<PaneTargetDeps> = {}): PaneTargetDeps {
   return {
     env,
     decision: async () => ({ panes: true }),
-    resolveWindowId: async () => "window:1",
+    resolvePane: async () => ({ sessionId: "session:1", windowId: "window:1" }),
     ...overrides,
   };
 }
@@ -51,13 +52,12 @@ describe("discoverPaneTarget", () => {
     ).rejects.toThrow(/settings/);
   });
 
-  it("fails when the window cannot be resolved", async () => {
-    await expect(discoverPaneTarget(target({ resolveWindowId: async () => undefined }))).rejects.toThrow(/window/);
+  it("fails when Rex reports neither a session nor a window", async () => {
+    await expect(discoverPaneTarget(target({ resolvePane: async () => undefined }))).rejects.toThrow(/window/);
   });
 
-  it("names both ids when one is missing", async () => {
-    await expect(discoverPaneTarget(target({ env: { REX_SESSION: "sess-1" } }))).rejects.toThrow(/REX_BLOCK/);
-    await expect(discoverPaneTarget(target({ env: { REX_BLOCK: "block-1" } }))).rejects.toThrow(/REX_SESSION/);
+  it("names REX_BLOCK when the marker went missing", async () => {
+    await expect(discoverPaneTarget(target({ env: {} }))).rejects.toThrow(/REX_BLOCK/);
   });
 
   // The failures a reader is most likely to meet. Each message has to say what
@@ -70,7 +70,7 @@ describe("discoverPaneTarget", () => {
       discoverPaneTarget(target({ decision: decisionOf({ panes: false, reason: "settings-unreadable" }) })).catch(
         asError,
       ),
-      discoverPaneTarget(target({ resolveWindowId: async () => undefined })).catch(asError),
+      discoverPaneTarget(target({ resolvePane: async () => undefined })).catch(asError),
     ]);
 
     for (const failure of failures) {
@@ -100,16 +100,19 @@ describe("discoverPaneTarget", () => {
     expect(failure.message).not.toMatch(/deadline|not reachable/i);
   });
 
-  it("asks for the window only once the pane is wanted", async () => {
-    const resolveWindowId = vi.fn(async () => "window:1");
-    await discoverPaneTarget(target({ decision: decisionOf({ panes: false, reason: "outside-rex" }), resolveWindowId }));
-    expect(resolveWindowId).not.toHaveBeenCalled();
+  it("asks Rex where the pane goes only once the pane is wanted", async () => {
+    const resolvePane = vi.fn(async () => ({ sessionId: "session:1", windowId: "window:1" }));
+    await discoverPaneTarget(target({ decision: decisionOf({ panes: false, reason: "outside-rex" }), resolvePane }));
+    expect(resolvePane).not.toHaveBeenCalled();
 
-    await discoverPaneTarget(target({ resolveWindowId }));
-    expect(resolveWindowId).toHaveBeenCalledWith({ sessionId: "sess-1", blockId: "block-1" });
+    await discoverPaneTarget(target({ resolvePane }));
+    expect(resolvePane).toHaveBeenCalledWith({ blockId: "block-1" });
   });
 
   it("hands back the session and the window a pane would go in", async () => {
-    await expect(discoverPaneTarget(target())).resolves.toEqual({ sessionId: "sess-1", windowId: "window:1" });
+    await expect(discoverPaneTarget(target())).resolves.toEqual({
+      sessionId: "session:1",
+      windowId: "window:1",
+    });
   });
 });

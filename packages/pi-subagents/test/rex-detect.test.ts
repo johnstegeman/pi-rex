@@ -68,10 +68,12 @@ describe("the suite environment", () => {
   });
 });
 
-/** A Rex-hosted parent: both markers set, a terminal, the default setting. */
+/** A Rex-hosted parent: the block marker, a terminal, the default setting. */
 function baseDeps(overrides: Partial<RexDetectDeps> = {}): RexDetectDeps {
   return {
-    env: { REX_SESSION: "sess-1", REX_BLOCK: "block-1" },
+    // The shape a current Rex exports: REX_BLOCK and nothing else. Written as
+    // the real thing rather than the old pair, because the pair is the bug.
+    env: { REX_BLOCK: "block-1" },
     isTTY: true,
     setting: "auto",
     probe: () => Promise.resolve(true),
@@ -96,23 +98,42 @@ describe("detectRexPanes", () => {
     await expect(detectRexPanes(baseDeps({ setting: undefined }))).resolves.toBe(true);
   });
 
+  // The shape Rex 0.1.0-preview.26 actually exports, which is why this file has
+  // two tests for it: REX_BLOCK set, REX_SESSION absent, a terminal. Rex dropped
+  // the session marker the gate used to require, and every spawn inside Rex ran
+  // in-process without saying so until this row was pinned. Do not put
+  // REX_SESSION back into `rexTerminalMarkers()` without deleting this test and
+  // the rows below first.
+  it("picks the pane path in the real Rex environment, where only REX_BLOCK is set", async () => {
+    const real: RexDetectDeps = {
+      env: { REX_BLOCK: "block:01a23c11-9888-7192-bfcd-682df1cac542" },
+      isTTY: true,
+      setting: "auto",
+      probe: () => Promise.resolve(true),
+    };
+
+    await expect(decideRexPanes(real)).resolves.toEqual({ panes: true });
+    expect(rexTerminalMarkers(real.env, real.isTTY)).toBe(true);
+  });
+
   // One row per reason to stay in-process. Each is a single missing half of the
   // answer, so a regression in any one of them names itself.
   const staysInProcess: Array<[string, Partial<RexDetectDeps>]> = [
-    ["REX_SESSION is missing", { env: { REX_BLOCK: "block-1" } }],
-    // An empty value is not a session: `REX_SESSION=` in a wrapper script must
-    // not read as "inside Rex".
-    ["REX_SESSION is empty", { env: { REX_SESSION: "", REX_BLOCK: "block-1" } }],
-    ["REX_BLOCK is missing", { env: { REX_SESSION: "sess-1" } }],
-    ["REX_BLOCK is empty", { env: { REX_SESSION: "sess-1", REX_BLOCK: "" } }],
+    ["REX_BLOCK is missing", { env: {} }],
+    // Empty counts as absent, so `REX_BLOCK=` in a wrapper script is not a pane.
+    ["REX_BLOCK is empty", { env: { REX_BLOCK: "" } }],
+    // A stale REX_SESSION alone is not a pane either: Rex may still export it
+    // for a session whose terminal this is not, and the block is the marker
+    // that names the pane.
+    ["only REX_SESSION is set", { env: { REX_SESSION: "sess-1" } }],
     // Print mode and RPC-driven parents keep the in-process runner: nobody is
     // watching capsules, and the parent may exit mid-run.
     ["stdout is not a terminal", { isTTY: false }],
-    // Children inherit REX_SESSION/REX_BLOCK/TTY, so without this a child would
-    // spawn panes of its own.
+    // Children inherit REX_BLOCK/TTY, so without this a child would spawn panes
+    // of its own.
     [
       "a child spec is already in the environment",
-      { env: { REX_SESSION: "sess-1", REX_BLOCK: "block-1", PI_SUBAGENTS_CHILD_SPEC: "/tmp/spec.json" } },
+      { env: { REX_BLOCK: "block-1", PI_SUBAGENTS_CHILD_SPEC: "/tmp/spec.json" } },
     ],
     ["the setting is off", { setting: "off" }],
     ["the probe finds no Rex server", { probe: () => Promise.resolve(false) }],
@@ -307,7 +328,8 @@ describe("rexPanesEnabled", () => {
     process.env.PATH = `${root}:/usr/bin:/bin`;
     // Keep the developer's own ~/.pi/agent/subagents.json out of the answer.
     process.env.PI_CODING_AGENT_DIR = join(root, "agent");
-    process.env.REX_SESSION = "sess-1";
+    // The shape a current Rex exports: the block, and no session marker.
+    delete process.env.REX_SESSION;
     process.env.REX_BLOCK = "block-1";
     delete process.env.PI_SUBAGENTS_CHILD_SPEC;
 

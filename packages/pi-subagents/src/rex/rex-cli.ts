@@ -331,25 +331,35 @@ function reportedState(reply: Record<string, unknown> | undefined): string | nul
 }
 
 /**
- * The window the parent block sits in, which is where its panes float.
+ * The session and the window the parent block sits in: where its panes float.
  *
- * `session.new_layer` wants a window id, and a layer created without one lands
+ * `session.new_layer` wants both, and a layer created without a window lands
  * wherever the server decides — measured to be the parent block's window, but
  * only because nothing else asked. `rex block inspect` reports the block's own
- * `window_id`, so the answer is the parent's window by construction rather than
- * by luck.
+ * `window_id` and the session that holds it, so one call answers both, and the
+ * answer is the parent's session and window by construction rather than by luck.
+ *
+ * `-s` is given the BLOCK id, not a session id: Rex resolves a pane's full id to
+ * the session that holds it — the same property `rex events -s "$REX_BLOCK"`
+ * relies on — so this call needs nothing from the environment to know whose pane
+ * it is placing. Reading `REX_SESSION` for that instead is what broke when Rex
+ * 0.1.0-preview.26 stopped exporting it: an empty variable meant no session, no
+ * pane, and a spawn that ran in-process without saying so.
  *
  * Undefined when there is no answer to read: Rex missing, a server that is not
- * there, or a block that has since closed. A caller that cannot name the window
- * has no business creating a pane.
+ * there, a block that has since closed, or a reply naming only one of the two
+ * ids. A caller that cannot name both has no business creating a pane.
  */
-export async function resolveWindowId(
-  deps: Pick<PaneDeps, "exec" | "sessionId">,
+export async function resolvePaneLocation(
+  deps: Pick<PaneDeps, "exec">,
   blockId: string,
-): Promise<string | undefined> {
-  const reply = rexReply(await deps.exec(["block", "inspect", "-s", deps.sessionId, blockId, "--json"]));
+): Promise<{ sessionId: string; windowId: string } | undefined> {
+  const reply = rexReply(await deps.exec(["block", "inspect", "-s", blockId, blockId, "--json"]));
+  const sessionId = reply?.session_id;
   const block = reply?.block;
   if (typeof block !== "object" || block === null) return undefined;
   const windowId = (block as { window_id?: unknown }).window_id;
-  return typeof windowId === "string" && windowId !== "" ? windowId : undefined;
+  if (typeof sessionId !== "string" || sessionId === "") return undefined;
+  if (typeof windowId !== "string" || windowId === "") return undefined;
+  return { sessionId, windowId };
 }

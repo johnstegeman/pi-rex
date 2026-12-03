@@ -335,7 +335,7 @@ describe("a provider that cannot name a pane", () => {
         discoverPaneTarget({
           env: process.env,
           decision: async () => ({ panes: false, reason: "probe-failed" }),
-          resolveWindowId: async () => undefined,
+          resolvePane: async () => undefined,
         }),
       inProcess,
     );

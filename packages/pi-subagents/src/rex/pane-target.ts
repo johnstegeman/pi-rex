@@ -10,7 +10,8 @@
 // is the silent downgrade this module's error messages exist to prevent.
 //
 // Nothing here touches `index.ts`'s memoization, the extension context, or the
-// UI: it takes an environment, a decision source, and a window resolver.
+// UI: it takes an environment, a decision source, and a way to ask Rex where
+// this process's pane sits.
 
 import type { RexPaneDecision } from "./detect.js";
 
@@ -19,8 +20,8 @@ export interface PaneTargetDeps {
   env: NodeJS.ProcessEnv;
   /** The modality decision, and its reason — see `decideRexPanes`. */
   decision: () => Promise<RexPaneDecision>;
-  /** `resolveWindowId` from `rex-cli.ts`, curried down to the two ids. */
-  resolveWindowId: (input: { sessionId: string; blockId: string }) => Promise<string | undefined>;
+  /** `resolvePaneLocation` from `rex-cli.ts`, curried down to the block. */
+  resolvePane: (input: { blockId: string }) => Promise<{ sessionId: string; windowId: string } | undefined>;
 }
 
 /**
@@ -71,25 +72,25 @@ export async function discoverPaneTarget(
     }
   }
 
-  const sessionId = deps.env.REX_SESSION;
   const blockId = deps.env.REX_BLOCK;
-  // Detection already required both markers, so reaching this means the
-  // environment changed underneath a memoized "yes" — the one case where the
-  // answer is right and the process state is not.
-  if (!sessionId || !blockId) {
+  // Detection already required REX_BLOCK, so reaching this means the environment
+  // changed underneath a memoized "yes" — the one case where the answer is right
+  // and the process state is not.
+  if (!blockId) {
     throw new Error(
-      `Rex panes are enabled for this process, but REX_SESSION and REX_BLOCK are not both set ` +
-        `(REX_SESSION=${sessionId ? "set" : "unset"}, REX_BLOCK=${blockId ? "set" : "unset"}), ` +
+      "Rex panes are enabled for this process, but REX_BLOCK is not set, " +
         "so there is no Rex pane to place this run in.",
     );
   }
 
-  const windowId = await deps.resolveWindowId({ sessionId, blockId });
-  if (windowId === undefined) {
+  // Both ids are Rex's answer, not the environment's: the block names its own
+  // session, and asking is what survives Rex changing which markers it exports.
+  const location = await deps.resolvePane({ blockId });
+  if (location === undefined) {
     throw new Error(
-      `Rex did not report a window for block ${blockId} in session ${sessionId}, ` +
+      `Rex did not report a session and window for block ${blockId}, ` +
         "so there is no Rex pane to place this run in.",
     );
   }
-  return { sessionId, windowId };
+  return location;
 }

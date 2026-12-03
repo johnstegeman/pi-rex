@@ -12,7 +12,7 @@ It is **not**:
 
 - a mirror of an in-process agent — there is no shared session, so anything the parent knows about the child it learned from a file;
 - a second manager inside the parent's process — the child is a separate `pi`, with its own manager for its own children;
-- available outside Rex. Detection needs `REX_SESSION`, `REX_BLOCK`, a terminal on stdout, a `rex` CLI that answers `whoami --json`, and no child-spec marker in the environment. A `pi -p` or RPC-driven parent has no terminal and keeps the in-process path: nobody is watching capsules, and the parent may exit mid-run.
+- available outside Rex. Detection needs `REX_BLOCK`, a terminal on stdout, a `rex` CLI that answers `whoami --json`, and no child-spec marker in the environment. `REX_SESSION` is **not** required and must not be: Rex 0.1.0-preview.26 stopped exporting it, and the session a pane belongs in is asked of Rex (`block inspect`) rather than read from the environment. A `pi -p` or RPC-driven parent has no terminal and keeps the in-process path: nobody is watching capsules, and the parent may exit mid-run.
 - the only modality. `runInRexPanes: "off"` (or `/agents → Settings → Rex panes`) always uses the in-process runner, which is what the rest of this package's documentation describes.
 
 The modality is cached once per pi process: the first spawn that finds a pane fixes it, and later spawns reuse that answer, so a change of mind (or a Rex that goes away) takes a restart. A failure is not cached — the next spawn asks again, so one probe that timed out at 1.5 s costs one spawn rather than the session.
@@ -145,7 +145,7 @@ What it cannot:
 
 Work down this list; the first two cost nothing.
 
-1. `echo "$REX_SESSION $REX_BLOCK"` — both must be set and non-empty. Empty counts as absent.
+1. `echo "$REX_BLOCK"` — it must be set and non-empty. Empty counts as absent, and it is the only marker required: Rex sets it on every terminal it opens, and the session is then read from the block.
 2. `rex whoami --json` — it must exit 0 and print whoami JSON. A different `rex` on `PATH` fails here, and so does a server that is not listening.
 3. Is the parent interactive? A `pi -p` run, an SDK or RPC-driven parent has no terminal, so it stays in-process by design.
 4. Is `runInRexPanes` `"off"`? Check `/agents → Settings → Rex panes` or `subagents.json`.
