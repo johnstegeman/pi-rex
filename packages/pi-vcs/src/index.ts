@@ -33,16 +33,19 @@ export { VcsError } from "./errors.ts";
 export type { VcsErrorCode } from "./errors.ts";
 export { SPAWN_FAILED_EXIT, TIMEOUT_EXIT, gitRead, nodeExec, piExec } from "./exec.ts";
 export type { Exec, ExecResult } from "./exec.ts";
+export { bounded } from "./bound.ts";
 export { detect } from "./detect.ts";
 export type { Vcs, VcsState } from "./detect.ts";
 export { status } from "./status.ts";
 export type { VcsStatus } from "./status.ts";
+export { closureSentence } from "./closure.ts";
 export { changed } from "./changed.ts";
 export type { ChangedOptions } from "./changed.ts";
 export { head } from "./head.ts";
 export type { VcsHead } from "./head.ts";
 export { mergeBase } from "./mergeBase.ts";
 export { provisionWorkspace } from "./provision.ts";
+export type { ProvisionOptions } from "./provision.ts";
 export { commit } from "./commit.ts";
 export type { CommitOptions, CommitResult } from "./commit.ts";
 export { LAND_OUTCOMES, land } from "./land.ts";
@@ -52,7 +55,7 @@ export { nameTip } from "./name.ts";
 export type { WorkspaceInfo, WorkspaceNewOptions } from "./workspace.ts";
 export { VCS_VERBS, registerVcsTool } from "./tool.ts";
 export type { VcsVerb } from "./tool.ts";
-export { DEFAULT_BUILD_DIR } from "./shapes.ts";
+export { DEFAULT_BUILD_DIR, EXPECT_FIELDS, FIELD_LISTS_MATCH, SHAPE_FIELDS } from "./shapes.ts";
 export type { ShapeExpectation, ShapeRecipe, ShapesArtifact } from "./shapes.ts";
 
 /**

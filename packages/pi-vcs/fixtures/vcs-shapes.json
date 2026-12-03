@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "shapes": [
     {
       "name": "plain-git",
@@ -40,6 +40,36 @@
       "probe": ".",
       "expect": { "vcs": "git", "root": ".", "base": "." },
       "expectDirty": true
+    },
+    {
+      "name": "git-wrapper-main",
+      "buildDir": "wrap",
+      "build": [
+        ["git", "init", "-q", "-b", "main", "."],
+        [
+          "git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+          "commit", "-q", "--allow-empty", "-m", "root"
+        ],
+        ["git", "worktree", "add", "-q", "main", "-b", "feat"]
+      ],
+      "probe": ".",
+      "expect": { "vcs": "git", "root": ".", "base": "./main" },
+      "expectDirty": true
+    },
+    {
+      "name": "git-bare-with-siblings",
+      "buildDir": "seed",
+      "build": [
+        ["git", "init", "-q", "-b", "main", "."],
+        [
+          "git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+          "commit", "-q", "--allow-empty", "-m", "root"
+        ],
+        ["git", "clone", "-q", "--bare", ".", "../repo"],
+        ["git", "-C", "../repo", "worktree", "add", "-q", "../feat", "-b", "feat"]
+      ],
+      "probe": "../feat",
+      "expect": { "vcs": "git", "root": ".", "base": "../repo" }
     },
     {
       "name": "jj-colocated",

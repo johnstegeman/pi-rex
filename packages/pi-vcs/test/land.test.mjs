@@ -21,19 +21,18 @@ import { mkdtempSync, realpathSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { land } from "../src/index.ts";
+import { VcsError, land } from "../src/index.ts";
 import { fakeExec, lines } from "./helpers/fake-exec.mjs";
 
 const JJ_ROOT = "jj workspace root";
 const JJ_WORKSPACE_LIST = 'jj workspace list -T name ++ "\\t" ++ root ++ "\\n"';
 const JJ_DIFF = "jj diff --from @- --to @ --name-only";
-const JJ_BOOKMARK_AT = 'jj log --no-graph -r @ -T bookmarks ++ "\\n"';
-// `land` asks for one revision's commit id *and* its bookmarks: `@` first (a working copy may carry
-// a name), then `@-` — the commit `commit`'s bookmark option names — and the id is what tells the
-// copy's own commit from the base's head.
-const jjNamed = (rev) => `jj log --no-graph -r ${rev} -T commit_id ++ " " ++ bookmarks ++ "\\n"`;
-// The fold destination: the commit the base checkout is **on**, and whether it is empty.
-const jjCommit = (rev) => `jj log --no-graph -r ${rev} -T commit_id ++ " " ++ empty ++ "\\n"`;
+// One template for every revision question `land` asks — the commit id, whether the commit is empty,
+// and the bookmarks that name it — because each answer needs two of the three: the id is what tells
+// the copy's own commit from the base's head, `empty` is what tells "on a commit" from "holding work
+// nobody committed", and the bookmarks are the name the fold and the push act on. One key per
+// revision, so a table says exactly which commits were read.
+const jjFacts = (rev) => `jj log --no-graph -r ${rev} -T commit_id ++ " " ++ empty ++ " " ++ bookmarks ++ "\\n"`;
 // "is the tip already in the destination's history?" — git's `merge-base --is-ancestor`, on jj.
 const jjInHistory = (tip, destination) => `jj log --no-graph -r ${tip} & ::${destination} -T commit_id ++ "\\n"`;
 // The fold commit a merge produces and whether it holds a conflict, and that conflict's paths: `land`
@@ -42,10 +41,22 @@ const jjInHistory = (tip, destination) => `jj log --no-graph -r ${tip} & ::${des
 
 const FOLD_ID = "9".repeat(40);
 const JJ_FOLD_STATE = 'jj log --no-graph -r @ -T commit_id ++ " " ++ conflict ++ "\\n"';
+// `land push` asks the commit it is about to publish whether it holds conflicts, so a conflicted
+// bookmark is refused in the copy rather than at the remote.
+const jjConflictState = (rev, { id = WORK_ID, conflict = "false" } = {}) => ({
+  [`jj log --no-graph -r ${rev} -T commit_id ++ " " ++ conflict ++ "\\n"`]: {
+    code: 0,
+    stdout: `${id} ${conflict}\n`,
+  },
+});
 const JJ_CONFLICT_PATHS = "jj resolve --list -r @";
 
 const GIT_TOPLEVEL = "git --no-optional-locks rev-parse --show-toplevel";
 const GIT_WORKTREES = "git --no-optional-locks worktree list --porcelain";
+// Where `main` lives: every worktree of a repository shares the common git dir, whose parent is the
+// main checkout, so this one read answers what the old "first or bare entry of `git worktree list`"
+// rule answered — and answers it the same way whichever order that list comes in.
+const GIT_COMMON_DIR = "git --no-optional-locks rev-parse --git-common-dir";
 const GIT_STATUS = "git --no-optional-locks status --porcelain";
 const GIT_BRANCH = "git --no-optional-locks symbolic-ref --short HEAD";
 
@@ -64,6 +75,7 @@ function gitCopy(extra = {}) {
     [JJ_ROOT]: JJ_ABSENT,
     [GIT_TOPLEVEL]: { code: 0, stdout: "/w\n" },
     [GIT_WORKTREES]: GIT_WORKTREE_LIST,
+    [GIT_COMMON_DIR]: { code: 0, stdout: "/main/.git\n" },
     [GIT_STATUS]: { code: 0, stdout: "" },
     [GIT_BRANCH]: { code: 0, stdout: "feat-x\n" },
     // The no-op guard's reads, answering "feat-x is not in the base checkout's history yet".
@@ -77,14 +89,13 @@ function jjCopy(extra = {}) {
   return {
     [JJ_ROOT]: { code: 0, stdout: "/w\n" },
     [GIT_TOPLEVEL]: { code: 0, stdout: "/w\n" },
-    [GIT_WORKTREES]: { code: 0, stdout: "worktree /main\nHEAD 1111\nbranch refs/heads/main\n" },
+    [GIT_COMMON_DIR]: { code: 0, stdout: "/main/.git\n" },
     [JJ_WORKSPACE_LIST]: { code: 0, stdout: "default\t/main\nw\t/w\n" },
     [JJ_DIFF]: { code: 0, stdout: "" },
     // `@` holds no bookmark: this is a copy that committed through the tool, so its working-copy
     // commit is empty and the bookmark `commit` set is at `@-`.
-    [JJ_BOOKMARK_AT]: { code: 0, stdout: "\n" },
-    [jjNamed("@")]: { code: 0, stdout: `${WORK_ID} \n` },
-    [jjNamed("@-")]: { code: 0, stdout: `${WORK_ID} feat-x\n` },
+    [jjFacts("@")]: { code: 0, stdout: `${WORK_AT} true\n` },
+    [jjFacts("@-")]: { code: 0, stdout: `${WORK_ID} false feat-x\n` },
     ...extra,
   };
 }
@@ -104,6 +115,8 @@ const BASE_HEAD = "abc123abc123abc123abc123abc123abc123abcd";
 const BASE_AT = "f".repeat(40);
 /** The copy's own commit: what a copy that has committed holds at `@-`. */
 const WORK_ID = "d".repeat(40);
+/** The copy's empty working-copy commit: the commit `@` holds above `WORK_ID`. */
+const WORK_AT = "b".repeat(40);
 /** The base checkout's HEAD, for the git no-op guard. */
 const HEAD_ID = "e".repeat(40);
 
@@ -149,12 +162,28 @@ function jjBase(ref, { at = BASE_AT, destination = BASE_HEAD, tip = WORK_ID, lan
   const names = atBookmarks ?? (at === destination ? bookmarks : "");
   return {
     ...baseProbes(),
-    [jjCommit("@")]: { code: 0, stdout: `${at} ${empty}\n` },
-    [jjCommit("@-")]: { code: 0, stdout: `${destination} false\n` },
-    [jjNamed("@")]: { code: 0, stdout: `${at}${names === "" ? "" : ` ${names}`}\n` },
-    [jjCommit(ref)]: { code: 0, stdout: `${tip} false\n` },
+    [jjFacts("@")]: { code: 0, stdout: `${at} ${empty}${names === "" ? "" : ` ${names}`}\n` },
+    // The commit the checkout is on, when `@` is only the empty working copy above it: `@-` is what
+    // the base's head is read from in that shape. In the `jj edit main` shape there is deliberately
+    // no answer — `@-` is main's *parent* there, and a read of it would be the bug this case exists
+    // to catch, so it fails the table instead.
+    ...(at === destination
+      ? {}
+      : {
+          [jjFacts("@-")]: {
+            code: 0,
+            stdout: `${destination} false${bookmarks === "" ? "" : ` ${bookmarks}`}\n`,
+          },
+        }),
+    // The folded ref, read as an id so the fold can refuse work that is already the base's head.
+    [jjFacts(ref)]: { code: 0, stdout: `${tip} false\n` },
+    // The head the fold advances, spelled as the id the fold resolved. The names on it are the
+    // base's own, and they are read before anything mutates.
+    [jjFacts(destination)]: {
+      code: 0,
+      stdout: `${destination} false${bookmarks === "" ? "" : ` ${bookmarks}`}\n`,
+    },
     [jjInHistory(tip, destination)]: { code: 0, stdout: landed ? `${tip}\n` : "" },
-    [jjNamed(destination)]: { code: 0, stdout: `${destination}${bookmarks === "" ? "" : ` ${bookmarks}`}\n` },
     [JJ_FOLD_STATE]: { code: 0, stdout: `${FOLD_ID} false\n` },
     ...extra,
   };
@@ -168,18 +197,46 @@ function jjAlone(extra = {}) {
   return {
     [JJ_ROOT]: { code: 0, stdout: "/r\n" },
     [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
-    [GIT_WORKTREES]: { code: 0, stdout: "worktree /r\nHEAD 1111\nbranch refs/heads/main\n" },
+    [GIT_COMMON_DIR]: { code: 0, stdout: "/r/.git\n" },
     [JJ_WORKSPACE_LIST]: { code: 0, stdout: "default\t/r\n" },
     [JJ_DIFF]: { code: 0, stdout: "" },
-    [JJ_BOOKMARK_AT]: { code: 0, stdout: "main\n" },
+    [jjFacts("@")]: { code: 0, stdout: `${WORK_AT} false main\n` },
     ...extra,
   };
 }
 
-/** The git commands that write VCS state — the ones a jj checkout must never see. */
+/**
+ * The git commands that write VCS state — the ones a jj checkout must never see.
+ *
+ * The verb has to be the whole word: `\b` matches at a hyphen too, so `merge` used to match
+ * `merge-base --is-ancestor`, and the guard reported a *read-only* identity check as a mutation.
+ * A detector that cannot tell the two apart fails on correct behaviour, which is worse than not
+ * having it — the assertion is here to catch a `git merge` inside a jj checkout, and it has to be
+ * empty for a run that only asked git questions.
+ */
 function gitMutations(recorded) {
-  return recorded.filter((line) => /^git --no-optional-locks (merge|push|checkout|reset|branch|commit)\b/.test(line));
+  return recorded.filter((line) => /^git --no-optional-locks (merge|push|checkout|reset|branch|commit)(?:\s|$)/.test(line));
 }
+
+test("the mutation detector counts writes, and not the read-only identity guard", () => {
+  // The whole reason the regex is spelled this way: `merge-base --is-ancestor` is a read that the
+  // fold runs in a git checkout, and `branch --show-current` would be a read too. A prefix match
+  // calls both a write.
+  assert.deepEqual(
+    gitMutations([
+      "git --no-optional-locks merge-base --is-ancestor abc HEAD",
+      "git --no-optional-locks rev-parse HEAD",
+      "git --no-optional-locks worktree list --porcelain",
+    ]),
+    [],
+    "no read may be classified as a write",
+  );
+  assert.deepEqual(
+    gitMutations(["git --no-optional-locks merge --no-edit feat-x", "git --no-optional-locks commit -m x"]),
+    ["git --no-optional-locks merge --no-edit feat-x", "git --no-optional-locks commit -m x"],
+    "every write must still be found",
+  );
+});
 
 /**
  * A cwd-aware `Exec` double: `routes[cwd][command line]`.
@@ -340,7 +397,7 @@ test("a jj fold lands on the commit the base checkout is on, not on its parent",
   await land(exec, { where: "/w", outcome: "merge", ref: "item-a", confirm: true });
 
   assert.ok(
-    lines(calls).includes(jjCommit("@")),
+    lines(calls).includes(jjFacts("@")),
     `the commit the base checkout is on must be read from @: ${lines(calls).join(" | ")}`,
   );
   assert.ok(
@@ -391,7 +448,7 @@ test("a jj fold lands on the empty commit a bookmark holds at @, not below it", 
       [`jj new ${EMPTY_MAIN} item-a -m fold item-a`]: {},
       [jjInHistory(WORK_ID, EMPTY_MAIN)]: { code: 0, stdout: "" },
       // The names on the head the fold advances: `main`, which is why the fold lands on `@`.
-      [jjNamed(EMPTY_MAIN)]: { code: 0, stdout: `${EMPTY_MAIN} main\n` },
+      [jjFacts(EMPTY_MAIN)]: { code: 0, stdout: `${EMPTY_MAIN} true main\n` },
       "jj bookmark set main -r @": {},
       "jj new": {},
     }),
@@ -494,7 +551,7 @@ test("merge refuses a jj ref that already is the base's head, and work already i
   // date": the ref that *is* the commit the base checkout holds (`jj edit main`, folding `main`),
   // and work that landed there on an earlier run.
   const same = routedExec({
-    "/w": jjCopyRoutes({ [jjNamed("@-")]: { code: 0, stdout: `${BASE_HEAD} main\n` } }),
+    "/w": jjCopyRoutes({ [jjFacts("@-")]: { code: 0, stdout: `${BASE_HEAD} false main\n` } }),
     "/main": jjBase("main", { at: BASE_HEAD, destination: BASE_HEAD, tip: BASE_HEAD }),
   });
   await assert.rejects(
@@ -534,13 +591,13 @@ test("merge falls back to the name that names the copy when ref is absent", asyn
   });
   await land(jj.exec, { where: "/w", outcome: "merge", confirm: true });
   assert.ok(
-    lines(jj.calls).includes(jjNamed("@-")),
+    lines(jj.calls).includes(jjFacts("@-")),
     `the name must come from the commit the work is in: ${lines(jj.calls).join(" | ")}`,
   );
   // And it must be told apart from the commit the base checkout is on before it is used as the
   // work's name.
   assert.ok(
-    lines(jj.calls).includes(jjCommit("@")),
+    lines(jj.calls).includes(jjFacts("@")),
     `the copy's commit must be compared with the base's head: ${lines(jj.calls).join(" | ")}`,
   );
   assert.deepEqual(
@@ -557,7 +614,7 @@ test("merge with no ref and no name refuses, naming both remedies", async () => 
 
   // jj: neither `@` nor `@-` carries a bookmark, so there is genuinely nothing to fold.
   const jj = routedExec({
-    "/w": jjCopyRoutes({ [jjNamed("@-")]: { code: 0, stdout: `${WORK_ID} \n` } }),
+    "/w": jjCopyRoutes({ [jjFacts("@-")]: { code: 0, stdout: `${WORK_ID} false\n` } }),
     "/main": jjBase("unused"),
   });
   await assert.rejects(land(jj.exec, { where: "/w", outcome: "merge", confirm: true }), /ref/);
@@ -570,8 +627,8 @@ test("a jj copy that has committed nothing has no name of its own to land", asyn
   // commit id was compared, that is exactly what this fallback did.
   const freshCopy = () =>
     jjCopy({
-      [jjNamed("@")]: { code: 0, stdout: `${BASE_HEAD} \n` },
-      [jjNamed("@-")]: { code: 0, stdout: `${BASE_HEAD} main\n` },
+      [jjFacts("@")]: { code: 0, stdout: `${WORK_AT} true\n` },
+      [jjFacts("@-")]: { code: 0, stdout: `${BASE_HEAD} false main\n` },
     });
   const base = jjBase("main");
 
@@ -592,7 +649,7 @@ test("a jj commit carrying two bookmarks is refused, and both are named", async 
   // Picking the alphabetically first would publish or fold a name the caller may not have meant;
   // the caller passes the one they mean.
   const { exec, calls } = routedExec({
-    "/w": jjCopyRoutes({ [jjNamed("@-")]: { code: 0, stdout: `${WORK_ID} item-a item-b\n` } }),
+    "/w": jjCopyRoutes({ [jjFacts("@-")]: { code: 0, stdout: `${WORK_ID} false item-a item-b\n` } }),
     "/main": jjBase("item-a"),
   });
   await assert.rejects(
@@ -631,6 +688,7 @@ test("merge lands where main is checked out when the base has no work tree", asy
         "worktree /repo\nbare\n\nworktree /repo/copy\nHEAD 2222\nbranch refs/heads/feat-x\n\n" +
         "worktree /repo/main\nHEAD 1111\nbranch refs/heads/main\n",
     },
+    [GIT_COMMON_DIR]: { code: 0, stdout: "/repo/.git\n" },
     [GIT_STATUS]: { code: 0, stdout: "" },
     [GIT_BRANCH]: { code: 0, stdout: "feat-x\n" },
     ...guardReads("feat-x"),
@@ -654,6 +712,7 @@ test("merge refuses a bare base whose main no checkout holds", async () => {
       stdout:
         "worktree /repo\nbare\n\nworktree /repo/copy\nHEAD 2222\nbranch refs/heads/feat-x\n",
     },
+    [GIT_COMMON_DIR]: { code: 0, stdout: "/repo/.git\n" },
     [GIT_STATUS]: { code: 0, stdout: "" },
     [GIT_BRANCH]: { code: 0, stdout: "feat-x\n" },
   });
@@ -670,6 +729,7 @@ function plainClone(extra = {}) {
     [JJ_ROOT]: JJ_ABSENT,
     [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
     [GIT_WORKTREES]: { code: 0, stdout: "worktree /r\nHEAD 1111\nbranch refs/heads/feat-x\n" },
+    [GIT_COMMON_DIR]: { code: 0, stdout: ".git\n" },
     [GIT_STATUS]: { code: 0, stdout: "" },
     [GIT_BRANCH]: { code: 0, stdout: "feat-x\n" },
     ...guardReads("feat-x"),
@@ -752,7 +812,12 @@ test("push on git pushes the named ref with an upstream, and on jj pushes the bo
   );
   assert.match(gitSummary, /feat-x/);
 
-  const jj = fakeExec(jjCopy({ "jj git push -b pi-agent-abc": {} }));
+  // `ref` is passed, so nothing is read to name the work — but `status` still reads the copy, and the
+  // base it is based on, so both directories answer.
+  const jj = routedExec({
+    "/w": jjCopyRoutes({ "jj git push -b pi-agent-abc": {}, ...jjConflictState("pi-agent-abc") }),
+    "/main": jjBase("feat-x"),
+  });
   const jjSummary = await land(jj.exec, { where: "/w", outcome: "push", ref: "pi-agent-abc", confirm: true });
   assert.deepEqual(lines(jj.calls).filter((line) => line.startsWith("jj git push")), ["jj git push -b pi-agent-abc"]);
   assert.deepEqual(gitMutations(lines(jj.calls)), [], "a jj checkout must see no mutating git command");
@@ -762,7 +827,7 @@ test("push on git pushes the named ref with an upstream, and on jj pushes the bo
 test("push on jj publishes the bookmark the commit set, when ref is absent", async () => {
   // Same fallback as merge, and for the same reason: `commit` puts the bookmark at `@-`.
   const { exec, calls } = routedExec({
-    "/w": jjCopyRoutes({ "jj git push -b feat-x": {} }),
+    "/w": jjCopyRoutes({ "jj git push -b feat-x": {}, ...jjConflictState("feat-x") }),
     "/main": jjBase("feat-x"),
   });
   const summary = await land(exec, { where: "/w", outcome: "push", confirm: true });
@@ -776,12 +841,63 @@ test("push is not refused by work in progress in the base checkout", async () =>
   // which is why the name comparison reads the base's commit through `baseOnCommit`, not through
   // `foldBase`. A push routed through the fold's read would start refusing for no reason.
   const { exec, calls } = routedExec({
-    "/w": jjCopyRoutes({ "jj git push -b feat-x": {} }),
+    "/w": jjCopyRoutes({ "jj git push -b feat-x": {}, ...jjConflictState("feat-x") }),
     "/main": jjBase("feat-x", { at: BASE_AT, destination: BASE_HEAD, atEmpty: false, atBookmarks: "" }),
   });
   const summary = await land(exec, { where: "/w", outcome: "push", confirm: true });
   assert.deepEqual(lines(calls).filter((line) => line.startsWith("jj git push")), ["jj git push -b feat-x"]);
   assert.match(summary, /feat-x/);
+});
+
+test("push on jj refuses a conflicted bookmark, naming the paths and both ways out", async () => {
+  // A conflict belongs to the commit in jj, not to a working copy, so a bookmark can name one. The
+  // remote would find out for us — after the human said "push" — so the copy answers first.
+  const { exec, calls } = routedExec({
+    "/w": jjCopyRoutes({
+      ...jjConflictState("feat-x", { conflict: "true" }),
+      "jj resolve --list -r feat-x": { code: 0, stdout: "src/a.ts  2-sided conflict\n" },
+    }),
+    "/main": jjBase("feat-x"),
+  });
+  await assert.rejects(
+    () => land(exec, { where: "/w", outcome: "push", confirm: true }),
+    (error) =>
+      error instanceof VcsError &&
+      error.verb === "land" &&
+      /src\/a\.ts/.test(error.message) &&
+      /jj resolve/.test(error.message) &&
+      /jj abandon/.test(error.message),
+    "a conflicted bookmark must be refused here, with the paths and both ways out",
+  );
+  assert.deepEqual(
+    lines(calls).filter((line) => line.startsWith("jj git push")),
+    [],
+    "a refused push must publish nothing",
+  );
+});
+
+test("a fold advances one name, and refuses a base head carrying several", async () => {
+  // git advances the one branch it merges into; jj has no current bookmark, so moving every name on
+  // the base's head would advance names nobody asked about. Which one is the base's own is not this
+  // verb's choice, so several names is a refusal — and it happens before anything mutates.
+  const { exec, calls } = routedExec({
+    "/w": jjCopyRoutes(),
+    "/main": jjBase("feat-x", { bookmarks: "main wip" }),
+  });
+  await assert.rejects(
+    () => land(exec, { where: "/w", outcome: "merge", confirm: true }),
+    (error) =>
+      error instanceof VcsError &&
+      error.verb === "land" &&
+      /2 bookmarks/.test(error.message) &&
+      /main, wip/.test(error.message),
+    "an ambiguous advance must be refused, naming every name it found",
+  );
+  assert.deepEqual(
+    lines(calls).filter((line) => /^(jj new|jj bookmark set)/.test(line)),
+    [],
+    "a refusal must fold nothing and move no name",
+  );
 });
 
 test("push refuses when nothing names the work", async () => {
@@ -817,10 +933,10 @@ test("discard removes the copy's directory on jj, after forgetting the workspace
   const { exec, calls } = fakeExec({
     [JJ_ROOT]: { code: 0, stdout: `${dir}\n` },
     [GIT_TOPLEVEL]: { code: 0, stdout: `${dir}\n` },
-    [GIT_WORKTREES]: { code: 0, stdout: "worktree /main\nHEAD 1111\nbranch refs/heads/main\n" },
+    [GIT_COMMON_DIR]: { code: 0, stdout: "/main/.git\n" },
     [JJ_WORKSPACE_LIST]: { code: 0, stdout: `default\t/main\nw\t${dir}\n` },
     [JJ_DIFF]: { code: 0, stdout: "" },
-    [JJ_BOOKMARK_AT]: { code: 0, stdout: "feat-x\n" },
+    [jjFacts("@")]: { code: 0, stdout: `${WORK_AT} false feat-x\n` },
     "jj workspace forget w": {},
   });
   await land(exec, { where: dir, outcome: "discard", confirm: true });
@@ -839,11 +955,11 @@ test("discard removes a copy that holds work, because the confirmation is the au
   const { exec, calls } = fakeExec({
     [JJ_ROOT]: { code: 0, stdout: `${dir}\n` },
     [GIT_TOPLEVEL]: { code: 0, stdout: `${dir}\n` },
-    [GIT_WORKTREES]: { code: 0, stdout: "worktree /main\nHEAD 1111\nbranch refs/heads/main\n" },
+    [GIT_COMMON_DIR]: { code: 0, stdout: "/main/.git\n" },
     [JJ_WORKSPACE_LIST]: { code: 0, stdout: `default\t/main\nw\t${dir}\n` },
     // The copy holds uncommitted work: exactly what the teardown refuses and `discard` must not.
     [JJ_DIFF]: { code: 0, stdout: "a.ts\n" },
-    [JJ_BOOKMARK_AT]: { code: 0, stdout: "feat-x\n" },
+    [jjFacts("@")]: { code: 0, stdout: `${WORK_AT} false feat-x\n` },
     "jj workspace forget w": {},
   });
 
@@ -861,6 +977,7 @@ test("discard refuses the checkout main lives in, and removes nothing", async ()
     [JJ_ROOT]: JJ_ABSENT,
     [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
     [GIT_WORKTREES]: { code: 0, stdout: "worktree /r\nHEAD 1111\nbranch refs/heads/main\n" },
+    [GIT_COMMON_DIR]: { code: 0, stdout: ".git\n" },
     [GIT_STATUS]: { code: 0, stdout: "" },
     [GIT_BRANCH]: { code: 0, stdout: "feat-x\n" },
   });

@@ -87,8 +87,14 @@ test("review stage: file-scoped package whose two ends are real ids, never a she
   // each file) so spaces cannot split the child's bash command
   // The placeholder is pinned, not merely "some quote": replacing the operand
   // with the literal HEAD must fail this test (mutation-checked), because a
-  // detached copy's HEAD is not the task's range.
-  assert.match(src, /'" \+ item\.baseSha \+ "' <head\.id> -- "/);
+  // detached copy's HEAD is not the task's range. Whitespace is not part of the
+  // claim — a reformat is a reformat — so the pieces are matched across any run
+  // of spaces, and the range's two ends are still both real interpolations.
+  assert.match(
+    src,
+    /'" \+\s*item\.baseSha\s*\+\s*"'\s+<head\.id>\s+--\s/,
+    "reviewPackage must be handed a quoted baseSha and the child's real head id",
+  );
   assert.match(src, /\.map\(\(f\) => "'" \+ f \+ "'"\)\.join\(' '\)/);
   // the reviewPackage operand must stay quoted too — unquoting it would let a
   // spaced path split the child's bash command

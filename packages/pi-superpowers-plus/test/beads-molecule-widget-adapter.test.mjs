@@ -97,6 +97,9 @@ const rowsAt = (height) => Math.round(2 + 40 * Number(height));
 /** Ten rows is `rowsAt`'s answer at a 0.2-high layer: the height a calibration solves for. */
 assert.equal(rowsAt(0.2), PANE_ROWS);
 
+/** A commit id the jj probes can answer with (pi-vcs validates the form). */
+const COMMIT_ID = "0123456789abcdef0123456789abcdef01234567";
+
 /**
  * One fake pi, one Rex window, one state directory.
  *
@@ -123,6 +126,15 @@ function makeHarness({
   const execCalls = [];
   const execOpts = [];
   const warnings = [];
+  // Commands this fake was not written to answer. A command nobody answers must not read as "no
+  // scope": the widget catches every failure of its checkout read and simply binds nothing, so a
+  // probe this fake forgot showed up as a *timeout* two cases later, naming nothing. Recorded and
+  // asserted at `cleanup`, which turns that into one line that names the command.
+  const unanswered = [];
+  const unexpected = (line) => {
+    unanswered.push(line);
+    return { code: 128, stdout: "", stderr: `Error: unexpected ${line}` };
+  };
   const dir = stateDir(tmpdir(), window, process.pid);
   const state = {
     repoRoot,
@@ -182,10 +194,12 @@ function makeHarness({
         // The main worktree, which is also where `main` lives: this checkout is its own base.
         if (verb === "worktree list --porcelain")
           return { code: 0, stdout: `worktree ${root}\nHEAD 0123456789abcdef\nbare\n\n`, stderr: "" };
+        // And where `main` lives is asked of the common git dir, not of the list's order.
+        if (verb === "rev-parse --git-common-dir") return { code: 0, stdout: `${root}/.git\n`, stderr: "" };
         if (verb === "status --porcelain") return { code: 0, stdout: "", stderr: "" };
         // Exit 1 is git's answer "HEAD is not a symbolic ref" — a checkout with no branch.
         if (verb === "symbolic-ref --short HEAD") return { code: 1, stdout: "", stderr: "" };
-        return { code: 128, stdout: "", stderr: `Error: unexpected git ${verb}` };
+        return unexpected(`git ${verb}`);
       }
       if (cmd === "jj") {
         const verb = args.join(" ");
@@ -203,8 +217,11 @@ function makeHarness({
         }
         if (verb.startsWith("workspace list")) return { code: 0, stdout: `default\t${state.jjRoot}\n`, stderr: "" };
         if (verb === "diff --from @- --to @ --name-only") return { code: 0, stdout: "", stderr: "" };
-        if (verb.startsWith("log ")) return { code: 0, stdout: "\n", stderr: "" };
-        return { code: 1, stdout: "", stderr: `Error: unexpected jj ${verb}` };
+        // One revision's three facts — `commit_id ++ " " ++ empty ++ " " ++ bookmarks` — as one
+        // template. The scope only needs the answer to parse: this fake is about where the widget
+        // scopes itself, not about names, so it is a fixed id, an empty working copy, no bookmark.
+        if (verb.startsWith("log ")) return { code: 0, stdout: `${COMMIT_ID} true\n`, stderr: "" };
+        return unexpected(`jj ${verb}`);
       }
       if (cmd === "rex") {
         if (args[0] === "whoami") {
@@ -300,7 +317,16 @@ function makeHarness({
       state.geometrySeq += 1;
       writeGeometry(dir, { seq: state.geometrySeq, cols, rows });
     },
-    cleanup: () => rmSync(join(tmpdir(), "pi-rex", "widgets", windowSlug(window)), { recursive: true, force: true }),
+    cleanup: () => {
+      rmSync(join(tmpdir(), "pi-rex", "widgets", windowSlug(window)), { recursive: true, force: true });
+      assert.deepEqual(
+        unanswered,
+        [],
+        `the fake was asked what it does not answer: ${unanswered.join(", ")} — ` +
+          "a checkout probe pi-vcs makes has no route here, so the widget bound nothing for a reason " +
+          "this test cannot see",
+      );
+    },
   };
 }
 
@@ -1130,6 +1156,10 @@ for (const [caseName, whoami] of [
   assert.equal(h.subs["beads:changed"], undefined, "no scope, nothing bound");
   assert.equal(h.methods("session.new_layer").length, 0, "no scope, no pane");
   assert.equal(h.methods("session.view").length, 0, "and the tab is not even asked about");
+  // Silent, not merely idle: a session started outside any checkout is the ordinary case, and the
+  // noisiest regression of this fix is a warning line on every one of them. Only a checkout that
+  // exists and could not be read earns a line (see the unreadable-checkout case above).
+  assert.deepEqual(h.warnings, [], "no checkout is ordinary, and says nothing");
 
   // The first good probe binds the controller, whose first frame is the one that makes the pane.
   h.state.repoRoot = "/repo";

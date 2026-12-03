@@ -26,17 +26,17 @@
  * working copy is then replaced by an empty commit on it, which is jj's "this checkout is on main"
  * state. Neither VCS rewrites a commit, so the id an implementer's `commit` reported stays valid.
  *
- * **A fold advances the base's own names, and only those — on the heads a fold produced.** Easy to
- * say and hard to get right: jj has no notion of a current bookmark (`jj help -k bookmarks`: "There
- * is currently no concept of an active/current/checked-out bookmark"), so "which bookmark is this
- * checkout on" is not a question jj answers. What the fold can do is leave the question unasked for
- * every head *it* made — a fold is a *merge*, so the head it lands on carries no item's bookmark at
- * all (see `JJ_FOLD_ARGV`), and the names read off that head are the base's own. Two limits belong in
- * the same breath, because a reader who believes the stronger claim will get the fold wrong twice:
- * the guarantee is about heads a fold made (a head a *human* prepared can carry any name they
- * chose), and a fold moves **every** bookmark that sits on the head — git moves the one branch it is
- * asked to merge into. That difference is what `advancing` is: all of them, named one by one in the
- * result, rather than a single branch implied by git's command line.
+ * **A fold advances one name: the base checkout's own.** git advances the single branch it merges
+ * into. jj has no notion of a current bookmark (`jj help -k bookmarks`: "There is currently no
+ * concept of an active/current/checked-out bookmark"), so "which bookmark is this checkout on" is
+ * not a question jj answers — and a head can carry several names, which is why nothing here moves
+ * them all: dragging a `wip` or an earlier item's name along is a side effect nobody asked for.
+ * What the fold can rely on is that a head *it* made carries only the base's names, because a fold
+ * is a *merge* and an item's bookmark therefore never lands on the head a later fold reads (see
+ * `JJ_FOLD_ARGV`); and when that head carries more than one name anyway, which one is the base's
+ * own is a choice the verb refuses to make (`advancingNames`). That is the one place the two VCSs
+ * differ, and it differs only in what it refuses: git merges the branch it is told to, jj moves the
+ * base's one name (or stops and asks), and neither rewrites a commit.
  *
  * **git mutates only in a git checkout.** Every write goes through `mutate`, so a jj checkout never
  * runs a mutating git command: its fold is `jj new`, its push is `jj git push`. That is the package's
@@ -60,6 +60,10 @@ import type { Exec } from "./exec.ts";
 import { mutate, unset } from "./mutate.ts";
 import { readOrFail } from "./read.ts";
 import {
+  baseHead,
+  COMMIT_ID,
+  type CommitFacts,
+  commitFacts,
   GIT_WORKTREE_LIST_ARGV,
   type Listed,
   parseGitWorktreeList,
@@ -80,7 +84,8 @@ export interface LandOptions {
   outcome: LandOutcome;
   /**
    * The name of the work: the branch on git, the bookmark on jj. `merge` folds it and `push`
-   * publishes it; when it is absent, the name the checkout is on is used (`status.branch`).
+   * publishes it; when it is absent, the name the checkout is on is used (`status.ref` — the one
+   * definition of "the name this work carries", asked of each VCS in its own words).
    *
    * For the wave fold it is the `ref` `commit` reported — a taken name may have been suffixed, so
    * it is passed rather than re-derived.
@@ -145,34 +150,82 @@ const JJ_FOLD_ARGV = (ref: string, destination: string): string[] => ["new", des
  */
 const JJ_FOLLOW_ARGV = ["new"];
 /**
- * `jj log -r @ -T 'commit_id ++ " " ++ conflict'`: the fold commit and whether it records a
- * conflict — asked **between** the fold and the bookmark advance.
+ * `jj log -r <rev> -T 'commit_id ++ " " ++ conflict'`: one commit, and whether it records a conflict.
  *
+ * Asked in the two places where a conflict is knowable before it is expensive: the fold commit,
+ * **between** the fold and the bookmark advance, and the commit a push is about to publish.
  * `jj new <base> <ref>` records a conflicting merge in the tree and exits **0**, so `mutate` cannot
- * see it and the fold's own result cannot tell a conflict from a clean merge. Ask jj instead: on jj
- * 0.47.1 the two-item shape (both editing one line) prints `(conflict)` in `jj new`'s own output,
- * exits 0, and answers `true` here.
+ * see it and the fold's own result cannot tell a conflict from a clean merge; this read is jj's own
+ * answer for the same question. On 0.47.1 the two-item shape (both editing one line) prints
+ * `(conflict)` in `jj new`'s output, exits 0, and answers `true` here.
  */
-const JJ_FOLD_STATE_ARGV = ["log", "--no-graph", "-r", "@", "-T", 'commit_id ++ " " ++ conflict ++ "\\n"'];
-/** `jj resolve --list -r @`: the conflicted paths of the fold commit, one per line. */
-const JJ_CONFLICT_PATHS_ARGV = ["resolve", "--list", "-r", "@"];
-const JJ_PUSH_ARGV = (ref: string): string[] => ["git", "push", "-b", ref];
-
-/**
- * One jj revision as its commit id and whether it is empty: `<commit_id> true|false`.
- *
- * Emptiness is what tells "the checkout is on this commit" from "this commit is the checkout's
- * uncommitted work": `@` of a checkout that has committed nothing is an empty working-copy commit
- * sitting on top of the commit it is really on.
- */
-const JJ_COMMIT_ARGV = (rev: string): string[] => [
+const JJ_CONFLICT_STATE_ARGV = (rev: string): string[] => [
   "log",
   "--no-graph",
   "-r",
   rev,
   "-T",
-  'commit_id ++ " " ++ empty ++ "\\n"',
+  'commit_id ++ " " ++ conflict ++ "\\n"',
 ];
+/** `jj resolve --list -r <rev>`: the conflicted paths of one commit, one per line. */
+const JJ_CONFLICT_PATHS_ARGV = (rev: string): string[] => ["resolve", "--list", "-r", rev];
+const JJ_PUSH_ARGV = (ref: string): string[] => ["git", "push", "-b", ref];
+
+/**
+ * Refuse to publish a commit that carries unresolved conflicts.
+ *
+ * A conflict belongs to the commit in jj, not to a working copy, so a bookmark can name one and
+ * `jj git push` reports it at the far end — after the human said "push", in a message about a
+ * remote. The fact is one read away here, and the refusal can name the paths and both ways out.
+ */
+async function assertPublishable(exec: Exec, root: string, published: string): Promise<void> {
+  const state = await readOrFail(exec, "jj", root, JJ_CONFLICT_STATE_ARGV(published), {
+    verb: "land",
+    consequence: `whether ${published} holds conflicts in ${root} could not be read`,
+    stopped: "land stopped rather than push a commit it could not inspect",
+  });
+  const fields = state.stdout.trim().split(/\s+/).filter((field) => field !== "");
+  const [id, conflict] = fields;
+  if (fields.length !== 2 || !COMMIT_ID.test(id) || (conflict !== "true" && conflict !== "false")) {
+    throw new VcsError(
+      `${["jj", ...JJ_CONFLICT_STATE_ARGV(published)].join(" ")} answered ` +
+        `${JSON.stringify(state.stdout)} in ${root}, which is not a commit id and whether it holds ` +
+        "a conflict; land stopped rather than push a commit it could not inspect",
+      "land",
+    );
+  }
+  if (conflict === "false") return;
+  const paths = await conflictedPaths(exec, root, published);
+  throw new VcsError(
+    `land push: ${published} (${id}) in ${root} holds unresolved conflicts — ${paths}. A push would ` +
+      "either publish them or be refused by the remote, so nothing was pushed: resolve the listed " +
+      `paths in ${root} (\`jj resolve <path>\`) and push again, or abandon the work ` +
+      `(\`jj abandon ${published}\`) and push nothing`,
+    "land",
+  );
+}
+
+/**
+ * The one name a fold advances: the base checkout's own bookmark.
+ *
+ * git advances the single branch it merges into. jj has no notion of a current bookmark, so a head
+ * a human prepared can carry several names, and moving all of them advances names nobody asked
+ * about — a `wip`, a backup, an earlier item's. What a fold must move is the name that makes `main`
+ * contain the work; when the head carries more than one, which one that is is a choice this verb
+ * cannot make, so it is refused rather than picked.
+ */
+function advancingNames(facts: CommitFacts, base: string, destination: string): string[] {
+  if (facts.names.length <= 1) return facts.names;
+  throw new VcsError(
+    `land merge: the commit the base checkout at ${base} is on (${destination}) carries ` +
+      `${facts.names.length} bookmarks — ${facts.names.join(", ")} — and a fold advances one name, ` +
+      "the base's own; which one that is is a choice this verb cannot make. Nothing was folded: " +
+      `leave the name this work should land under on ${destination} and land again`,
+    "land",
+  );
+}
+
+
 /**
  * `jj new <rev>`'s destination read as a history question: does `tip` already appear in
  * `destination`'s ancestry?
@@ -192,22 +245,7 @@ const JJ_IN_HISTORY_ARGV = (tip: string, destination: string): string[] => [
 /** `jj bookmark set <names…> -r <rev>`: the one way a bookmark advances onto folded work. */
 const JJ_BOOKMARK_SET_ARGV = (names: string[], rev: string): string[] => ["bookmark", "set", ...names, "-r", rev];
 
-/**
- * One jj revision, as its commit id and the bookmarks on it: `<commit_id> <names…>`.
- *
- * The commit id is not decoration. `@-` of a copy that has committed nothing is the **base's own
- * head**, carrying the base's bookmark (`main`, or a previous item's) — so a name read from `@-`
- * alone would fold or publish the base's work under the base's name. Comparing the id to the commit
- * the base is on is what makes "the name the work carries" literally true.
- */
-const JJ_NAMED_REV_ARGV = (rev: string): string[] => [
-  "log",
-  "--no-graph",
-  "-r",
-  rev,
-  "-T",
-  'commit_id ++ " " ++ bookmarks ++ "\\n"',
-];
+
 
 /**
  * The three questions a git fold asks before it declares a merge a no-op.
@@ -281,8 +319,7 @@ const JJ_FOLD_CONFLICT = (
   "`jj new`), or abandon the fold with `jj undo`, which puts the base checkout back on the commit " +
   "it was on";
 
-/** A full commit id: 40 hex characters, which is what `head` and the SDD ledger carry. */
-const COMMIT_ID = /^[0-9a-f]{40}$/;
+
 
 /** What each mutating outcome does, for the refusal that says what it therefore did not do. */
 const MUTATION: Record<Exclude<LandOutcome, "keep">, string> = {
@@ -307,7 +344,7 @@ export async function land(exec: Exec, opts: LandOptions): Promise<string> {
   switch (outcome) {
     case "merge": {
       if (state.vcs === "git") {
-        const folded = named(ref ?? state.branch, "merge", opts.where, state.vcs);
+        const folded = named(ref ?? state.ref, "merge", opts.where, state.vcs, state.notices);
         const target = await mergeCheckout(exec, state);
         assertNotOwnBranch(target, folded);
         await assertLands(exec, target, folded);
@@ -332,10 +369,8 @@ export async function land(exec: Exec, opts: LandOptions): Promise<string> {
           "land",
         );
       }
-      // Read once, before the name: the fold needs the destination as an id, and the name read
-      // needs it to tell the work's own commit from the base's (`tipName`).
       const base = await foldBase(exec, state.base);
-      const folded = named(ref ?? (await tipName(exec, state, base.destination)), "merge", opts.where, state.vcs);
+      const folded = named(ref ?? state.ref, "merge", opts.where, state.vcs, state.notices);
       // A fold names work by the name its implementer reported, so a raw commit id is refused: it is
       // not a name that report can carry, and the base checkout's bookmark is advanced onto named
       // work. (A merge rewrites nothing, so the command itself would accept an id — this is a policy
@@ -348,10 +383,14 @@ export async function land(exec: Exec, opts: LandOptions): Promise<string> {
         );
       }
       await assertJjLands(exec, state.base, folded, base);
-      // The names the fold advances are read before anything mutates, so a failed read is a refusal
-      // rather than a half-done fold. They are the base's own, and the fold being a merge is what
-      // keeps that true: no item's bookmark ever lands on the head a later fold reads (JJ_FOLD_ARGV).
-      const advancing = await bookmarksAt(exec, state.base, base.destination);
+      // Read before anything mutates, so a failed read is a refusal rather than a half-done fold,
+      // and narrowed to the base's own single name: the fold moves what makes `main` contain the
+      // work, never every name that happens to sit on the head it lands on.
+      const advancing = advancingNames(
+        await commitFacts(exec, state.base, base.destination, "land"),
+        state.base,
+        base.destination,
+      );
       await mutate(exec, {
         vcs: "jj",
         root: state.base,
@@ -397,7 +436,11 @@ export async function land(exec: Exec, opts: LandOptions): Promise<string> {
     }
 
     case "push": {
-      const published = named(ref ?? (await tipName(exec, state)), "push", opts.where, state.vcs);
+      const published = named(ref ?? state.ref, "push", opts.where, state.vcs, state.notices);
+      // jj only: a conflict lives in the commit there, so a bookmark can name one and the push
+      // discovers it at the far end of the flow. git has nothing to publish in that state — it
+      // cannot commit with unresolved conflicts, so the same refusal would be dead code.
+      if (state.vcs === "jj") await assertPublishable(exec, state.root, published);
       const argv = state.vcs === "git" ? GIT_PUSH_ARGV(published) : JJ_PUSH_ARGV(published);
       await mutate(exec, {
         vcs: state.vcs,
@@ -589,46 +632,13 @@ interface FoldBase {
 }
 
 async function foldBase(exec: Exec, base: string): Promise<FoldBase> {
-  const working = await commitAt(exec, base, "@");
-  // The question `empty` cannot answer, asked of jj: which names does `@` carry? A commit a human
-  // is *editing* carries its bookmark; a working-copy change carries none.
-  if ((await bookmarksAt(exec, base, "@")).length > 0) return { destination: working.id, at: working.id };
-  if (!working.empty) throw new VcsError(UNCOMMITTED_BASE(base), "land");
-  return { destination: (await commitAt(exec, base, "@-")).id, at: working.id };
+  const working = await commitFacts(exec, base, "@", "land");
+  // The refusal `baseHead` does not make: this checkout holding work nobody committed has no
+  // honest destination, and `jj new @ <ref>` would land on top of that work while main stayed put.
+  if (working.names.length === 0 && !working.empty) throw new VcsError(UNCOMMITTED_BASE(base), "land");
+  return { destination: await baseHead(exec, base, "land"), at: working.id };
 }
 
-/**
- * The commit the base checkout is on, for the name comparison in `tipName` — `foldBase` without its
- * refusal, because the comparison runs for `push` too and a push that folds nothing has no business
- * refusing over work in progress in the base checkout. The three shapes answer exactly as
- * `foldBase` documents them, with the third answering `@` itself: a working-copy commit is nobody's
- * landed head, so a copy built on one can never be mistaken for the base's own work.
- */
-async function baseOnCommit(exec: Exec, base: string): Promise<string> {
-  const working = await commitAt(exec, base, "@");
-  if ((await bookmarksAt(exec, base, "@")).length > 0 || !working.empty) return working.id;
-  return (await commitAt(exec, base, "@-")).id;
-}
-
-/** `<commit_id> <empty>` for one revision — the read a fold destination is resolved from. */
-async function commitAt(exec: Exec, dir: string, rev: string): Promise<{ id: string; empty: boolean }> {
-  const result = await readOrFail(exec, "jj", dir, JJ_COMMIT_ARGV(rev), {
-    verb: "land",
-    consequence: `the commit at ${rev} in ${dir} could not be read`,
-    stopped: "land stopped rather than fold onto a commit it could not identify",
-  });
-  const fields = result.stdout.trim().split(/\s+/).filter((field) => field !== "");
-  const [id, empty] = fields;
-  if (fields.length !== 2 || !COMMIT_ID.test(id) || (empty !== "true" && empty !== "false")) {
-    throw new VcsError(
-      `${["jj", ...JJ_COMMIT_ARGV(rev)].join(" ")} answered ${JSON.stringify(result.stdout)} in ` +
-        `${dir}, which is not a commit id and whether it is empty; land stopped rather than fold onto ` +
-        "a commit it could not identify",
-      "land",
-    );
-  }
-  return { id, empty: empty === "true" };
-}
 
 /**
  * Refuse a jj fold that would do nothing — git's identity guards, in the terms jj has.
@@ -643,7 +653,7 @@ async function commitAt(exec: Exec, dir: string, rev: string): Promise<{ id: str
  *     name comparison cannot see.
  */
 async function assertJjLands(exec: Exec, base: string, folded: string, fold: FoldBase): Promise<void> {
-  const tip = await commitAt(exec, base, folded);
+  const tip = await commitFacts(exec, base, folded, "land");
   if (tip.id === fold.at || tip.id === fold.destination) {
     throw new VcsError(
       `land merge: ${folded} (${tip.id}) is the commit the base checkout at ${base} is on, so ` +
@@ -686,7 +696,7 @@ async function assertFoldClean(
   advancing: string[],
   destination: string,
 ): Promise<void> {
-  const state = await readOrFail(exec, "jj", base, JJ_FOLD_STATE_ARGV, {
+  const state = await readOrFail(exec, "jj", base, JJ_CONFLICT_STATE_ARGV("@"), {
     verb: "land",
     consequence: `the fold commit ${folded} produced in ${base} could not be read`,
     stopped:
@@ -697,7 +707,7 @@ async function assertFoldClean(
   const [id, conflict] = fields;
   if (fields.length !== 2 || !COMMIT_ID.test(id) || (conflict !== "true" && conflict !== "false")) {
     throw new VcsError(
-      `${["jj", ...JJ_FOLD_STATE_ARGV].join(" ")} answered ${JSON.stringify(state.stdout)} in ` +
+      `${["jj", ...JJ_CONFLICT_STATE_ARGV("@")].join(" ")} answered ${JSON.stringify(state.stdout)} in ` +
         `${base}, which is not a commit id and whether it holds a conflict; land stopped rather ` +
         "than move a bookmark onto a commit it could not inspect — no bookmark has moved",
       "land",
@@ -705,17 +715,17 @@ async function assertFoldClean(
   }
   if (conflict === "false") return;
   throw new VcsError(
-    JJ_FOLD_CONFLICT(folded, id, base, await conflictedPaths(exec, base), advancing, destination),
+    JJ_FOLD_CONFLICT(folded, id, base, await conflictedPaths(exec, base, "@"), advancing, destination),
     "land",
   );
 }
 
 /** `jj resolve --list -r @`'s paths, for the refusal in `assertFoldClean`. */
-async function conflictedPaths(exec: Exec, base: string): Promise<string> {
-  const result = await readOrFail(exec, "jj", base, JJ_CONFLICT_PATHS_ARGV, {
+async function conflictedPaths(exec: Exec, base: string, rev: string): Promise<string> {
+  const result = await readOrFail(exec, "jj", base, JJ_CONFLICT_PATHS_ARGV(rev), {
     verb: "land",
-    consequence: `the conflicted paths of the fold commit in ${base} could not be listed`,
-    stopped: "land stopped rather than report a conflict it could not name — no bookmark has moved",
+    consequence: `the conflicted paths of ${rev} in ${base} could not be listed`,
+    stopped: "land stopped rather than report a conflict it could not name — nothing was landed",
   });
   // jj pads the path and then describes the conflict (`a.txt    2-sided conflict`), so the path is
   // what precedes the padding. A line without it is kept whole: a path is never worth losing.
@@ -725,76 +735,6 @@ async function conflictedPaths(exec: Exec, base: string): Promise<string> {
     .filter((line) => line !== "")
     .map((line) => line.split(/\s{2,}/)[0] ?? line);
   return paths.length === 0 ? "no path was listed" : paths.join(", ");
-}
-
-/**
- * The bookmarks on one commit: the names a fold advances onto the work it just landed.
- *
- * Read before anything mutates, because these are the names the result promises to have moved, and
- * a read that fails after the merge has already happened would leave a landed fold claiming it moved
- * nothing. On a head a fold produced they are the base's own names and nothing else — a fold lands as
- * a merge, so an item's bookmark never sits on the head this read is taken from (JJ_FOLD_ARGV).
- * Two things this read does **not** promise: a head a human prepared can carry any name they chose
- * (a fold of it advances those too), and every one of them moves — git advances the single branch it
- * is merging into, jj advances all the names on the head.
- */
-async function bookmarksAt(exec: Exec, dir: string, rev: string): Promise<string[]> {
-  const result = await readOrFail(exec, "jj", dir, JJ_NAMED_REV_ARGV(rev), {
-    verb: "land",
-    consequence: `the bookmarks at ${rev} in ${dir} could not be read`,
-    stopped: "land stopped rather than fold work without knowing which names it moves",
-  });
-  const [, ...names] = result.stdout.trim().split(/\s+/).filter((field) => field !== "");
-  return names;
-}
-
-/**
- * The name **the work** carries: git's branch, or the bookmark the copy's own commit holds.
- *
- * `status.branch` is the bookmark at jj's `@`, and after `commit` that is an empty commit with
- * none — so on its own it answers "nothing names this work" for a copy whose work was named, and
- * the caller's remedy for that (commit again) records the work twice. So `@` is asked first, then
- * `@-` — and `@-` only counts when its commit is **not** the base's head: a copy that has committed
- * nothing sits on the base's head, whose bookmarks are the base's (`main`, or a previous item's),
- * and folding or pushing under those names is not this copy's work.
- *
- * A commit carrying several bookmarks is refused rather than resolved: the first alphabetically is
- * not a choice this module can make for a caller who meant the other one.
- */
-async function tipName(exec: Exec, state: VcsStatus, destination?: string): Promise<string | undefined> {
-  if (state.vcs === "git") return state.branch;
-  const working = await namedRev(exec, state.root, "@");
-  if (working.name !== undefined) return working.name;
-  const tip = await namedRev(exec, state.root, "@-");
-  if (tip.name === undefined || tip.commitId === undefined) return undefined;
-  // The commit the base is *on*, never `head()`: `@-` is main's parent in the `jj edit main` shape,
-  // where a fresh copy's `@-` is main itself — comparing against it would call the base's own work
-  // "not the base's", which is the fold this comparison exists to refuse.
-  const landed = destination ?? (await baseOnCommit(exec, state.base));
-  return tip.commitId === landed ? undefined : tip.name;
-}
-
-/** One revision's `{ commitId, name }`, or the refusal for a commit that carries several names. */
-async function namedRev(
-  exec: Exec,
-  root: string,
-  rev: string,
-): Promise<{ commitId?: string; name?: string }> {
-  const result = await readOrFail(exec, "jj", root, JJ_NAMED_REV_ARGV(rev), {
-    verb: "land",
-    consequence: `the name of the commit at ${rev} in ${root} could not be read`,
-    stopped: "land stopped rather than land work it could not name",
-  });
-  const [commitId, ...names] = result.stdout.trim().split(/\s+/).filter((field) => field !== "");
-  if (names.length > 1) {
-    throw new VcsError(
-      `land: the commit at ${rev} in ${root} carries ${names.length} bookmarks ` +
-        `(${names.join(", ")}), so which one is the work's name is a choice this verb cannot make ` +
-        "— pass the one you mean as ref; nothing was landed",
-      "land",
-    );
-  }
-  return { commitId, name: names[0] };
 }
 
 /** The outcome, or a refusal by name — an unrecognised value is never a default. */
@@ -827,12 +767,22 @@ function requireConfirmation(outcome: LandOutcome, where: string, confirm: boole
  * Neither outcome may guess. A merge with no name would have to pick a branch; a push with no name
  * would have to pick one to publish, and publishing the wrong branch is not recoverable by reading.
  */
-function named(name: string | undefined, outcome: "merge" | "push", where: string, vcs: "git" | "jj"): string {
+function named(
+  name: string | undefined,
+  outcome: "merge" | "push",
+  where: string,
+  vcs: "git" | "jj",
+  notices: string[] = [],
+): string {
   if (name !== undefined) return name;
+  // The notices carry the reason a name is absent rather than missing — a commit with several
+  // bookmarks names none of them, and a refusal that said only "no name" would send the caller
+  // looking for work that is in fact named twice.
+  const why = notices.length === 0 ? "" : ` (${notices.join("; ")})`;
   throw new VcsError(
     `land ${outcome}: nothing names the work in ${where} — no ref was given and the checkout is ` +
-      `on no ${vcs === "git" ? "branch" : "bookmark"}. Record and name it with the vcs commit verb ` +
-      "(its bookmark is the name to pass as ref); nothing was " +
+      `on no ${vcs === "git" ? "branch" : "bookmark"}${why}. Record and name it with the vcs ` +
+      "commit verb (its bookmark is the name to pass as ref); nothing was " +
       `${outcome === "merge" ? "merged" : "pushed"}`,
     "land",
   );

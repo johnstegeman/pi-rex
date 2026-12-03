@@ -25,9 +25,10 @@
  *     dispose), so a copy that is already gone answers "no changes" instead of failing.
  *   - **The next step is written in the developer's own VCS.** The result line telling a human how
  *     to use the work outlives the copy, so it cannot be a fixed string: a jj developer told to
- *     `git merge` is told to run a command their checkout does not have. `describeClosure` renders
- *     it from the module's `status` — the branch and merge on git, the bookmark and pi-vcs's own
- *     landing verb on jj (`closureNote` is the caller-side half that reads the status).
+ *     `git merge` is told to run a command their checkout does not have. pi-vcs's
+ *     `closureSentence` renders it from the module's `status` — the branch and merge on git, the
+ *     bookmark and pi-vcs's own landing verb on jj — and `closureNote` is the half that reads the
+ *     status for a caller that only has a directory.
  *
  * A copy is created **unprovisioned** (`provision: false`): the five sequential installs a lockfile
  * in five packages would cost run inside `workspace.new`, while a subagent's pool slot is held,
@@ -47,6 +48,7 @@ import { join, relative } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
   changed,
+  closureSentence,
   commit,
   detect,
   type Exec,
@@ -55,7 +57,6 @@ import {
   piExec,
   prune,
   status,
-  type VcsStatus,
   workspaceNew,
   workspaceRm,
 } from "pi-vcs";
@@ -251,48 +252,10 @@ async function holdsNoWork(exec: Exec, worktree: WorktreeInfo): Promise<boolean>
 }
 
 /**
- * The sentence a result carries once the copy is gone and only its name survives.
- *
- * This is the one place a human is told what to do next with the agent's work, and it used to be a
- * fixed string: "Changes saved to branch `X`. Merge with: `git merge X`". On a jj checkout that
- * tells a jj developer to run git — a command their checkout does not have — and it names an
- * artifact ("branch") the copy never made, since jj keeps work under a bookmark. So the sentence
- * is derived from pi-vcs's `status` of the checkout the work came from:
- *
- *   - git: the branch, and the merge that brings it into what is checked out here;
- *   - jj: the bookmark, and the verb that lands it — `vcs land merge` with the ref this note
- *     names, which is exactly the `ref` that verb takes. A one-line manual fallback spells the
- *     same thing for a human at a shell, because the alternative that used to be spelled here
- *     (`jj rebase -b <name> -d @`) is not the same operation: it **rewrites** the commit this note
- *     has just named, so the id the implementer reported stops pointing at anything, and it leaves
- *     the item's bookmark on the head it rebased onto, so `main` then names the item rather than
- *     the merged result. `jj new <base-head> <name>` is a merge commit: the note's name keeps
- *     naming the item's own commit. `status.branch` is where the name the fallback advances comes
- *     from; when nothing is checked out, it says to point a bookmark at the merge commit rather
- *     than inventing one.
- *
- * Nothing is guessed: a value the module did not report is described as absent, and `<base-head>`
- * stays a placeholder because the commit that checkout is on is a question for the human's own
- * checkout, not for this sentence.
- */
-export function describeClosure(at: VcsStatus, name: string, repoNote = ""): string {
-  if (at.vcs === "git") {
-    return `Changes saved to branch \`${name}\`${repoNote}. Merge with: \`git merge ${name}\``;
-  }
-  const move = at.branch === undefined
-    ? "then point a bookmark at the merge commit (`jj bookmark set <bookmark> -r @`)"
-    : `then \`jj bookmark set ${at.branch} -r @\``;
-  return (
-    `Changes saved to bookmark \`${name}\`${repoNote}. Land it with \`vcs land merge\` and ref ` +
-    `\`${name}\` — or by hand in the checkout main lives in: \`jj new <base-head> ${name}\` (a merge ` +
-    `commit, where <base-head> is the commit that checkout is on), ${move}, then \`jj new\` to leave ` +
-    "the checkout empty above the landed work"
-  );
-}
-
-/**
- * `describeClosure` for a checkout this caller cannot describe itself: the status is read here,
- * because this file is the only place pi-subagents talks to a VCS.
+ * The closure sentence for a checkout this caller cannot describe itself: the status is read here,
+ * because this file is the only place pi-subagents talks to a VCS, and pi-vcs's `closureSentence`
+ * renders it — the sentence names a VCS command, which is knowledge that belongs in the one
+ * package allowed to have it.
  *
  * A checkout whose status cannot be read is a checkout whose landing step this cannot state — and
  * guessing one is exactly how a jj developer gets handed a git command. So the fallback says only
@@ -309,7 +272,7 @@ export async function closureNote(
   repoNote = "",
 ): Promise<string> {
   try {
-    return describeClosure(await status(piExec(pi), cwd), name, repoNote);
+    return closureSentence(await status(piExec(pi), cwd), name, repoNote);
   } catch {
     return `Changes saved to \`${name}\`${repoNote}.`;
   }

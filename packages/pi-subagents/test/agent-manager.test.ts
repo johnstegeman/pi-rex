@@ -22,8 +22,8 @@ vi.mock("../src/worktree.js", async (importOriginal) => {
     pruneWorktrees: vi.fn(),
     isWorktreeIsolationEnabled: vi.fn(() => true),
     // The closure sentence is derived from a real pi-vcs status, which these tests have no
-    // checkout for. Every test that asserts on it hands in the status it is about, through the
-    // real `describeClosure` (kept unmocked by the spread above).
+    // checkout for. Every test that asserts on it hands in the status it is about, through
+    // pi-vcs's own `closureSentence` (imported by that test, never mocked).
     closureNote: vi.fn(async (_pi, _cwd, name: string) => `Changes saved to \`${name}\`.`),
   };
 });
@@ -1009,14 +1009,14 @@ describe("AgentManager — isolation: worktree fails loud, no silent fallback", 
   describe("the closure note appended to an isolated agent's result", () => {
     /** Run one isolated agent whose teardown reports `workspace`, and return the result prose. */
     async function runWithClosure(status: VcsStatus, workspace = "pi-agent-a"): Promise<string> {
-      const { createWorktree, cleanupWorktree, closureNote, describeClosure } =
-        await import("../src/worktree.js");
+      const { createWorktree, cleanupWorktree, closureNote } = await import("../src/worktree.js");
+      const { closureSentence } = await import("pi-vcs");
       const wt = { path: "/wt/a", workspace, baseSha: "abc", workPath: "/wt/a" };
       vi.mocked(createWorktree).mockResolvedValueOnce(wt as never);
       vi.mocked(cleanupWorktree).mockReturnValueOnce({ hasChanges: true, workspace } as never);
       // The real sentence, from the status a real checkout would have produced.
       vi.mocked(closureNote).mockImplementationOnce(async (_pi, _cwd, name, repoNote) =>
-        describeClosure(status, name, repoNote),
+        closureSentence(status, name, repoNote),
       );
       vi.mocked(runAgent).mockResolvedValue({
         responseText: "I edited two files",
@@ -1034,7 +1034,7 @@ describe("AgentManager — isolation: worktree fails loud, no silent fallback", 
       return manager.getRecord(id)!.result!;
     }
 
-    function at(vcs: "git" | "jj", branch?: string): VcsStatus {
+    function at(vcs: "git" | "jj", ref?: string): VcsStatus {
       return {
         vcs,
         root: "/tmp",
@@ -1042,7 +1042,7 @@ describe("AgentManager — isolation: worktree fails loud, no silent fallback", 
         dirty: false,
         worktree: vcs === "git" ? "/tmp" : "default",
         notices: [],
-        ...(branch === undefined ? {} : { branch }),
+        ...(ref === undefined ? {} : { ref }),
       };
     }
 

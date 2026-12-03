@@ -41,10 +41,12 @@
  * a spawn failure (127), not a git answer — measured, not assumed.
  *
  * Every git invocation here carries `--no-optional-locks` (through `mutate`, which uses `gitRead`);
- * the jj reads are jj commands, and this module no longer asks git anything about a jj checkout.
- * The mutation invariant holds: every mutating git command is gated on `vcs === "git"`, so in a jj
- * checkout git is read only, and jj does all the mutating — the gate itself lives in `mutate.ts`, in
- * one place, so `commit.ts` cannot spell it differently.
+ * the jj reads are jj commands, and the one git *read* this module makes in a jj checkout is the
+ * common git dir (`status.gitMainWorktree`), which asks which workspace is the primary one — a
+ * question jj answers only by listing every workspace, and git's answer is the one the rest of the
+ * package already agrees on. The mutation invariant holds: every mutating git command is gated on
+ * `vcs === "git"`, so in a jj checkout git is read only, and jj does all the mutating — the gate
+ * itself lives in `mutate.ts`, in one place, so `commit.ts` cannot spell it differently.
  *
  * Provisioning is the last step and is not VCS work: the copy's dependencies are installed from the
  * lockfiles it already holds (see `provision.ts`). It runs unless the caller passes
@@ -67,14 +69,12 @@ import { detect, type Vcs, type VcsState } from "./detect.ts";
 import { VcsError } from "./errors.ts";
 import type { Exec } from "./exec.ts";
 import { mutate, unset } from "./mutate.ts";
-import { provisionWorkspace } from "./provision.ts";
+import { type ProvisionOptions, provisionWorkspace } from "./provision.ts";
 import { readOrFail } from "./read.ts";
 import {
-  GIT_WORKTREE_LIST_ARGV,
   JJ_WORKSPACE_LIST_ARGV,
   type Listed,
-  mainWorktreeOf,
-  parseGitWorktreeList,
+  gitMainWorktree,
   parseJjWorkspaceList,
 } from "./status.ts";
 
@@ -87,8 +87,12 @@ export interface WorkspaceNewOptions {
   from?: string;
   /** The workspace name; defaults to the last path segment of `dir`. */
   name?: string;
-  /** `false` skips the lockfile provisioning a fresh copy normally gets. */
-  provision?: boolean;
+  /**
+   * `false` skips the lockfile provisioning a fresh copy normally gets; an object narrows it —
+   * which package to install, the run's budget, and whether to keep going (see
+   * `ProvisionOptions`). Absent means the whole copy, with a fresh bound per install.
+   */
+  provision?: boolean | ProvisionOptions;
 }
 
 export interface WorkspaceInfo {
@@ -223,7 +227,7 @@ function makeParentDirectory(path: string): void {
 async function provisionCreated(
   exec: Exec,
   path: string,
-  requested: boolean | undefined,
+  requested: boolean | ProvisionOptions | undefined,
   notices: string[],
 ): Promise<string[]> {
   try {
@@ -451,30 +455,27 @@ async function assertJjOwnsCheckout(exec: Exec, state: VcsState): Promise<void> 
  *
  * It is the one directory that answers two questions this module asks of git: is this checkout the
  * primary one (`workspace.new` on jj), and where can teardown run a command after the worktree it
- * is removing has gone (`workspace.rm`). git lists it first, and flags it `bare` when the
- * repository's main worktree has no work tree — this repo's own shape, where a bare repository
- * still accepts `worktree remove` and `worktree prune`.
+ * is removing has gone (`workspace.rm`). `status.gitMainWorktree` resolves it, from the common git
+ * dir — this repo's own shape is a repository that flags itself `bare` and still keeps a `.git`,
+ * which is exactly why the flag cannot be what decides.
  *
- * An empty list is an error rather than "not primary": an answered probe that names no worktree has
- * not named the main one either, and guessing would decide both questions on no evidence.
+ * A directory it cannot name is an error rather than "not primary": a probe that answers nothing
+ * has not named the main checkout either, and guessing would decide both questions on no evidence.
  */
 async function mainWorktreeOfRepo(
   exec: Exec,
   root: string,
   outcome: { verb: string; question: string; stopped: string },
 ): Promise<string> {
-  const result = await readOrFail(exec, "git", root, GIT_WORKTREE_LIST_ARGV, {
-    verb: outcome.verb,
-    consequence: `${outcome.question} could not be read (git's list of workspaces in ${root})`,
-    stopped: outcome.stopped,
-  });
-  const main = mainWorktreeOf(parseGitWorktreeList(result.stdout));
-  if (main !== undefined) return main;
-  throw new VcsError(
-    `git listed no workspace in ${root}, so ${outcome.question} could not be ` +
-      `determined; ${outcome.stopped}`,
-    outcome.verb,
-  );
+  try {
+    return await gitMainWorktree(exec, root, outcome.verb);
+  } catch (error) {
+    if (!(error instanceof VcsError)) throw error;
+    throw new VcsError(
+      `${outcome.question} could not be determined (${error.message}); ${outcome.stopped}`,
+      outcome.verb,
+    );
+  }
 }
 
 /**
@@ -591,11 +592,11 @@ function allFrozen(provisioned: string[]): boolean {
 async function provision(
   exec: Exec,
   path: string,
-  requested: boolean | undefined,
+  requested: boolean | ProvisionOptions | undefined,
   notices: string[],
 ): Promise<string[]> {
   if (requested === false) return [];
-  const provisioned = await provisionWorkspace(exec, path);
+  const provisioned = await provisionWorkspace(exec, path, typeof requested === "object" ? requested : {});
   notices.push(
     provisioned.length === 0
       ? `no known lockfile in ${path}, so the workspace was provisioned with nothing`

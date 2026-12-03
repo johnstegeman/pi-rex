@@ -61,7 +61,7 @@ Read these four fields; do not infer them from the shape of the directory:
 |-------|-------------------|
 | `root` | the checkout the work is in |
 | `base` | the directory `main` lives in — where a `merge` lands |
-| `branch` | the name the work carries (absent when nothing names it) |
+| `ref` | the name the work carries (absent when it has none) |
 | `dirty` | `true` when the checkout holds uncommitted work |
 
 **`root` differs from `base`:** you are in an isolated workspace copy of `base`. Step 7 removes it
@@ -73,16 +73,11 @@ checkout you are standing in. A `merge` here can only land the work on a *differ
 the branch this checkout already has checked out is refused, because that merge is a no-op that
 would otherwise report success.
 
-**`branch` absent:** the checkout itself reports no name. That is **not** the same as the work
-having no name — a copy that committed through the tool carries its name on the commit (`commit.ref`),
-not on the checkout — so ask before deciding:
-
-- **A name is already known** (you committed in this copy, or a report told you its `ref`): use it.
-  Do not commit again — a second commit records a second commit. Present the three-outcome menu in
-  Step 4 and pass the name as `ref` (Step 5).
-- **No name anywhere**: the work is not recorded at all, so `merge` and `push` both have nothing to
-  name and neither will guess. Present the reduced menu in Step 4; its first outcome is to name and
-  push the work:
+**`ref` absent:** the work has no name, so `merge` and `push` have nothing to name and neither will
+guess. A `notice` saying the commit carries several bookmarks means the name exists but is
+ambiguous — ask which one, or land with an explicit `ref`. Otherwise a name you already know from a
+report goes in `ref`. When there is none anywhere the work is not recorded at all; present the
+reduced menu in Step 4, whose first outcome is to name and push it:
 
 ```js
 const { commit } = await tools.vcs({
@@ -121,8 +116,8 @@ Implementation complete. What would you like to do?
 Which outcome?
 ```
 
-**No name anywhere — neither `branch` nor a name the work's last commit reported — present exactly
-these two:**
+**No name anywhere — neither `status.ref` nor a name the work's last commit reported — present
+exactly these two:**
 
 ```
 Implementation complete. Nothing names this work yet.
@@ -133,10 +128,14 @@ Implementation complete. Nothing names this work yet.
 Which outcome?
 ```
 
-The three outcomes above are for work that **has** a name: `branch` reporting one is one way to know
-that, and a `ref` the work's commit reported is the other. Only when both are absent is the work
-genuinely unnamed — presenting the reduced list to work that is merely unnamed *on the checkout*
-offers your human partner no way to merge it.
+The three outcomes above are for work that **has** a name: `status.ref` reporting one is one way to
+know that, and a `ref` the work's commit reported is the other. Only when both are absent is the
+work genuinely unnamed. Do not commit again to get a name — a second commit records a second commit;
+pass the name you already have.
+
+**What a merge moves depends on the VCS, and both are one name:** git advances the branch it merges
+into; jj advances the base checkout's own bookmark, and refuses rather than guess when that head
+carries several.
 
 Present the list exactly as written. Wait for the answer: the outcome is your human partner's
 decision, and the value you pass on is the one they gave you — never one you picked for them.
@@ -151,7 +150,7 @@ One call, with the answer you were just given and `confirm: true`:
 const { land, error } = await tools.vcs({
   verb: "land",
   outcome: "merge",              // the human's answer: merge, push, keep or discard
-  // ref: "<name>",              // the branch/bookmark from Step 2 (`status.branch` or `commit.ref`)
+  // ref: "<name>",              // the name from Step 2 (`status.ref` or `commit.ref`)
   confirm: true,                 // confirms the mutating outcomes; never pre-fill it
 })
 ```

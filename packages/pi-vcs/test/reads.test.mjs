@@ -123,6 +123,9 @@ test("changed throws when the diff timed out instead of reporting a clean checko
 });
 
 test("changed reports a diff that failed, naming the command and its exit code", async () => {
+  // Both VCSs, because the two probes fail in different ways and only one of them was pinned: an
+  // ordinary non-zero exit is not a timeout, and the message has to carry the command, the code and
+  // the VCS's own words. A git that cannot read the index (128) must not read as "nothing changed".
   const { exec } = fakeExec(jjCheckout({ [JJ_DIFF]: { code: 2, stderr: "error: unexpected argument '--name-only'" } }));
   await assert.rejects(
     () => changed(exec, "/r"),
@@ -132,6 +135,20 @@ test("changed reports a diff that failed, naming the command and its exit code",
       error.message.includes(JJ_DIFF) &&
       /exited 2/.test(error.message) &&
       /unexpected argument '--name-only'/.test(error.message),
+  );
+
+  const git = fakeExec(
+    gitCheckout({ [GIT_STATUS]: { code: 128, stderr: "fatal: index file smaller than expected" } }),
+  );
+  await assert.rejects(
+    () => changed(git.exec, "/r"),
+    (error) =>
+      error instanceof VcsError &&
+      error.verb === "changed" &&
+      error.message.includes(GIT_STATUS) &&
+      /exited 128/.test(error.message) &&
+      /index file smaller than expected/.test(error.message),
+    "a broken index is a failed read, not a clean checkout",
   );
 });
 
@@ -310,15 +327,37 @@ test("mergeBase refuses a verification that never answered instead of treating i
   );
 });
 
-test("mergeBase on jj takes the first line of the trunk revset", async () => {
-  const { exec, calls } = fakeExec(
-    jjCheckout({ [JJ_MERGE_BASE]: { code: 0, stdout: "6666666666666666666666666666666666666666\n7777777777777777777777777777777777777777\n" } }),
-  );
-  // `heads(...)` can answer with several commits; the range a caller measures against is the head,
-  // and the plan pins the first line as the answer.
-  assert.equal(await mergeBase(exec, "/r"), "6666666666666666666666666666666666666666");
+test("mergeBase on jj answers the one head of a trunk with no merge on it", async () => {
+  // A trunk nothing has merged into has exactly one head, and that commit is the base: `heads(...)`
+  // is the revset the plan pins, and one line of it is an answer, not an ambiguity.
+  const HEAD_ID = "6666666666666666666666666666666666666666";
+  const { exec, calls } = fakeExec(jjCheckout({ [JJ_MERGE_BASE]: { code: 0, stdout: `${HEAD_ID}\n` } }));
+  assert.equal(await mergeBase(exec, "/r"), HEAD_ID);
   assert.ok(lines(calls).includes(JJ_MERGE_BASE), `expected exactly ${JJ_MERGE_BASE}, got ${lines(calls).join(" | ")}`);
   assertGitReadOnly(calls);
+});
+
+test("mergeBase on jj refuses a trunk with several heads, naming every one", async () => {
+  // A merge commit on the trunk makes `heads(...)` answer with every merged head at once, and the
+  // first line is not "the" base — it is one of several, picked by an order jj never promised.
+  // Measuring against it would report a range against a commit the caller never chose, silently,
+  // so several heads is a refusal that names them: only the caller knows which line the work is
+  // based on. (The same rule `land` applies to a commit carrying several bookmarks.)
+  const first = "6666666666666666666666666666666666666666";
+  const second = "7777777777777777777777777777777777777777";
+  const { exec } = fakeExec(jjCheckout({ [JJ_MERGE_BASE]: { code: 0, stdout: `${first}\n${second}\n` } }));
+  await assert.rejects(
+    () => mergeBase(exec, "/r"),
+    (error) =>
+      error instanceof VcsError &&
+      error.verb === "mergeBase" &&
+      // Both heads, or a caller told one of them would pass the one jj printed first.
+      error.message.includes(first) &&
+      error.message.includes(second) &&
+      /2 heads/.test(error.message) &&
+      /Nothing was measured/.test(error.message),
+    "several heads must be refused, naming each one and saying nothing was measured",
+  );
 });
 
 test("mergeBase on jj throws when the revset matched nothing", async () => {

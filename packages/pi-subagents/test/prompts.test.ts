@@ -5,16 +5,16 @@ import type { AgentConfig, EnvInfo } from "../src/types.js";
 
 const env: EnvInfo = {
   vcs: "git",
-  branch: "main",
+  ref: "main",
   platform: "darwin",
 };
 
-// A colocated jj workspace: the name jj gives this checkout, and the bookmark at `@` that names
-// the work. Neither is a branch, which is why the env block must not call it one.
+// A colocated jj workspace: the name jj gives this checkout, and the bookmark that names the work.
+// Neither is a branch, which is why the env block must not call it one.
 const envJj: EnvInfo = {
   vcs: "jj",
   workspace: "default",
-  branch: "feat",
+  ref: "feat",
   platform: "linux",
 };
 
@@ -58,10 +58,10 @@ describe("buildAgentPrompt", () => {
 
   it("says so when nothing is checked out, rather than printing an empty value", () => {
     const config = getDefaultConfig("Explore");
-    const withoutBookmark = buildAgentPrompt(config, "/workspace", { ...envJj, branch: undefined });
+    const withoutBookmark = buildAgentPrompt(config, "/workspace", { ...envJj, ref: undefined });
     expect(withoutBookmark).toMatch(/^VCS: jj, workspace default, no bookmark$/m);
     // A detached git HEAD: no branch to name, and no empty `Branch:` stamp either.
-    const detached = buildAgentPrompt(config, "/workspace", { ...env, branch: undefined });
+    const detached = buildAgentPrompt(config, "/workspace", { ...env, ref: undefined });
     expect(detached).toMatch(/^VCS: git, detached HEAD$/m);
     expect(detached).not.toMatch(/^Branch:\s*$/m);
   });

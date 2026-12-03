@@ -24,6 +24,32 @@ import type { Vcs } from "./detect.ts";
  */
 export const DEFAULT_BUILD_DIR = "main";
 
+/**
+ * The fields of `expect`, as data.
+ *
+ * The interfaces below are erased at runtime and the artifact is JSON, so the *list* is what a guard
+ * can check a parsed file against — and an artifact carrying a field nobody declared is a field a
+ * second implementation silently drops. One list, used by this package's artifact guard and by
+ * whatever a consumer writes, rather than a hand-copy that drifts.
+ */
+export const EXPECT_FIELDS = ["vcs", "root", "base"] as const;
+
+/** Every field a `ShapeRecipe` may carry, as data. See {@link EXPECT_FIELDS}. */
+export const SHAPE_FIELDS = [
+  "name",
+  "buildDir",
+  "build",
+  "files",
+  "probe",
+  "expect",
+  "expectDirty",
+  "expectNotices",
+  "expectGitVisible",
+] as const;
+
+export type ShapeField = (typeof SHAPE_FIELDS)[number];
+export type ExpectField = (typeof EXPECT_FIELDS)[number];
+
 /** What the probed directory must resolve to. Paths are relative to the probe directory. */
 export interface ShapeExpectation {
   /** `"git"` or `"jj"` — the VCS that owns the directory. */
@@ -65,3 +91,23 @@ export interface ShapesArtifact {
   version: number;
   shapes: ShapeRecipe[];
 }
+
+/**
+ * The type-level half of the field lists: the interfaces and the lists must name the same set.
+ *
+ * `true` when they agree and `never` when they do not, and the exported constant below is what makes
+ * a disagreement a compile error rather than a comment nobody reads. It is checked by `tsc`, not by
+ * a test: asserting a compile-time constant at runtime would prove nothing.
+ */
+type Missing<Declared, Listed> = Exclude<Declared, Listed>;
+type Extra<Declared, Listed> = Exclude<Listed, Declared>;
+export type ShapeFieldListMatches =
+  [Missing<keyof Required<ShapeRecipe>, ShapeField>, Extra<keyof Required<ShapeRecipe>, ShapeField>] extends
+    [never, never]
+    ? true
+    : never;
+export type ExpectFieldListMatches =
+  [Missing<keyof ShapeExpectation, ExpectField>, Extra<keyof ShapeExpectation, ExpectField>] extends [never, never]
+    ? true
+    : never;
+export const FIELD_LISTS_MATCH: [ShapeFieldListMatches, ExpectFieldListMatches] = [true, true];

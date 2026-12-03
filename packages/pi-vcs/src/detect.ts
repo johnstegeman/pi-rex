@@ -74,7 +74,12 @@ const GIT_BARE_ARGV = ["rev-parse", "--is-bare-repository"];
 const GIT_BARE_READ_ARGV = ["--no-optional-locks", ...GIT_BARE_ARGV];
 
 const JJ_ROOT_ARGV = ["workspace", "root"];
-const COLOCATE_ARGV = ["git", "colocation", "enable"];
+/**
+ * The one mutating command this module runs without being asked to land or create anything:
+ * `detect` converts a non-colocated jj checkout once, and says so in `notices`. Exported because
+ * `bounded.ts` recognises it: a caller's read deadline must not cover a write.
+ */
+export const COLOCATE_ARGV = ["git", "colocation", "enable"];
 
 export async function detect(exec: Exec, where: string): Promise<VcsState> {
   const jj = await exec("jj", JJ_ROOT_ARGV, { cwd: where });

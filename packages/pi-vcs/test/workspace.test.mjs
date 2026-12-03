@@ -32,13 +32,44 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { test } from "node:test";
+import { afterEach, test } from "node:test";
 import { TIMEOUT_EXIT, VcsError, nodeExec, prune, workspaceNew, workspaceRm } from "../src/index.ts";
-import { fakeExec, lines } from "./helpers/fake-exec.mjs";
+import { fakeExec as tableExec, lines } from "./helpers/fake-exec.mjs";
+
+/**
+ * The file-wide invariant: every git invocation carries `--no-optional-locks`.
+ *
+ * In a jj checkout git is the intersection the whole package reads through, and a read that takes
+ * the index lock is a write — so the flag is not decoration, it is what makes "git is read-only
+ * here" true rather than intended. Asserted once, for every case in this file, because the
+ * per-test calls it complements were missing from half the refusal cases: a stray unbounded git
+ * call on a path that was supposed to stop early is exactly the one nobody writes an assertion for.
+ */
+const recorded = [];
+function fakeExec(table) {
+  const double = tableExec(table);
+  recorded.push(double.calls);
+  return double;
+}
+
+afterEach(() => {
+  const calls = recorded.splice(0).flat();
+  for (const call of calls) {
+    if (!call.line.startsWith("git ")) continue;
+    assert.ok(
+      call.line.startsWith("git --no-optional-locks "),
+      `git invocation must be --no-optional-locks: ${call.line}`,
+    );
+  }
+});
 
 const JJ_ROOT = "jj workspace root";
 const GIT_TOPLEVEL = "git --no-optional-locks rev-parse --show-toplevel";
-const GIT_WORKTREES = "git --no-optional-locks worktree list --porcelain";
+// Where `main` lives — every worktree of a repository shares the common git dir, whose parent is
+// the main checkout — which is the one question this module asks git about both checkouts it acts
+// on: is this the primary one (creation, on jj), and where can teardown run once the workspace it
+// removes is gone (`workspace.rm`, on git).
+const GIT_COMMON_DIR = "git --no-optional-locks rev-parse --git-common-dir";
 const GIT_STATUS = "git --no-optional-locks status --porcelain";
 // jj's own answer to "is this checkout *on* a commit, or holding a diff?" — the bookmark(s) at `@`.
 const JJ_BOOKMARK_AT = 'jj log --no-graph -r @ -T bookmarks ++ "\\n"';
@@ -50,44 +81,36 @@ const JJ_WORKSPACES = 'jj workspace list -T name ++ "\\t" ++ root ++ "\\n"';
 
 const JJ_ABSENT = { code: 1, stderr: "Error: no jj repo found" };
 
-/**
- * A `git worktree list --porcelain` body: one `worktree` line per entry, entries blank-separated.
- * The first entry is the main worktree, which is how git itself orders the list.
- */
-function worktrees(entries) {
-  return entries
-    .map((entry) => {
-      if (entry.bare) return `worktree ${entry.path}\nbare\n`;
-      const head = entry.head ?? "1111111111111111111111111111111111111111";
-      return `worktree ${entry.path}\nHEAD ${head}\nbranch refs/heads/${entry.branch ?? "main"}\n`;
-    })
-    .join("\n");
-}
-
 /** A plain git checkout at `root`, optionally holding uncommitted work. */
 function gitCheckout(root, { dirty = "" } = {}) {
   return {
     [JJ_ROOT]: JJ_ABSENT,
     [GIT_TOPLEVEL]: { code: 0, stdout: `${root}\n` },
+    // The checkout is its own main one unless a case says otherwise, so the common dir is `.git`
+    // — git's relative answer for the main worktree, resolved against the directory it ran in.
+    // Tests override this entry to describe a linked checkout, or to pin how a failed read is
+    // reported.
+    [GIT_COMMON_DIR]: { code: 0, stdout: ".git\n" },
     [GIT_STATUS]: { code: 0, stdout: dirty },
   };
 }
 
 /**
  * A jj checkout at `root`: colocated (so both probes answer the same root), clean unless `dirty`
- * says otherwise, and with git's view of the worktrees at `gitWorktrees`.
+ * says otherwise, and a workspace of the store whose primary checkout is `primary` — which is what
+ * git's common dir answers, and what decides whether this checkout may create a workspace at all.
  *
  * `bookmarks` is the other half of a jj checkout's dirty question, and it is asked only when the
  * refusal needs it: jj's `@` is a commit, so `jj diff` can report work while `@` carries a bookmark —
  * which is jj's state for "this checkout is *on* that commit" (`jj edit main`), not for a diff.
  */
-function jjCheckout(root, { dirty = "", bookmarks = "", gitWorktrees = [{ path: root }] } = {}) {
+function jjCheckout(root, { dirty = "", bookmarks = "", primary = root } = {}) {
   return {
     [JJ_ROOT]: { code: 0, stdout: `${root}\n` },
     [GIT_TOPLEVEL]: { code: 0, stdout: `${root}\n` },
     [JJ_DIFF]: { code: 0, stdout: dirty },
     [JJ_BOOKMARK_AT]: { code: 0, stdout: `${bookmarks === "" ? "" : `${bookmarks} `}\n` },
-    [GIT_WORKTREES]: { code: 0, stdout: worktrees(gitWorktrees) },
+    [GIT_COMMON_DIR]: { code: 0, stdout: `${primary}/.git\n` },
   };
 }
 
@@ -190,12 +213,8 @@ test("a git dirty source gets no jj remedy sentence", async () => {
 test("the dirty guard runs before the linked-worktree guard", async () => {
   // Both guards would fire in this shape. The order is part of the contract (Task 9 depends on it):
   // the reason a workspace is refused should be the work the caller can commit, not the shape of
-  // the checkout — and `git worktree list` is never even read.
-  const linked = jjCheckout("/w/feat", {
-    dirty: "a.ts\n",
-    bookmarks: "feat",
-    gitWorktrees: [{ path: "/w" }, { path: "/w/feat" }],
-  });
+  // the checkout — so the common-dir read that answers "is this the primary one?" never runs.
+  const linked = jjCheckout("/w/feat", { dirty: "a.ts\n", bookmarks: "feat", primary: "/w" });
   const { exec, calls } = fakeExec(linked);
 
   await assert.rejects(
@@ -203,7 +222,7 @@ test("the dirty guard runs before the linked-worktree guard", async () => {
     /refusing to create a workspace from a dirty tree/,
   );
   assert.deepEqual(
-    lines(calls).filter((line) => line === GIT_WORKTREES),
+    lines(calls).filter((line) => line === GIT_COMMON_DIR),
     [],
     "the linked-worktree probe ran before the dirty guard",
   );
@@ -231,8 +250,8 @@ test("a creation whose main-worktree read never answered is an error, never a pr
   // read as "no answer, carry on" would create a workspace that might be the two-store shape, so it
   // stops creation — with the verb the caller invoked.
   const { exec, calls } = fakeExec({
-    ...jjCheckout("/w", { gitWorktrees: [{ path: "/w" }] }),
-    [GIT_WORKTREES]: { code: TIMEOUT_EXIT },
+    ...jjCheckout("/w"),
+    [GIT_COMMON_DIR]: { code: TIMEOUT_EXIT },
   });
 
   await assert.rejects(
@@ -242,7 +261,7 @@ test("a creation whose main-worktree read never answered is an error, never a pr
       error.verb === "workspace.new" &&
       /timed out/.test(error.message) &&
       /retry/.test(error.message),
-    "an unanswered worktree-list read must stop creation",
+    "an unanswered common-dir read must stop creation",
   );
   assertNoMutation(calls);
 });
@@ -296,8 +315,9 @@ test("creates a git worktree at an explicit revision", async () => {
 
 test("a git checkout creates a worktree even when it is itself a linked one", async () => {
   // The linked-worktree refusal is jj's alone: on git, a worktree of a worktree is ordinary and
-  // correct (one repository, one store). The table has no `worktree list` entry, so a git checkout
-  // that consulted it would throw — this also pins that the guard costs git no probe.
+  // correct (one repository, one store). The probe that answers "is this the primary one?" is the
+  // jj-only one, so a git checkout spends nothing on it — asserted by the entry it does not read,
+  // because a probe that ran is not visible in a list of mutations.
   const { exec, calls } = fakeExec({
     ...gitCheckout("/w/feat"),
     "git --no-optional-locks worktree add --detach /tmp/x HEAD": { code: 0 },
@@ -305,7 +325,7 @@ test("a git checkout creates a worktree even when it is itself a linked one", as
 
   assert.equal((await workspaceNew(exec, { cwd: "/w/feat", dir: "/tmp/x", provision: false })).vcs, "git");
   assert.deepEqual(
-    lines(calls).filter((line) => line === GIT_WORKTREES),
+    lines(calls).filter((line) => line === GIT_COMMON_DIR),
     [],
     "the jj-only linked-worktree probe ran for a git checkout",
   );
@@ -352,7 +372,7 @@ test("a checkout this jj store does not list is refused as two repositories over
   // would be registered in one store while its git worktree is made from the other. Both paths are
   // named, and the caller is told where to run instead.
   const { exec, calls } = fakeExec({
-    ...jjCheckout("/w/feat", { gitWorktrees: [{ path: "/w" }, { path: "/w/feat", branch: "feat" }] }),
+    ...jjCheckout("/w/feat", { primary: "/w" }),
     [JJ_WORKSPACES]: { code: 0, stdout: "default\t/w\n" },
   });
 
@@ -376,7 +396,7 @@ test("a jj workspace of the same store may create another one", async () => {
   // w2 and w3 over one store. pi-subagents creates from whatever cwd a session stands in, so this
   // shape has to work.
   const { exec, calls } = fakeExec({
-    ...jjCheckout("/w", { gitWorktrees: [{ path: "/primary" }, { path: "/w", branch: "feat" }] }),
+    ...jjCheckout("/w", { primary: "/primary" }),
     [JJ_WORKSPACES]: { code: 0, stdout: "default\t/primary\nfeat\t/w\n" },
     "jj workspace add --colocate --name x -r @- /tmp/x": { code: 0 },
   });
@@ -490,7 +510,7 @@ test("teardown refuses uncommitted work in a jj workspace", async () => {
   // `jj workspace forget` would happily unregister a workspace holding uncommitted work and leave
   // the directory behind, so the guard has to be the module's. Nothing is forgotten.
   const { exec, calls } = fakeExec(
-    jjCheckout("/w", { dirty: " M a.ts\n", gitWorktrees: [{ path: "/w" }] }),
+    jjCheckout("/w", { dirty: " M a.ts\n" }),
   );
 
   await assert.rejects(
@@ -525,7 +545,7 @@ test("the discard override is the only way past the teardown guard", async () =>
   await assert.rejects(() => workspaceRm(refused.exec, "/w"), /uncommitted/);
 
   const discarded = fakeExec({
-    ...jjCheckout("/w", { dirty: "a.ts\n", gitWorktrees: [{ path: "/primary" }, { path: "/w" }] }),
+    ...jjCheckout("/w", { dirty: "a.ts\n", primary: "/primary" }),
     [JJ_WORKSPACES]: { code: 0, stdout: "default\t/primary\nw\t/w\n" },
     "jj workspace forget w": {},
   });
@@ -535,10 +555,11 @@ test("the discard override is the only way past the teardown guard", async () =>
 
 test("a teardown whose main-worktree read never answered is an error, never a removal", async () => {
   // Teardown runs git from the main worktree because the removed directory stops existing; a
-  // timed-out read leaves no such directory, so nothing is removed — and it says so.
+  // timed-out read of the common dir leaves no such directory, so nothing is removed — and it
+  // says so.
   const { exec, calls } = fakeExec({
     ...gitCheckout("/w"),
-    [GIT_WORKTREES]: { code: TIMEOUT_EXIT },
+    [GIT_COMMON_DIR]: { code: TIMEOUT_EXIT },
   });
 
   await assert.rejects(
@@ -548,7 +569,7 @@ test("a teardown whose main-worktree read never answered is an error, never a re
       error.verb === "workspace.rm" &&
       /timed out/.test(error.message) &&
       /retry/.test(error.message),
-    "an unanswered worktree-list read must stop teardown",
+    "an unanswered common-dir read must stop teardown",
   );
   assertNoMutation(calls);
 });
@@ -602,7 +623,7 @@ test("a workspace named through a symlinked prefix is the same workspace", async
     return;
   }
   const { exec, calls } = fakeExec({
-    ...jjCheckout(realpathSync(real), { gitWorktrees: [{ path: realpathSync(real) }] }),
+    ...jjCheckout(realpathSync(real)),
     [JJ_WORKSPACES]: { code: 0, stdout: `default\t${realpathSync(real)}\n` },
     "jj workspace forget default": { code: 0 },
   });
@@ -624,7 +645,7 @@ test("removing a jj workspace forgets it before the directory goes", async () =>
   // `rmSync` is what the module uses; if it never runs, the parent cleanup removes the tree.
   let existedWhenForgotten;
   const table = {
-    ...jjCheckout(dir, { gitWorktrees: [{ path: "/primary" }, { path: dir, branch: "feat" }] }),
+    ...jjCheckout(dir, { primary: "/primary" }),
     [JJ_WORKSPACES]: { code: 0, stdout: `default\t/primary\nfeat\t${dir}\n` },
     get "jj workspace forget feat"() {
       existedWhenForgotten = existsSync(dir);
@@ -644,8 +665,9 @@ test("removing a jj workspace forgets it before the directory goes", async () =>
 
 test("removing a git worktree removes it with --force, then prunes", async () => {
   const table = {
+    // `/w` is a linked worktree of the repository whose main checkout is `/primary`.
     ...gitCheckout("/w"),
-    [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/primary" }, { path: "/w" }]) },
+    [GIT_COMMON_DIR]: { code: 0, stdout: "/primary/.git\n" },
     "git --no-optional-locks worktree remove --force /w": { code: 0 },
     "git --no-optional-locks worktree prune": { code: 0 },
   };
@@ -673,7 +695,7 @@ test("teardown stops when jj cannot name the workspace", async () => {
   // that does not contain this root is an error, and the directory is left alone.
   const dir = mkdtempSync(join(tmpdir(), "pi-vcs-workspace-rm-"));
   const { exec, calls } = fakeExec({
-    ...jjCheckout(dir, { gitWorktrees: [{ path: "/primary" }, { path: dir }] }),
+    ...jjCheckout(dir, { primary: "/primary" }),
     [JJ_WORKSPACES]: { code: 0, stdout: "default\t/primary\n" },
   });
   try {
@@ -742,7 +764,9 @@ function createThenTeardown(dir, extra) {
       state.created = true;
       return { code: 0 };
     },
-    [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/main" }, { path: dir }]) },
+    // The copy is a linked worktree of the repository whose main checkout is `/main`, which is
+    // where the failed provisioning's teardown runs from.
+    [GIT_COMMON_DIR]: { code: 0, stdout: "/main/.git\n" },
     [`git --no-optional-locks worktree remove --force ${dir}`]: { code: 0 },
     "git --no-optional-locks worktree prune": { code: 0 },
     "npm ci": extra.install,

@@ -90,20 +90,33 @@ const GIT_WORKTREES = "git --no-optional-locks worktree list --porcelain";
 const GIT_STATUS = "git --no-optional-locks status --porcelain";
 const GIT_BRANCH = "git --no-optional-locks symbolic-ref --short HEAD";
 const GIT_BARE = "git --no-optional-locks rev-parse --is-bare-repository";
+const GIT_COMMON_DIR = "git --no-optional-locks rev-parse --git-common-dir";
 const JJ_COLOCATE = "jj git colocation enable";
 const JJ_WORKSPACES = 'jj workspace list -T name ++ "\\t" ++ root ++ "\\n"';
 const JJ_DIFF = "jj diff --from @- --to @ --name-only";
-const JJ_BOOKMARKS = 'jj log --no-graph -r @ -T bookmarks ++ "\\n"';
+// One revision's three facts, as pi-vcs asks for them: `commit_id ++ " " ++ empty ++ " " ++ bookmarks`.
+const jjFacts = (rev: string) =>
+  `jj log --no-graph -r ${rev} -T commit_id ++ " " ++ empty ++ " " ++ bookmarks ++ "\\n"`;
+const AT_ID = "a".repeat(40);
 
-/** A colocated jj workspace at `/w`: jj answers both probes, and names the workspace `default`. */
-function jjTable(bookmarks: string): Answers {
+/**
+ * A colocated jj workspace at `/w`: jj answers both probes, and names the workspace `default`.
+ *
+ * `names` is the bookmark the work carries, or "" for a checkout whose work has none. The commit at
+ * `@` is not empty in the named case on purpose: naming the empty working copy is the other shape
+ * (`jj edit main`), and status must answer both.
+ */
+function jjTable(names: string): Answers {
   return {
     [JJ_ROOT]: { code: 0, stdout: "/w\n" },
     [GIT_TOPLEVEL]: { code: 0, stdout: "/w\n" },
     [JJ_WORKSPACES]: { code: 0, stdout: "default\t/w\n" },
     [GIT_WORKTREES]: { code: 0, stdout: "worktree /w\nHEAD 1111111\nbranch refs/heads/main\n" },
+    // Where `main` lives: the jj checkout is the primary workspace, so its own common git dir is
+    // the answer — status asks this of a colocated jj checkout too.
+    [GIT_COMMON_DIR]: { code: 0, stdout: "/w/.git\n" },
     [JJ_DIFF]: { code: 0, stdout: "" },
-    [JJ_BOOKMARKS]: { code: 0, stdout: bookmarks },
+    [jjFacts("@")]: { code: 0, stdout: `${AT_ID} false${names === "" ? "" : ` ${names}`}\n` },
   };
 }
 
@@ -113,6 +126,7 @@ function gitTable(branch: { code: number; stdout?: string; stderr?: string }): A
     [JJ_ROOT]: { code: 1, stderr: "Error: no jj repo found" },
     [GIT_TOPLEVEL]: { code: 0, stdout: "/g\n" },
     [GIT_WORKTREES]: { code: 0, stdout: "worktree /g\nHEAD 1111111\nbranch refs/heads/main\n" },
+    [GIT_COMMON_DIR]: { code: 0, stdout: ".git\n" },
     [GIT_STATUS]: { code: 0, stdout: "" },
     [GIT_BRANCH]: branch,
   };
@@ -140,16 +154,16 @@ it.skipIf(JJ !== undefined)("SKIP: jj not installed — the real-jj env test did
 
 describe("detectEnv", () => {
   it("maps a jj status to the workspace name and the bookmark at @", async () => {
-    const { pi } = scriptedPi(jjTable("feat\n"));
+    const { pi } = scriptedPi(jjTable("feat"));
 
     const env = await detectEnv(pi, "/w");
 
     // A jj developer has no branch; what names their work is the workspace and the bookmark.
-    expect(env).toEqual({ vcs: "jj", workspace: "default", branch: "feat", platform: process.platform });
+    expect(env).toEqual({ vcs: "jj", workspace: "default", ref: "feat", platform: process.platform });
   });
 
   it("omits the bookmark when the jj workspace has none", async () => {
-    const { pi } = scriptedPi(jjTable("\n"));
+    const { pi } = scriptedPi(jjTable(""));
 
     const env = await detectEnv(pi, "/w");
 
@@ -162,7 +176,7 @@ describe("detectEnv", () => {
 
     const env = await detectEnv(pi, "/g");
 
-    expect(env).toEqual({ vcs: "git", branch: "main", platform: process.platform });
+    expect(env).toEqual({ vcs: "git", ref: "main", platform: process.platform });
   });
 
   it("omits the branch when git has none to name (detached HEAD)", async () => {
@@ -214,12 +228,14 @@ describe("detectEnv", () => {
       [JJ_COLOCATE]: { code: 0, stdout: "Workspace is now colocated with Git\n" },
       [JJ_WORKSPACES]: { code: 0, stdout: "default\t/w\n" },
       [GIT_WORKTREES]: { code: 0, stdout: "worktree /w\n" },
+      [GIT_COMMON_DIR]: { code: 0, stdout: "/w/.git\n" },
       [JJ_DIFF]: { code: 0, stdout: "" },
-      [JJ_BOOKMARKS]: { code: 0, stdout: "feat\n" },
+      [jjFacts("@")]: { code: 0, stdout: `${AT_ID} false feat\n` },
     });
 
     const env = await detectEnv(pi, "/w");
 
+    expect(env.ref).toBe("feat");
     expect(env.notices).toEqual(["colocated /w with git (jj git colocation enable)"]);
     expect(describeCheckout(env)).toBe("VCS: jj, workspace default, bookmark feat");
   });
@@ -270,7 +286,7 @@ describe("detectEnv", () => {
   it("bounds every read it issues", async () => {
     // The two probes this replaced passed `{ timeout: 5000 }`. `status` issues five or six
     // subprocesses, and an unbounded one hangs a spawn with no way to tell.
-    const { pi, calls } = scriptedPi(jjTable("feat\n"));
+    const { pi, calls } = scriptedPi(jjTable("feat"));
 
     await detectEnv(pi, "/w");
 
@@ -293,7 +309,7 @@ describe("detectEnv", () => {
       const env = await detectEnv(realPi(), tmpDir);
 
       expect(env.vcs).toBe("git");
-      expect(env.branch).toBe("test-branch");
+      expect(env.ref).toBe("test-branch");
       expect(env.platform).toBe(process.platform);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
@@ -323,7 +339,7 @@ describe("detectEnv", () => {
 
       expect(env.vcs).toBe("jj");
       expect(env.workspace).toBe("default");
-      expect(env.branch).toBe("feat-0qhx");
+      expect(env.ref).toBe("feat-0qhx");
       expect(env.platform).toBe(process.platform);
       expect(describeCheckout(env)).toBe("VCS: jj, workspace default, bookmark feat-0qhx");
     } finally {

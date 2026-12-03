@@ -26,7 +26,14 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_BUILD_DIR, land, nodeExec, status } from "../src/index.ts";
+import {
+  DEFAULT_BUILD_DIR,
+  EXPECT_FIELDS,
+  SHAPE_FIELDS,
+  land,
+  nodeExec,
+  status,
+} from "../src/index.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const artifactPath = join(here, "..", "fixtures", "vcs-shapes.json");
@@ -35,27 +42,16 @@ const artifactText = readFileSync(artifactPath, "utf8");
 const artifact = JSON.parse(artifactText);
 
 /**
- * The fields a shape may carry. The artifact is a contract with another repository, so a field the
- * interface does not declare is a field a second implementation would silently ignore — the runner
- * asserts the two cannot drift, because the interface itself is erased at runtime.
+ * The shape names the contract promises. A consumer pins these names, so they are asserted, not
+ * assumed — the *fields* are `shapes.ts`'s exported lists, not a copy beside them: the interfaces are
+ * erased at runtime, so a hand-copy here is the one thing that would silently drift from the type.
  */
-const SHAPE_FIELDS = [
-  "name",
-  "buildDir",
-  "build",
-  "files",
-  "probe",
-  "expect",
-  "expectDirty",
-  "expectNotices",
-  "expectGitVisible",
-];
-
-/** The shapes the contract promises. A consumer pins these names, so they are asserted, not assumed. */
 const REQUIRED_SHAPES = [
   "plain-git",
   "linked-git-worktree",
   "git-with-untracked",
+  "git-wrapper-main",
+  "git-bare-with-siblings",
   "jj-colocated",
   "jj-workspace",
   "jj-non-colocated",
@@ -84,6 +80,25 @@ async function probeJj() {
     : { available: true, version: `${match[1]}.${match[2]}`, major: Number(match[1]), minor: Number(match[2]) };
 }
 
+/**
+ * The directories one recipe creates beside its build directory — the `../x` paths it *authors*.
+ *
+ * `probe` and the build argv, never `expect`: an expectation is allowed to name the build directory
+ * (`linked-git-worktree`'s base *is* `../main`, the main checkout), while a path the recipe itself
+ * creates cannot be the directory the recipe is already building in — `git worktree add ../feat` from
+ * a shape built in `feat` would find its own tree there. Only one segment is read: the container rule
+ * says a recipe that writes outside its build directory writes to a sibling of it.
+ */
+function siblingsOf(shape) {
+  const names = new Set();
+  for (const path of [shape.probe, ...shape.build.flat()]) {
+    if (typeof path !== "string") continue;
+    const match = /^(?:\.\.\/)+([^/]+)$/.exec(path);
+    if (match !== null) names.add(match[1]);
+  }
+  return [...names];
+}
+
 /** Run one recipe's commands, in order, in `dir`. A failure names the shape and the command. */
 async function build(shape, dir) {
   for (const argv of shape.build) {
@@ -101,8 +116,12 @@ async function build(shape, dir) {
   }
 }
 
-test("the artifact declares the six shapes with relative, machine-neutral expectations", () => {
-  assert.equal(artifact.version, 1, "vcs-shapes.json is version 1");
+test("the artifact declares the eight shapes with relative, machine-neutral expectations", () => {
+  // Version 2 adds the two shapes a consumer could not build from version 1 — the `<root>/main`
+  // wrapper and this repository's own bare-repository-with-siblings layout. The *format* did not
+  // change, so a version-1 consumer parses this file; what it must not do is claim to have verified
+  // shapes it cannot build.
+  assert.equal(artifact.version, 2, "vcs-shapes.json is version 2");
   assert.deepEqual(
     artifact.shapes.map((shape) => shape.name).sort(),
     [...REQUIRED_SHAPES].sort(),
@@ -117,6 +136,11 @@ test("the artifact declares the six shapes with relative, machine-neutral expect
       );
     }
     assert.ok(["git", "jj"].includes(shape.expect?.vcs), `${shape.name}: expect.vcs is git or jj`);
+    for (const key of Object.keys(shape.expect ?? {})) {
+      // Inside `expect` as well as at the top level: a key a second implementation does not know is
+      // an expectation nothing checks, which reads as coverage.
+      assert.ok(EXPECT_FIELDS.includes(key), `${shape.name}: expect.${key} is not a ShapeExpectation field`);
+    }
     for (const key of ["root", "base"]) {
       const value = shape.expect?.[key];
       assert.equal(typeof value, "string", `${shape.name}: expect.${key} is a path`);
@@ -130,6 +154,14 @@ test("the artifact declares the six shapes with relative, machine-neutral expect
       assert.equal(typeof shape.buildDir, "string", `${shape.name}: buildDir is a directory name`);
       assert.equal(isAbsolute(shape.buildDir), false, `${shape.name}: buildDir is relative`);
       assert.doesNotMatch(shape.buildDir, /\//, `${shape.name}: buildDir is one directory name`);
+      // `.` and `..` name the temporary parent and its parent: building there puts the shape's tree
+      // where every other shape's parent is, and the recipe would collide with itself.
+      assert.ok(![".", ".."].includes(shape.buildDir), `${shape.name}: buildDir is a new directory`);
+      // And it may not be a directory the recipe itself creates beside it — `../feat` for a shape
+      // built in `feat` is the same path twice, and the second command finds the first one's tree.
+      for (const sibling of siblingsOf(shape)) {
+        assert.notEqual(sibling, shape.buildDir, `${shape.name}: buildDir collides with ../${sibling}`);
+      }
     }
     if (shape.expect.base !== ".") {
       // A base outside the build directory is a sibling of it, so the shape must name the directory
@@ -184,13 +216,15 @@ for (const shape of artifact.shapes) {
     // Pinned on every shape, not only on the dirty one: a clean recipe that reports dirty would
     // break the teardown refusal this field exists for, and nothing else here would notice.
     assert.equal(actual.dirty, shape.expectDirty ?? false, `${shape.name}: dirty`);
-    if (shape.expectNotices !== undefined) {
-      assert.equal(
-        actual.notices.length,
-        shape.expectNotices,
-        `${shape.name}: expected ${shape.expectNotices} notice(s), got ${JSON.stringify(actual.notices)}`,
-      );
-    }
+    // Pinned on every shape, the way `dirty` is: a clean recipe that converts something — or that
+    // starts converting a repository nobody asked it to touch — would otherwise pass every assertion
+    // here while telling a later consumer about a mutation it never declared. A shape that expects a
+    // notice says how many; every other shape expects none.
+    assert.equal(
+      actual.notices.length,
+      shape.expectNotices ?? 0,
+      `${shape.name}: expected ${shape.expectNotices ?? 0} notice(s), got ${JSON.stringify(actual.notices)}`,
+    );
     if (shape.expectGitVisible === true) {
       // After detection has done whatever conversion the shape needs, git must resolve the same
       // root — every later git read in a jj checkout is stood on this.

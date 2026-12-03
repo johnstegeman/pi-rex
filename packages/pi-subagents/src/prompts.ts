@@ -141,7 +141,7 @@ ${envBlock}`;
  *
  * Three cases, and the reason each is spelled out rather than templated: "VCS: git, branch main"
  * names a branch a git developer has; a jj developer has no branch, so the line names what jj
- * does have — the workspace they are in and the bookmark at `@`; and a directory that is no
+ * does have — the workspace they are in, and the bookmark the work carries; and a directory that is no
  * checkout says exactly that, instead of asserting a git repository that is not there.
  *
  * A value the VCS could not name is stated as absent ("no bookmark", "detached HEAD") rather than
@@ -152,9 +152,9 @@ ${envBlock}`;
  * nothing here can issue a VCS command.
  */
 export function describeCheckout(env: EnvInfo): string {
-  if (env.vcs === "git") return `VCS: git, ${env.branch === undefined ? "detached HEAD" : `branch ${env.branch}`}`;
+  if (env.vcs === "git") return `VCS: git, ${env.ref === undefined ? "detached HEAD" : `branch ${env.ref}`}`;
   if (env.vcs === "jj") {
-    const bookmark = env.branch === undefined ? "no bookmark" : `bookmark ${env.branch}`;
+    const bookmark = env.ref === undefined ? "no bookmark" : `bookmark ${env.ref}`;
     const workspace = env.workspace === undefined ? "" : `workspace ${env.workspace}, `;
     return `VCS: jj, ${workspace}${bookmark}`;
   }

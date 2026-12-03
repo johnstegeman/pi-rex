@@ -226,3 +226,108 @@ test("an install that hits its timeout is reported as the existing 124 failure",
       error instanceof VcsError && /npm ci in \. failed/.test(error.message) && /exited 124/.test(error.message),
   );
 });
+
+// ---------------------------------------------------------------------------------------------
+// Narrowing the run: one package, one budget, and a way to stop
+//
+// The whole-tree walk is five sequential cold installs in this repo, and a copy made for one gate
+// needs one of them. The three knobs below are what a caller uses to say so; none of them changes
+// what the default walk does.
+// ---------------------------------------------------------------------------------------------
+
+test("scoped to a package: the workspace root and that package, and nothing else", async (t) => {
+  const root = tree(t, {
+    "package.json": "{}",
+    "package-lock.json": "",
+    "packages/a/package.json": "{}",
+    "packages/a/package-lock.json": "",
+    "packages/b/package.json": "{}",
+    "packages/b/package-lock.json": "",
+  });
+  const { exec, calls } = fakeExec({ "npm ci": {} });
+
+  const done = await provisionWorkspace(exec, root, { packageDir: "packages/b" });
+
+  assert.deepEqual(where(calls), [
+    { line: "npm ci", cwd: root },
+    { line: "npm ci", cwd: join(root, "packages/b") },
+  ]);
+  assert.deepEqual(done, ["npm ci in .", "npm ci in packages/b"]);
+});
+
+test("scoped to a package with no lockfile is a refusal, not an empty provision", async (t) => {
+  // A copy scoped to a package that has nothing to install would come back "provisioned with
+  // nothing" — which reads as a complete answer. The caller named a gate; there is no lockfile for
+  // it to run against, and that is worth stopping for.
+  const root = tree(t, { "package.json": "{}", "package-lock.json": "", "packages/b/package.json": "{}" });
+  const { exec, calls } = fakeExec({ "npm ci": {} });
+
+  await assert.rejects(
+    () => provisionWorkspace(exec, root, { packageDir: "packages/b" }),
+    (error) =>
+      error instanceof VcsError && error.verb === "workspace.new" && /packages\/b/.test(error.message),
+  );
+  assert.deepEqual(lines(calls), []);
+});
+
+test("scoped to a directory outside the copy is refused", async (t) => {
+  const root = tree(t, { "package.json": "{}", "package-lock.json": "" });
+  const { exec, calls } = fakeExec({ "npm ci": {} });
+
+  await assert.rejects(
+    () => provisionWorkspace(exec, root, { packageDir: "../elsewhere" }),
+    (error) => error instanceof VcsError && /not inside the copy/.test(error.message),
+  );
+  assert.deepEqual(lines(calls), [], "nothing outside the copy may be installed into");
+});
+
+test("a cancelled run stops between installs, and says the copy is not provisioned", async (t) => {
+  const root = tree(t, {
+    "package-lock.json": "",
+    "package.json": "{}",
+    "packages/a/package-lock.json": "",
+    "packages/a/package.json": "{}",
+    "packages/b/package-lock.json": "",
+    "packages/b/package.json": "{}",
+  });
+  const { exec, calls } = fakeExec({ "npm ci": {} });
+  let installs = 0;
+
+  await assert.rejects(
+    () =>
+      provisionWorkspace(exec, root, {
+        // Cancelled as soon as the first install has run: the loop must notice before the second.
+        cancelled: () => installs++ > 0,
+      }),
+    (error) =>
+      error instanceof VcsError &&
+      /cancelled between installs/.test(error.message) &&
+      /not provisioned/.test(error.message),
+  );
+  assert.equal(calls.length, 1, `only the first install may run: ${lines(calls).join(" | ")}`);
+});
+
+test("one budget for the whole run, and each install gets what is left of it", async (t) => {
+  // The aggregate bound is the caller's, not per install: five cold installs at fifteen minutes
+  // each is seventy-five minutes of a held pool slot, which is what provisioning with no budget
+  // means.
+  const root = tree(t, {
+    "package-lock.json": "",
+    "package.json": "{}",
+    "packages/a/package-lock.json": "",
+    "packages/a/package.json": "{}",
+  });
+  const { exec, calls } = fakeExec({ "npm ci": {} });
+
+  await provisionWorkspace(exec, root, { budgetMs: 60_000 });
+
+  assert.equal(calls.length, 2);
+  for (const call of calls) {
+    assert.ok(call.timeoutMs > 0 && call.timeoutMs <= 60_000, `bounded by the budget: ${call.timeoutMs}`);
+  }
+  // And the per-install bound still caps it: a budget larger than 15 minutes does not raise any
+  // single install's bound.
+  const large = fakeExec({ "npm ci": {} });
+  await provisionWorkspace(large.exec, root, { budgetMs: 60 * 60 * 1000 });
+  assert.equal(large.calls[0].timeoutMs, 15 * 60 * 1000);
+});

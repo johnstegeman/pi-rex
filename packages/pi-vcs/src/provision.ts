@@ -29,9 +29,23 @@
  * install is not a workspace anyone should be handed, and the error names the command, the
  * directory in the copy (and its absolute path) and the install's own *first* line — never the
  * usage dump that follows it, which is what made this failure twenty-five lines long.
+ *
+ * Three things a caller may narrow, because the whole-tree walk is the wrong size for two of the
+ * three callers this has:
+ *   - **`packageDir`** installs the workspace root and that one package, not every nested one. A
+ *     copy made for a known gate needs the package that gate runs in; in a five-package repository
+ *     the walk is five sequential cold installs, and four of them are for packages nothing will
+ *     run. The directory must be inside the copy — a path outside it is a refusal, not a walk of
+ *     somebody else's tree.
+ *   - **`budgetMs`** is one deadline for the whole run, and each install is given what is left of
+ *     it (never more than the per-install bound). Without a budget every install gets the full
+ *     15 minutes, which is the behaviour this has always had.
+ *   - **`cancelled`** is asked between installs, so an aborted session stops at an install
+ *     boundary instead of finishing a walk nobody is waiting for. A cancelled run throws: a partial
+ *     install list returned as a result would read as a provisioned copy.
  */
 import { readdirSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { VcsError } from "./errors.ts";
 import { TIMEOUT_EXIT, type Exec, type ExecResult } from "./exec.ts";
 
@@ -75,6 +89,25 @@ const MANIFEST = "package.json";
  */
 const INSTALL_TIMEOUT_MS = 15 * 60 * 1000;
 
+/**
+ * How a caller narrows the run: which package, how long, and whether to keep going.
+ *
+ * All three are optional, and the whole-tree walk with a fresh per-install bound is what happens
+ * when none is given — that is what the isolation skill's copy wants (a human will run whatever
+ * gate they like in it).
+ */
+export interface ProvisionOptions {
+  /**
+   * The package whose gate will run in this copy, inside `dir`: the workspace root and this
+   * directory are installed, and nothing else is walked.
+   */
+  packageDir?: string;
+  /** One deadline for the whole run; each install gets what is left of it. */
+  budgetMs?: number;
+  /** Asked between installs: `true` stops the run before the next one starts. */
+  cancelled?: () => boolean;
+}
+
 /** One directory to install in, and how it is named in the answer. */
 interface Install {
   dir: string;
@@ -90,14 +123,27 @@ interface Install {
  * a complete answer rather than a failure. A non-zero exit throws instead of returning a partial
  * list, so a caller never mistakes a half-installed copy for a provisioned one.
  */
-export async function provisionWorkspace(exec: Exec, dir: string): Promise<string[]> {
+export async function provisionWorkspace(
+  exec: Exec,
+  dir: string,
+  opts: ProvisionOptions = {},
+): Promise<string[]> {
   const root = resolve(dir);
+  const deadline = opts.budgetMs === undefined ? undefined : Date.now() + opts.budgetMs;
   const installed: string[] = [];
-  for (const install of plan(root)) {
+  for (const install of plan(root, opts.packageDir)) {
+    if (opts.cancelled?.() === true) {
+      throw new VcsError(
+        `provisioning ${root} was cancelled between installs: ` +
+          `${installed.length === 0 ? "no install had run" : `it stopped after ${installed.join(", ")}`}, ` +
+          "so the copy is not provisioned — nothing else was installed",
+        "workspace.new",
+      );
+    }
     const label = install.argv.slice(0, 2).join(" ");
     const result = await exec(install.argv[0], install.argv.slice(1), {
       cwd: install.dir,
-      timeoutMs: INSTALL_TIMEOUT_MS,
+      timeoutMs: timeoutFor(deadline),
     });
     if (result.code !== 0) {
       // Both paths, on purpose: the relative one matches the answer's own vocabulary ("npm ci in
@@ -112,8 +158,23 @@ export async function provisionWorkspace(exec: Exec, dir: string): Promise<strin
   return installed;
 }
 
-/** Every directory in `root` that has an install to run, sorted by relative path. */
-function plan(root: string): Install[] {
+/**
+ * What each install is allowed: the per-install bound, or what is left of the run's budget when that
+ * is shorter. A budget already spent leaves 1 ms rather than 0 — a zero or negative timeout is not
+ * "no time", it is a command killed before it starts, and the failure it reports would blame the
+ * installer rather than the budget.
+ */
+function timeoutFor(deadline: number | undefined): number {
+  if (deadline === undefined) return INSTALL_TIMEOUT_MS;
+  return Math.max(1, Math.min(INSTALL_TIMEOUT_MS, deadline - Date.now()));
+}
+
+/**
+ * Every directory in `root` that has an install to run, sorted by relative path — or, with
+ * `packageDir`, just the root and that one directory.
+ */
+function plan(root: string, packageDir?: string): Install[] {
+  if (packageDir !== undefined) return scopedPlan(root, packageDir);
   const installs: Install[] = [];
   collect(root, root, installs);
   // The walk is already depth-first in sorted name order, but a name order and a full path order
@@ -121,6 +182,48 @@ function plan(root: string): Install[] {
   // what makes the reported order a property of the tree rather than of the traversal.
   installs.sort((a, b) => (a.relative < b.relative ? -1 : a.relative > b.relative ? 1 : 0));
   return installs;
+}
+
+/**
+ * The two directories a package-scoped copy installs: its root, and the package the caller named.
+ *
+ * Named rather than walked, so the answer says which two and a misspelt directory is a refusal that
+ * lists what the copy holds. `packageDir` is resolved against the copy, and a path that resolves
+ * outside it is refused: provisioning somebody else's tree from a copy's settings would install
+ * dependencies into a checkout this run was never given.
+ */
+function scopedPlan(root: string, packageDir: string): Install[] {
+  const dir = resolve(root, packageDir);
+  const within = relative(root, dir);
+  if (within === "") return onlyInstall(root, root);
+  if (within.startsWith("..") || isAbsolute(within)) {
+    throw new VcsError(
+      `refusing to provision ${dir}: it is not inside the copy at ${root}. A scoped provision ` +
+        "installs the copy's root and one package inside it; nothing was installed",
+      "workspace.new",
+    );
+  }
+  const installs = onlyInstall(root, root);
+  const nested = onlyInstall(root, dir);
+  if (nested.length === 0) {
+    throw new VcsError(
+      `there is no lockfile to install in ${within} (${dir}), so a copy scoped to it would be ` +
+        "provisioned with nothing; nothing was installed",
+      "workspace.new",
+    );
+  }
+  return [...installs, ...nested];
+}
+
+/** The install for one directory, if it has one — by the same lockfile table the walk uses. */
+function onlyInstall(root: string, dir: string): Install[] {
+  const files = new Set(
+    readdirSync(dir, { withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => entry.name),
+  );
+  const argv = installFor(files);
+  return argv === undefined ? [] : [{ dir, relative: relative(root, dir) || ".", argv }];
 }
 
 function collect(dir: string, root: string, into: Install[]): void {

@@ -23,13 +23,24 @@ builds something that is not the shape.
 
 1. **Each shape gets its own empty temporary parent** — `mkdtemp` or equivalent, one per shape.
 2. **Create the build directory inside that parent and run `build` there.** The directory is the
-   shape's `buildDir`, or `main` when the shape does not declare one. Every argument in `build`,
-   every path in `files` and `probe`, and the working directory of every command are relative to
-   the build directory.
+   shape's `buildDir`, or `main` when the shape does not declare one. Every command runs **in** that
+   directory, and every path the recipe writes — `files` keys, `probe`, the `../x` arguments a
+   sibling recipe creates — is relative to it.
 3. **Shapes never share a parent.** `linked-git-worktree` and `jj-workspace` both write `../feat` —
    a path *outside* the build directory — so a shared parent makes the second shape's
    `git worktree add` collide with the first one's directory, and building straight in
    `mkdtempSync(...)` writes to one `<tmp>/feat` shared by the whole machine.
+
+`git-bare-with-siblings` declares `"buildDir": "seed"` for the same reason: it builds a commit in
+`seed`, clones it bare into the sibling `../repo`, and adds the sibling worktree `../feat` the shape
+then probes — this repository's own layout, where the main checkout is a **bare** repository beside
+every feature checkout.
+
+`git-wrapper-main` is the other shape a version-1 consumer could not build: the repository is the
+build directory and the checkout in use is nested at `<build>/main`, so the probe is `.` and the
+base it must report is `./main` (rule 2 of the `base` resolution below). It reports `dirty: true`
+because that nested checkout is an untracked directory of the outer repository — the layout's own
+consequence, and what makes the wrapper's `status` honest about it.
 
 Those two shapes declare `"buildDir": "main"`, which is why `expect.base: "../main"` resolves to the
 main checkout: from the probe directory (`../feat` inside the parent), `..` is the parent and
@@ -84,7 +95,7 @@ environment variable or setting changes the answer.
 
 | state | how it looks | result |
 | --- | --- | --- |
-| plain git | `git rev-parse --show-toplevel` answers, jj does not | `vcs: "git"`, no notice |
+| plain git | `git --no-optional-locks rev-parse --show-toplevel` answers, jj does not | `vcs: "git"`, no notice |
 | colocated jj | both answer, and with the same root | `vcs: "jj"`, no notice |
 | non-colocated jj | `jj workspace root` answers, git sees no repository at all | `vcs: "jj"`, **exactly one** notice |
 
@@ -104,11 +115,17 @@ registrations); git is read-only there and every git command is spelled
 - `root` is the **absolute** checkout root: jj's workspace root, or git's toplevel.
 - `base` is a **directory**, never a revision: where `main` lives, so a caller can compare work
   against it. Resolution order:
-  1. the **main worktree of the common git dir** — the **first** entry of `git worktree list
-     --porcelain`, which carries a `bare` line when that main worktree is a bare repository (git
-     emits no other marker; position is the signal). In a jj checkout the primary workspace is that
-     main worktree, so a secondary workspace — `jj-workspace` — is based on the primary, never on
-     itself, exactly as a linked git worktree is (`linked-git-worktree`);
+  1. the **main worktree of the common git dir** — `git --no-optional-locks rev-parse
+     --git-common-dir`, whose parent is the main checkout (or, when that path's basename is not
+     `.git`, the path itself, which is how a repository whose git dir *is* the repository answers).
+     Never a position in `git worktree list --porcelain`: that order is not a contract, and a
+     repository with no `bare` entry read positionally makes the base the copy being worked in. In
+     a jj checkout the primary workspace is that main worktree, so a secondary workspace —
+     `jj-workspace` — is based on the primary, never on itself, exactly as a linked git worktree
+     is (`linked-git-worktree`). A jj checkout git does not see (a jj repo nested inside a git
+     repo, the one shape detection reports as not colocated) resolves no main checkout at all:
+     git's answer there belongs to the enclosing repository, so the base falls through to rule 2
+     and never leaves the checkout;
   2. a directory at `<root>/main`, or a jj workspace named `main` — the wrapper layout, where the
      repository is the parent and the checkout is `<root>/main`;
   3. otherwise `root` itself, which is the plain-git, `jj-colocated` and `jj-non-colocated` answer.
@@ -125,9 +142,9 @@ A revision for a range never comes from `base`; it comes from the VCS's own merg
 (git `merge-base`, jj's equivalent revset). `base` names a directory so that both repositories can
 agree on it without agreeing on how ranges are computed.
 
-The result also carries `worktree` (the jj workspace name, or the git root path) and, when one
-resolves, `branch`. Those are local to this repository's consumers and are not part of the shared
-contract.
+The result also carries `worktree` (the jj workspace name, or the git root path) and, when the work
+has a single name, `ref` — the git branch that is checked out, or the jj bookmark the work carries.
+Those are local to this repository's consumers and are not part of the shared contract.
 
 ## Names
 
@@ -137,6 +154,12 @@ both VCSs: it works in a colocated jj checkout, and it is stricter than jj's own
 a name git accepts is a name both accept.
 
 ## Versions
+
+**The artifact version is `2`.** Version 2 adds `git-wrapper-main` and `git-bare-with-siblings` —
+the two shapes version 1 described in prose and no consumer could build — and changes nothing else:
+the field names, the recipe format and every expectation in version 1 are unchanged, so a consumer
+that pins version 1 reads this file with the same parser. What a version-1 consumer must not do is
+tell its human it has verified shapes it has not built; the bump is the signal to add them.
 
 jj **0.47** or newer. `jj git colocation enable` and its idempotence, and workspace creation with
 `--colocate`, are what the three states and the `jj-workspace` recipe rely on. An older jj, or a
