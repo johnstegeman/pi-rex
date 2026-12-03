@@ -26,17 +26,17 @@
  * working copy is then replaced by an empty commit on it, which is jj's "this checkout is on main"
  * state. Neither VCS rewrites a commit, so the id an implementer's `commit` reported stays valid.
  *
- * **A fold advances the base's own names, and only those — on the heads a fold produced.** Easy to
- * say and hard to get right: jj has no notion of a current bookmark (`jj help -k bookmarks`: "There
- * is currently no concept of an active/current/checked-out bookmark"), so "which bookmark is this
- * checkout on" is not a question jj answers. What the fold can do is leave the question unasked for
- * every head *it* made — a fold is a *merge*, so the head it lands on carries no item's bookmark at
- * all (see `JJ_FOLD_ARGV`), and the names read off that head are the base's own. Two limits belong in
- * the same breath, because a reader who believes the stronger claim will get the fold wrong twice:
- * the guarantee is about heads a fold made (a head a *human* prepared can carry any name they
- * chose), and a fold moves **every** bookmark that sits on the head — git moves the one branch it is
- * asked to merge into. That difference is what `advancing` is: all of them, named one by one in the
- * result, rather than a single branch implied by git's command line.
+ * **A fold advances one name: the base checkout's own.** git advances the single branch it merges
+ * into. jj has no notion of a current bookmark (`jj help -k bookmarks`: "There is currently no
+ * concept of an active/current/checked-out bookmark"), so "which bookmark is this checkout on" is
+ * not a question jj answers — and a head can carry several names, which is why nothing here moves
+ * them all: dragging a `wip` or an earlier item's name along is a side effect nobody asked for.
+ * What the fold can rely on is that a head *it* made carries only the base's names, because a fold
+ * is a *merge* and an item's bookmark therefore never lands on the head a later fold reads (see
+ * `JJ_FOLD_ARGV`); and when that head carries more than one name anyway, which one is the base's
+ * own is a choice the verb refuses to make (`advancingNames`). That is the one place the two VCSs
+ * differ, and it differs only in what it refuses: git merges the branch it is told to, jj moves the
+ * base's one name (or stops and asks), and neither rewrites a commit.
  *
  * **git mutates only in a git checkout.** Every write goes through `mutate`, so a jj checkout never
  * runs a mutating git command: its fold is `jj new`, its push is `jj git push`. That is the package's
@@ -149,18 +149,80 @@ const JJ_FOLD_ARGV = (ref: string, destination: string): string[] => ["new", des
  */
 const JJ_FOLLOW_ARGV = ["new"];
 /**
- * `jj log -r @ -T 'commit_id ++ " " ++ conflict'`: the fold commit and whether it records a
- * conflict — asked **between** the fold and the bookmark advance.
+ * `jj log -r <rev> -T 'commit_id ++ " " ++ conflict'`: one commit, and whether it records a conflict.
  *
+ * Asked in the two places where a conflict is knowable before it is expensive: the fold commit,
+ * **between** the fold and the bookmark advance, and the commit a push is about to publish.
  * `jj new <base> <ref>` records a conflicting merge in the tree and exits **0**, so `mutate` cannot
- * see it and the fold's own result cannot tell a conflict from a clean merge. Ask jj instead: on jj
- * 0.47.1 the two-item shape (both editing one line) prints `(conflict)` in `jj new`'s own output,
- * exits 0, and answers `true` here.
+ * see it and the fold's own result cannot tell a conflict from a clean merge; this read is jj's own
+ * answer for the same question. On 0.47.1 the two-item shape (both editing one line) prints
+ * `(conflict)` in `jj new`'s output, exits 0, and answers `true` here.
  */
-const JJ_FOLD_STATE_ARGV = ["log", "--no-graph", "-r", "@", "-T", 'commit_id ++ " " ++ conflict ++ "\\n"'];
-/** `jj resolve --list -r @`: the conflicted paths of the fold commit, one per line. */
-const JJ_CONFLICT_PATHS_ARGV = ["resolve", "--list", "-r", "@"];
+const JJ_CONFLICT_STATE_ARGV = (rev: string): string[] => [
+  "log",
+  "--no-graph",
+  "-r",
+  rev,
+  "-T",
+  'commit_id ++ " " ++ conflict ++ "\\n"',
+];
+/** `jj resolve --list -r <rev>`: the conflicted paths of one commit, one per line. */
+const JJ_CONFLICT_PATHS_ARGV = (rev: string): string[] => ["resolve", "--list", "-r", rev];
 const JJ_PUSH_ARGV = (ref: string): string[] => ["git", "push", "-b", ref];
+
+/**
+ * Refuse to publish a commit that carries unresolved conflicts.
+ *
+ * A conflict belongs to the commit in jj, not to a working copy, so a bookmark can name one and
+ * `jj git push` reports it at the far end — after the human said "push", in a message about a
+ * remote. The fact is one read away here, and the refusal can name the paths and both ways out.
+ */
+async function assertPublishable(exec: Exec, root: string, published: string): Promise<void> {
+  const state = await readOrFail(exec, "jj", root, JJ_CONFLICT_STATE_ARGV(published), {
+    verb: "land",
+    consequence: `whether ${published} holds conflicts in ${root} could not be read`,
+    stopped: "land stopped rather than push a commit it could not inspect",
+  });
+  const fields = state.stdout.trim().split(/\s+/).filter((field) => field !== "");
+  const [id, conflict] = fields;
+  if (fields.length !== 2 || !COMMIT_ID.test(id) || (conflict !== "true" && conflict !== "false")) {
+    throw new VcsError(
+      `${["jj", ...JJ_CONFLICT_STATE_ARGV(published)].join(" ")} answered ` +
+        `${JSON.stringify(state.stdout)} in ${root}, which is not a commit id and whether it holds ` +
+        "a conflict; land stopped rather than push a commit it could not inspect",
+      "land",
+    );
+  }
+  if (conflict === "false") return;
+  const paths = await conflictedPaths(exec, root, published);
+  throw new VcsError(
+    `land push: ${published} (${id}) in ${root} holds unresolved conflicts — ${paths}. A push would ` +
+      "either publish them or be refused by the remote, so nothing was pushed: resolve the listed " +
+      `paths in ${root} (\`jj resolve <path>\`) and push again, or abandon the work ` +
+      `(\`jj abandon ${published}\`) and push nothing`,
+    "land",
+  );
+}
+
+/**
+ * The one name a fold advances: the base checkout's own bookmark.
+ *
+ * git advances the single branch it merges into. jj has no notion of a current bookmark, so a head
+ * a human prepared can carry several names, and moving all of them advances names nobody asked
+ * about — a `wip`, a backup, an earlier item's. What a fold must move is the name that makes `main`
+ * contain the work; when the head carries more than one, which one that is is a choice this verb
+ * cannot make, so it is refused rather than picked.
+ */
+function advancingNames(facts: CommitFacts, base: string, destination: string): string[] {
+  if (facts.names.length <= 1) return facts.names;
+  throw new VcsError(
+    `land merge: the commit the base checkout at ${base} is on (${destination}) carries ` +
+      `${facts.names.length} bookmarks — ${facts.names.join(", ")} — and a fold advances one name, ` +
+      "the base's own; which one that is is a choice this verb cannot make. Nothing was folded: " +
+      `leave the name this work should land under on ${destination} and land again`,
+    "land",
+  );
+}
 
 
 /**
@@ -320,7 +382,14 @@ export async function land(exec: Exec, opts: LandOptions): Promise<string> {
         );
       }
       await assertJjLands(exec, state.base, folded, base);
-      const advancing = (await commitFacts(exec, state.base, base.destination, "land")).names;
+      // Read before anything mutates, so a failed read is a refusal rather than a half-done fold,
+      // and narrowed to the base's own single name: the fold moves what makes `main` contain the
+      // work, never every name that happens to sit on the head it lands on.
+      const advancing = advancingNames(
+        await commitFacts(exec, state.base, base.destination, "land"),
+        state.base,
+        base.destination,
+      );
       await mutate(exec, {
         vcs: "jj",
         root: state.base,
@@ -367,6 +436,10 @@ export async function land(exec: Exec, opts: LandOptions): Promise<string> {
 
     case "push": {
       const published = named(ref ?? state.ref, "push", opts.where, state.vcs, state.notices);
+      // jj only: a conflict lives in the commit there, so a bookmark can name one and the push
+      // discovers it at the far end of the flow. git has nothing to publish in that state — it
+      // cannot commit with unresolved conflicts, so the same refusal would be dead code.
+      if (state.vcs === "jj") await assertPublishable(exec, state.root, published);
       const argv = state.vcs === "git" ? GIT_PUSH_ARGV(published) : JJ_PUSH_ARGV(published);
       await mutate(exec, {
         vcs: state.vcs,
@@ -622,7 +695,7 @@ async function assertFoldClean(
   advancing: string[],
   destination: string,
 ): Promise<void> {
-  const state = await readOrFail(exec, "jj", base, JJ_FOLD_STATE_ARGV, {
+  const state = await readOrFail(exec, "jj", base, JJ_CONFLICT_STATE_ARGV("@"), {
     verb: "land",
     consequence: `the fold commit ${folded} produced in ${base} could not be read`,
     stopped:
@@ -633,7 +706,7 @@ async function assertFoldClean(
   const [id, conflict] = fields;
   if (fields.length !== 2 || !COMMIT_ID.test(id) || (conflict !== "true" && conflict !== "false")) {
     throw new VcsError(
-      `${["jj", ...JJ_FOLD_STATE_ARGV].join(" ")} answered ${JSON.stringify(state.stdout)} in ` +
+      `${["jj", ...JJ_CONFLICT_STATE_ARGV("@")].join(" ")} answered ${JSON.stringify(state.stdout)} in ` +
         `${base}, which is not a commit id and whether it holds a conflict; land stopped rather ` +
         "than move a bookmark onto a commit it could not inspect — no bookmark has moved",
       "land",
@@ -641,17 +714,17 @@ async function assertFoldClean(
   }
   if (conflict === "false") return;
   throw new VcsError(
-    JJ_FOLD_CONFLICT(folded, id, base, await conflictedPaths(exec, base), advancing, destination),
+    JJ_FOLD_CONFLICT(folded, id, base, await conflictedPaths(exec, base, "@"), advancing, destination),
     "land",
   );
 }
 
 /** `jj resolve --list -r @`'s paths, for the refusal in `assertFoldClean`. */
-async function conflictedPaths(exec: Exec, base: string): Promise<string> {
-  const result = await readOrFail(exec, "jj", base, JJ_CONFLICT_PATHS_ARGV, {
+async function conflictedPaths(exec: Exec, base: string, rev: string): Promise<string> {
+  const result = await readOrFail(exec, "jj", base, JJ_CONFLICT_PATHS_ARGV(rev), {
     verb: "land",
-    consequence: `the conflicted paths of the fold commit in ${base} could not be listed`,
-    stopped: "land stopped rather than report a conflict it could not name — no bookmark has moved",
+    consequence: `the conflicted paths of ${rev} in ${base} could not be listed`,
+    stopped: "land stopped rather than report a conflict it could not name — nothing was landed",
   });
   // jj pads the path and then describes the conflict (`a.txt    2-sided conflict`), so the path is
   // what precedes the padding. A line without it is kept whole: a path is never worth losing.

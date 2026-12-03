@@ -21,7 +21,7 @@ import { mkdtempSync, realpathSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { land } from "../src/index.ts";
+import { VcsError, land } from "../src/index.ts";
 import { fakeExec, lines } from "./helpers/fake-exec.mjs";
 
 const JJ_ROOT = "jj workspace root";
@@ -41,6 +41,14 @@ const jjInHistory = (tip, destination) => `jj log --no-graph -r ${tip} & ::${des
 
 const FOLD_ID = "9".repeat(40);
 const JJ_FOLD_STATE = 'jj log --no-graph -r @ -T commit_id ++ " " ++ conflict ++ "\\n"';
+// `land push` asks the commit it is about to publish whether it holds conflicts, so a conflicted
+// bookmark is refused in the copy rather than at the remote.
+const jjConflictState = (rev, { id = WORK_ID, conflict = "false" } = {}) => ({
+  [`jj log --no-graph -r ${rev} -T commit_id ++ " " ++ conflict ++ "\\n"`]: {
+    code: 0,
+    stdout: `${id} ${conflict}\n`,
+  },
+});
 const JJ_CONFLICT_PATHS = "jj resolve --list -r @";
 
 const GIT_TOPLEVEL = "git --no-optional-locks rev-parse --show-toplevel";
@@ -779,7 +787,7 @@ test("push on git pushes the named ref with an upstream, and on jj pushes the bo
   // `ref` is passed, so nothing is read to name the work — but `status` still reads the copy, and the
   // base it is based on, so both directories answer.
   const jj = routedExec({
-    "/w": jjCopyRoutes({ "jj git push -b pi-agent-abc": {} }),
+    "/w": jjCopyRoutes({ "jj git push -b pi-agent-abc": {}, ...jjConflictState("pi-agent-abc") }),
     "/main": jjBase("feat-x"),
   });
   const jjSummary = await land(jj.exec, { where: "/w", outcome: "push", ref: "pi-agent-abc", confirm: true });
@@ -791,7 +799,7 @@ test("push on git pushes the named ref with an upstream, and on jj pushes the bo
 test("push on jj publishes the bookmark the commit set, when ref is absent", async () => {
   // Same fallback as merge, and for the same reason: `commit` puts the bookmark at `@-`.
   const { exec, calls } = routedExec({
-    "/w": jjCopyRoutes({ "jj git push -b feat-x": {} }),
+    "/w": jjCopyRoutes({ "jj git push -b feat-x": {}, ...jjConflictState("feat-x") }),
     "/main": jjBase("feat-x"),
   });
   const summary = await land(exec, { where: "/w", outcome: "push", confirm: true });
@@ -805,12 +813,63 @@ test("push is not refused by work in progress in the base checkout", async () =>
   // which is why the name comparison reads the base's commit through `baseOnCommit`, not through
   // `foldBase`. A push routed through the fold's read would start refusing for no reason.
   const { exec, calls } = routedExec({
-    "/w": jjCopyRoutes({ "jj git push -b feat-x": {} }),
+    "/w": jjCopyRoutes({ "jj git push -b feat-x": {}, ...jjConflictState("feat-x") }),
     "/main": jjBase("feat-x", { at: BASE_AT, destination: BASE_HEAD, atEmpty: false, atBookmarks: "" }),
   });
   const summary = await land(exec, { where: "/w", outcome: "push", confirm: true });
   assert.deepEqual(lines(calls).filter((line) => line.startsWith("jj git push")), ["jj git push -b feat-x"]);
   assert.match(summary, /feat-x/);
+});
+
+test("push on jj refuses a conflicted bookmark, naming the paths and both ways out", async () => {
+  // A conflict belongs to the commit in jj, not to a working copy, so a bookmark can name one. The
+  // remote would find out for us — after the human said "push" — so the copy answers first.
+  const { exec, calls } = routedExec({
+    "/w": jjCopyRoutes({
+      ...jjConflictState("feat-x", { conflict: "true" }),
+      "jj resolve --list -r feat-x": { code: 0, stdout: "src/a.ts  2-sided conflict\n" },
+    }),
+    "/main": jjBase("feat-x"),
+  });
+  await assert.rejects(
+    () => land(exec, { where: "/w", outcome: "push", confirm: true }),
+    (error) =>
+      error instanceof VcsError &&
+      error.verb === "land" &&
+      /src\/a\.ts/.test(error.message) &&
+      /jj resolve/.test(error.message) &&
+      /jj abandon/.test(error.message),
+    "a conflicted bookmark must be refused here, with the paths and both ways out",
+  );
+  assert.deepEqual(
+    lines(calls).filter((line) => line.startsWith("jj git push")),
+    [],
+    "a refused push must publish nothing",
+  );
+});
+
+test("a fold advances one name, and refuses a base head carrying several", async () => {
+  // git advances the one branch it merges into; jj has no current bookmark, so moving every name on
+  // the base's head would advance names nobody asked about. Which one is the base's own is not this
+  // verb's choice, so several names is a refusal — and it happens before anything mutates.
+  const { exec, calls } = routedExec({
+    "/w": jjCopyRoutes(),
+    "/main": jjBase("feat-x", { bookmarks: "main wip" }),
+  });
+  await assert.rejects(
+    () => land(exec, { where: "/w", outcome: "merge", confirm: true }),
+    (error) =>
+      error instanceof VcsError &&
+      error.verb === "land" &&
+      /2 bookmarks/.test(error.message) &&
+      /main, wip/.test(error.message),
+    "an ambiguous advance must be refused, naming every name it found",
+  );
+  assert.deepEqual(
+    lines(calls).filter((line) => /^(jj new|jj bookmark set)/.test(line)),
+    [],
+    "a refusal must fold nothing and move no name",
+  );
 });
 
 test("push refuses when nothing names the work", async () => {

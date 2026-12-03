@@ -74,11 +74,10 @@ the branch this checkout already has checked out is refused, because that merge 
 would otherwise report success.
 
 **`ref` absent:** the work has no name, so `merge` and `push` have nothing to name and neither will
-guess. Two things can be true, and `status` distinguishes them for you: a name you already know from
-a report is passed as `ref` (do **not** commit again — a second commit records a second commit), and
-a `notice` saying the commit carries several bookmarks means the name exists but is ambiguous, so
-ask which one. When neither applies the work is not recorded at all; present the reduced menu in
-Step 4, whose first outcome is to name and push it:
+guess. A `notice` saying the commit carries several bookmarks means the name exists but is
+ambiguous — ask which one, or land with an explicit `ref`. Otherwise a name you already know from a
+report goes in `ref`. When there is none anywhere the work is not recorded at all; present the
+reduced menu in Step 4, whose first outcome is to name and push it:
 
 ```js
 const { commit } = await tools.vcs({
@@ -117,8 +116,8 @@ Implementation complete. What would you like to do?
 Which outcome?
 ```
 
-**No name anywhere — neither `branch` nor a name the work's last commit reported — present exactly
-these two:**
+**No name anywhere — neither `status.ref` nor a name the work's last commit reported — present
+exactly these two:**
 
 ```
 Implementation complete. Nothing names this work yet.
@@ -129,10 +128,14 @@ Implementation complete. Nothing names this work yet.
 Which outcome?
 ```
 
-The three outcomes above are for work that **has** a name: `branch` reporting one is one way to know
-that, and a `ref` the work's commit reported is the other. Only when both are absent is the work
-genuinely unnamed — presenting the reduced list to work that is merely unnamed *on the checkout*
-offers your human partner no way to merge it.
+The three outcomes above are for work that **has** a name: `status.ref` reporting one is one way to
+know that, and a `ref` the work's commit reported is the other. Only when both are absent is the
+work genuinely unnamed. Do not commit again to get a name — a second commit records a second commit;
+pass the name you already have.
+
+**What a merge moves depends on the VCS, and both are one name:** git advances the branch it merges
+into; jj advances the base checkout's own bookmark, and refuses rather than guess when that head
+carries several.
 
 Present the list exactly as written. Wait for the answer: the outcome is your human partner's
 decision, and the value you pass on is the one they gave you — never one you picked for them.
