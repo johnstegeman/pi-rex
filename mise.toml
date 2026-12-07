@@ -2,7 +2,11 @@ min_version = "2026.12.2"
 
 [tools]
 # The runtime, and the npm the gate installs with. Minor-pinned; mise.lock holds the patch.
-node = "22"
+# node 24 bundles npm 11; node 22 bundles npm 10, whose resolver crashes on this workspace
+# graph ("Cannot read properties of null (reading 'edgesOut')") when the lock is refreshed
+# or a dependency is added - work that would be impossible for a maintainer on exactly the
+# toolchain this repo chose. pi's own engines is >=22.19.0, so the host allows 24.
+node = "24"
 # The floor scripts/ci/no-vcs-writes.test.mjs regenerates its jj verb list from.
 jj = "0.47.1"
 # The workflow linter. jactionlint is the maintained fork of actionlint; mise warns that the

@@ -16,7 +16,7 @@ const read = (path) => readFileSync(join(REPO, path), 'utf8');
 
 test('mise pins exactly the tools the loop runs, and nothing else', () => {
   const pins = toolPins(read('mise.toml'));
-  assert.deepEqual(pins, { node: '22', jj: '0.47.1', jactionlint: '2.7.0', shellcheck: '0.11.0' });
+  assert.deepEqual(pins, { node: '24', jj: '0.47.1', jactionlint: '2.7.0', shellcheck: '0.11.0' });
   for (const [name, version] of Object.entries(pins)) {
     assert.notEqual(version, 'latest', name + ' must be pinned, not "latest"');
   }
