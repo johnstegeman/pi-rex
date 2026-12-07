@@ -20,14 +20,13 @@
 // its own line can say so; `diagnose` only ever sees facts somebody established.
 //
 // Freshness is the tree's own record of what it was installed from: `node_modules/.package-lock.json`
-// is the copy npm writes there at the end of an install, so comparing it with `package-lock.json`
-// byte for byte is the answer the `[deps.npm]` provider already gives. Mtimes came first and were
-// wrong in the direction that loops: a rewrite of the lock that changes no content — every no-op
-// `--package-lock-only` — made doctor say "older than package-lock.json — run: mise run setup"
-// while the provider's hash said fresh, so setup installed nothing and doctor said it again.
-// Only when that record is absent is the mtime comparison the heuristic it used to be — `node_modules`
-// older than `package-lock.json` means the lock changed after the last install, and a false
-// positive there costs one `mise run setup`.
+// is the copy npm writes there at the end of an install, and comparing it with `package-lock.json` is
+// the same question `[deps.npm]` asks — see `treeMatchesLock` for why the comparison is entry by
+// entry rather than byte for byte. Mtimes came first and were wrong in the direction that loops: a
+// rewrite of the lock that changed no content — every no-op `--package-lock-only` — made doctor say
+// "older than package-lock.json — run: mise run setup" while the provider's hash said fresh, so
+// setup installed nothing and doctor said it again. Only when that record is absent is the mtime
+// comparison the heuristic it used to be, and a false positive there costs one `mise run setup`.
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -201,9 +200,8 @@ export function interpretListing(result) {
 }
 
 function miseListing(repo) {
-  return interpretListing(
-    spawnSync(miseBinary(), ['ls', '--current', '--json'], { cwd: repo, encoding: 'utf8' }),
-  );
+  const result = spawnSync(miseBinary(), ['ls', '--current', '--json'], { cwd: repo, encoding: 'utf8' });
+  return interpretListing(result);
 }
 
 /**

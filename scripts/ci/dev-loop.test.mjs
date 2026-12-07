@@ -186,7 +186,6 @@ const runBlocks = (yaml) => {
     blocks.push(body.join('\n').trim());
   }
   return blocks.filter((block) => block !== '');
-  return blocks.filter((block) => block !== '');
 };
 
 // One job of the workflow, from its two-space key to the next line dedented to a key or the file

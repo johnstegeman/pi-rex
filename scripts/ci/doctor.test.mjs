@@ -5,9 +5,9 @@
 // mise that cannot be asked at all) are exactly the ones this machine cannot be put into, and a
 // doctor whose advice was only ever tried on a healthy laptop is advice nobody has read.
 //
-// The one exception is `treeMatchesLock`, whose subject *is* two files on disk: it compares the
-// committed lock with the tree's own record byte for byte, so its case writes those two files in a
-// temp directory.
+// The one exception is `treeMatchesLock`, whose subject *is* two files on disk: it compares what the
+// tree holds with what the committed lock names, so its case writes those two files in a temp
+// directory.
 //
 // Each expectation is one line a developer can paste. A finding without a command is a
 // complaint, so every case asserts the whole line, em dash included: the advice is the
