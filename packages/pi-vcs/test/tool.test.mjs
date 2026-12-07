@@ -23,6 +23,7 @@ import { basename, join } from "node:path";
 import { test } from "node:test";
 import { VCS_VERBS, registerVcsTool } from "../src/tool.ts";
 import { fakeExec, lines } from "./helpers/fake-exec.mjs";
+import { withNeutralCwd } from "./helpers/neutral-cwd.mjs";
 
 const JJ_ROOT = "jj workspace root";
 const GIT_TOPLEVEL = "git --no-optional-locks rev-parse --show-toplevel";
@@ -482,19 +483,28 @@ test("a path a verb cannot work without is refused before any command runs", asy
 });
 
 test("a where that is not a usable string falls back to the current directory", async () => {
-  const cwds = [];
-  const tools = [];
-  const exec = async (cmd, argv, opts) => {
-    const key = [cmd, ...argv].join(" ");
-    cwds.push(opts?.cwd);
-    if (key === JJ_ROOT) return { code: 1 };
-    if (key === GIT_TOPLEVEL) return { code: 0, stdout: "/r\n" };
-    throw new Error("unexpected command: " + key);
-  };
-  registerVcsTool({ registerTool: (tool) => tools.push(tool), exec });
-  // A model can send any JSON for an optional string; neither a non-string nor "" is a usable
-  // directory, and neither may reach exec as one.
-  await tools[0].execute("call-1", { verb: "detect", where: 42 });
-  await tools[0].execute("call-2", { verb: "detect", where: "" });
-  assert.deepEqual(cwds, [process.cwd(), process.cwd(), process.cwd(), process.cwd()]);
+  // The current directory is lent by the helper rather than inherited: an absent `where` has to
+  // mean "here", and it is detection — not the test — that asks the filesystem whether "here"
+  // holds a `.jj`. Run this suite from a jj checkout, as in this repo's own workspace, and the
+  // inherited directory answers that question with a checkout the fixture never described, so
+  // the second probe of each call never runs and the four calls below become two. The helper
+  // lends a fresh empty temp directory, so the assertion is about the fallback and not about
+  // which checkout the machine happens to run the suite in.
+  await withNeutralCwd(async () => {
+    const cwds = [];
+    const tools = [];
+    const exec = async (cmd, argv, opts) => {
+      const key = [cmd, ...argv].join(" ");
+      cwds.push(opts?.cwd);
+      if (key === JJ_ROOT) return { code: 1 };
+      if (key === GIT_TOPLEVEL) return { code: 0, stdout: "/r\n" };
+      throw new Error("unexpected command: " + key);
+    };
+    registerVcsTool({ registerTool: (tool) => tools.push(tool), exec });
+    // A model can send any JSON for an optional string; neither a non-string nor "" is a usable
+    // directory, and neither may reach exec as one.
+    await tools[0].execute("call-1", { verb: "detect", where: 42 });
+    await tools[0].execute("call-2", { verb: "detect", where: "" });
+    assert.deepEqual(cwds, [process.cwd(), process.cwd(), process.cwd(), process.cwd()]);
+  });
 });

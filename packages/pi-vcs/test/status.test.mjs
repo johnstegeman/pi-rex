@@ -25,6 +25,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { TIMEOUT_EXIT, VcsError, status } from "../src/index.ts";
 import { fakeExec, lines } from "./helpers/fake-exec.mjs";
+import { withNeutralCwd } from "./helpers/neutral-cwd.mjs";
 
 const JJ_ROOT = "jj workspace root";
 const GIT_TOPLEVEL = "git --no-optional-locks rev-parse --show-toplevel";
@@ -648,16 +649,24 @@ test("a jj diff that fails is an error naming the command and its exit code", as
 });
 
 test("status defaults to the current directory", async () => {
-  const { exec, calls } = fakeExec({
-    [JJ_ROOT]: JJ_ABSENT,
-    [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
-    [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/r" }]) },
-    [GIT_COMMON_DIR]: { code: 0, stdout: ".git\n" },
-    [GIT_STATUS]: { code: 0, stdout: "" },
-    [GIT_BRANCH]: { code: 0, stdout: "main\n" },
+  // The current directory is lent by the helper rather than inherited: an absent `where` has to
+  // mean "here", and it is detection — not the test — that asks the filesystem whether "here"
+  // holds a `.jj`. Run this suite from a jj checkout, as in this repo's own workspace, and the
+  // inherited directory answers that question with a checkout the fixture never described. The
+  // helper lends a fresh empty temp directory, so the assertion is about the default and not
+  // about which checkout the machine happens to run the suite in.
+  await withNeutralCwd(async () => {
+    const { exec, calls } = fakeExec({
+      [JJ_ROOT]: JJ_ABSENT,
+      [GIT_TOPLEVEL]: { code: 0, stdout: "/r\n" },
+      [GIT_WORKTREES]: { code: 0, stdout: worktrees([{ path: "/r" }]) },
+      [GIT_COMMON_DIR]: { code: 0, stdout: ".git\n" },
+      [GIT_STATUS]: { code: 0, stdout: "" },
+      [GIT_BRANCH]: { code: 0, stdout: "main\n" },
+    });
+    assert.equal((await status(exec)).root, "/r");
+    assert.equal(calls[0].cwd, process.cwd());
   });
-  assert.equal((await status(exec)).root, "/r");
-  assert.equal(calls[0].cwd, process.cwd());
 });
 
 // ---------------------------------------------------------------------------------------------
