@@ -8,7 +8,7 @@ in-tree, directly, like every other package in the repo.
 There is **no upstream sync**: no `git subtree`, no nightly
 `.github/workflows/sync-pi-subagents.yml`, no `bot/update-pi-subagents` branch, and no
 "do not hand-edit" rule. Changes are made here like any other package, and the package's
-own gate (`cd packages/pi-subagents && npm run check`) is the authority.
+own gate (`mise run pkg pi-subagents check`) is the authority.
 
 This file is the divergence record: what this repository changed from
 `tintinweb/pi-subagents`. It exists so a reader comparing this copy against upstream can
@@ -463,7 +463,7 @@ declare exactly that floor. This copy declares it too:
 ```
 
 Only `package.json` is affected — no `package-lock.json` churn, since `engines` is not a
-dependency edge and `npm ci` still satisfies the lockfile unchanged. There is no in-code
+dependency edge and a frozen install still satisfies the lockfile unchanged. There is no in-code
 marker, for the same reason Divergence 1 gives: a JSON manifest has nowhere to carry one,
 and the change is visible in the diff.
 

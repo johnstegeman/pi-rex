@@ -2,7 +2,7 @@
 
 Forked from [tintinweb/pi-subagents](https://github.com/tintinweb/pi-subagents) and heavily
 modified here. This repository owns the package; upstream versions no longer apply. See
-[Docs/pi-subagents-local-patch.md](../../docs/pi-subagents-local-patch.md) for what changed.
+[docs/pi-subagents-local-patch.md](../../docs/pi-subagents-local-patch.md) for what changed.
 
 A [pi](https://pi.dev) extension that brings **Claude Code-style autonomous sub-agents and workflow orchestration** to pi. Spawn specialized agents that run in isolated sessions — each with its own tools, system prompt, model, and thinking level. Run them in the background (the default) or block on them, steer them mid-run, resume completed sessions, and define your own custom agent types. When the orchestration shouldn't be improvised, hand a deterministic JavaScript script to the `SubagentWorkflow` tool — `agent()`, `parallel()`, `pipeline()` — and scripts written for Claude Code's `Workflow` tool run here unchanged.
 
@@ -48,7 +48,7 @@ Or load this package directly for development:
 pi -e ./src/index.ts
 ```
 
-This package requires pi **0.84.0 or newer**: the [`SubagentWorkflow`](#subagentworkflow) tool builds on `constrainedSampling` (pi 0.82.0) and pi-tui's `stripTerminalSequences` (0.84.0). The `peerDependencies` range declares it, so npm flags an older pi at install time.
+This package requires pi **0.99.0 or newer**: this fork is ported to `@earendil-works/*` 0.99.1, and the `peerDependencies` ranges for `@earendil-works/pi-coding-agent`, `pi-ai` and `pi-tui` declare `>=0.99.0`, so an older host is rejected at install time rather than failing later. (It also builds on `constrainedSampling`, pi 0.82.0, and pi-tui's `stripTerminalSequences`, 0.84.0 — both covered by that floor.)
 
 ### Other hosts
 
@@ -968,7 +968,7 @@ This is useful for creating agents that inherit extension tools but should not h
 ## Architecture
 
 ```
-docs/                 # Long-form guides (shipped to npm; README links out to them)
+docs/                 # Long-form guides (shipped with the package; README links out to them)
   workflows.md        # SubagentWorkflow: writing, editing, saving and re-running scripts
   rpc.md              # Cross-extension integration: pi.events, subagents:rpc:*, manager registry
 examples/

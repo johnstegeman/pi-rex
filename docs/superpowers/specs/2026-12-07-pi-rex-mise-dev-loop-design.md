@@ -367,3 +367,25 @@ machine ever appears, that is the moment to add one.
   workspace glob changes.
 - The `doctor` message wording, and whether the `bd`/`pi` advisories print on every run or
   only when missing.
+
+## Superseded during execution
+
+This document is the plan, and it is history. Four of its choices were corrected while it was
+executed, so a reader taking commands or task definitions from it will build the wrong thing.
+`mise.toml` is the authority for all four:
+
+1. **`setup`** is not `run = "mise deps install"` (§`The task surface`): it carries no `run` at
+   all and relies on `[deps.npm] auto = true` with `depends_post = ["doctor"]`, so the install
+   is the provider's, from the root lockfile.
+2. **`check`** is not the gate inlined as one sequential script: it delegates to `mise run
+   guards` and then runs `node scripts/ci/package-gate.mjs --all`, so there is one list of
+   guards that a new guard cannot be missed from.
+3. **`pkg`** resolves to `npm --prefix packages/<name> run <script>` (forwarding a trailing
+   argument), not `npm --workspace <name> run <script>` — the same question this document
+   leaves open at its end, closed on the `--prefix` side.
+4. **`tasks:docs`** reaches mise through `${MISE_INSTALLS_DIR}/bin` on `PATH`, not through
+   `$__MISE_ORIG_PATH`, which is unset outside an activated shell.
+
+Two smaller drifts, for the same reason: the pinned workflow linter is `jactionlint` (2.7.0,
+with `shellcheck` 0.11.0 beside it) rather than `actionlint`, and `node` is pinned to `24`.
+Read `mise.toml`, not this file, for what the loop runs.

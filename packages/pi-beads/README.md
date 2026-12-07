@@ -282,7 +282,7 @@ npm carries an older `pi-beads` package by a different author, depending on the 
 
 ## Development
 
-There is no build step. `npm test` runs six lightweight `node:assert` suites:
+There is no build step. `mise run test:package pi-beads` runs six lightweight `node:assert` suites:
 `test/pi-beads.test.mjs` (every tool's `bd` argv construction and the
 `beads:changed` emit in single-repo and umbrella modes against a fixture `bd`
 binary), `test/cost-tracking.test.mjs` (the cost-attribution handler),

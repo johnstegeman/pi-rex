@@ -409,11 +409,11 @@ pi-superpowers-plus/
 ## Development
 
 ```bash
-npm install
-npm test        # biome check . + test/ scripts + SDD script tests
+mise install && mise run setup              # the workspace tree from the root lockfile
+mise run test:package pi-superpowers-plus   # biome check . + test/ scripts + SDD script tests
 ```
 
-No compiled code ships — the package is markdown skills, agent templates, and plain `.mjs` extensions. `npm test` runs `biome check .` plus the node test scripts under `test/` and the SDD script tests.
+No compiled code ships — the package is markdown skills, agent templates, and plain `.mjs` extensions. `mise run test:package pi-superpowers-plus` runs `biome check .` plus the node test scripts under `test/` and the SDD script tests; `mise run check` from the repo root runs that and every other package's gate.
 
 ## Attribution
 

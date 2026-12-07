@@ -21,9 +21,11 @@ This is what makes the repo a repo rather than four folders that happen to share
 - **Doctrine is executable.** Every rule the skills state has a test that pins it (the skills
   contract, the agent-dispatch guard, the widget/formula coupling), so the prose cannot rot
   away from the code.
-- **Deterministic and gated.** Committed lockfiles, `npm ci`, never `npx`, and a package gate
-  that runs every package's declared `check`/`typecheck`/`test` — a package whose suite
-  nobody runs is a bug.
+- **Deterministic and gated.** One committed root lockfile, from which `mise` installs the whole
+  workspace, and one gate — `mise run check` — that runs every
+  package's declared `check`/`typecheck`/`test`: a package whose suite nobody runs is a bug. The
+  workflow linter is pinned the same way (`jactionlint` 2.7.0, with `shellcheck` 0.11.0 beside it),
+  so a workflow cannot lint clean only on the one machine that happened to install the tool.
 
 ## The packages
 
@@ -31,7 +33,7 @@ This is what makes the repo a repo rather than four folders that happen to share
 |---|---|---|
 | `packages/codemode-bootstrap` | `pi-codemode-bootstrap` | Activates pi's `codemode` tool in every session, including nested/subagent ones; everything codemode-exposed depends on it being loaded first. |
 | `packages/pi-beads` | `@abix5/pi-beads` | The `beads_*` tools over the `bd` CLI, a once-per-segment lean prime, the bundled `beads` skill, and per-molecule cost tracking. |
-| `packages/pi-subagents` | `@tintinweb/pi-subagents` | `Agent`, `get_subagent_result`, `steer_subagent`, `SubagentWorkflow`; agent types and templates; Rex-pane execution; worktree isolation. |
+| `packages/pi-subagents` | `pi-subagents` | `Agent`, `get_subagent_result`, `steer_subagent`, `SubagentWorkflow`; agent types and templates; Rex-pane execution; isolated workspace copies. |
 | `packages/pi-superpowers-plus` | `pi-superpowers-plus` | 13 workflow skills (brainstorming through finishing), the `superpowers-workflow` formula, the molecule widget, phase commands, formula seeding, agent templates. |
 
 `pi-superpowers-plus`'s skills are the consumer of the other three: they pour the molecule,
@@ -67,20 +69,108 @@ fold, the same outcome a git branch advancing gives, so a second fold lands on t
 instead of replacing it. No commit is rewritten, so the id an implementer's `commit` reported keeps
 naming its own work. `land discard` is the one place the
 uncommitted-work refusal is lifted, because the human's confirmation is the authorization. Nothing outside `packages/pi-vcs` writes VCS state, and
-`node scripts/ci/no-vcs-writes.mjs` (run by `npm test`) fails the build when a skill, prompt,
-AGENTS.md rule, script or formula names a git write or any jj command.
+`scripts/ci/no-vcs-writes.mjs` — which runs under `mise run guards` — fails the build when a
+skill, prompt, AGENTS.md rule, script or formula names a git write or any jj command.
 
 ## Install
 
+Two audiences, two commands.
+
+**Develop this repo.** Install [mise](https://mise.jdx.dev) — the only prerequisite — then:
+
 ```bash
-pi install git:github.com/johnstegeman/pi-rex
+mise install     # node, jj and the workflow linters, at the versions mise.lock resolved
+mise run setup   # the workspace tree from the root lockfile, then doctor
+mise run check   # the gate: guards, workflow lint, every package's lint/typecheck/test
 ```
 
-Node 22 comes from `mise` (`mise.toml`).
+`mise run doctor` prints one actionable line per problem. `mise run test:package <name>` runs one
+package's gate and `mise run pkg <name> <script> [args]` runs any single script from one package's
+manifest; the table below is generated from `mise.toml`, so a task that is not listed there does
+not exist. `bd` and `pi` are your own mise tools (`mise use -g github:gastownhall/beads`,
+`mise use -g npm:@earendil-works/pi-coding-agent`); the suites do not need them.
 
-Run the suites from the repo root with `npm test` — the manifest tests, the package gate's
-self-test, the VCS-neutrality guard, and every package's gate. A single package's suite is
-`cd packages/<name> && npm test`.
+**Use the extensions.** `pi install git:github.com/johnstegeman/pi-rex`
+
+<!-- mise-tasks -->
+## `bd:sync`
+
+- **Usage:** `bd:sync`
+
+Commit and push the beads database - the same command under git and jj
+
+## `check`
+
+- **Usage:** `check`
+
+The gate - run this before handing off a change
+
+## `doctor`
+
+- **Usage:** `doctor`
+
+Check the local environment and print one actionable line per problem
+
+## `format`
+
+- **Usage:** `format`
+
+Biome, writing changes, for every package that defines a lint:fix script (a package without one is skipped)
+
+## `format:check`
+
+- **Usage:** `format:check`
+
+Biome, checking only, for every package that defines a lint script (the package gates lint inside their own check)
+
+## `gate:list`
+
+- **Usage:** `gate:list`
+
+The gated package list as a JSON array (what the CI matrix consumes)
+
+## `guards`
+
+- **Usage:** `guards`
+
+Repo guards and workflow lint - no suites, no network
+
+## `pkg`
+
+Run one script from one package's manifest; a trailing argument reaches the script
+
+
+- **Usage:** `pkg <ARGS>…`
+
+### Arguments
+- **`<name>`**
+- **`<script>`**
+- **`[args]…`**
+
+## `setup`
+
+- **Usage:** `setup`
+
+One-step onboarding: [deps.npm] installs the tree, then doctor runs
+
+## `tasks:docs`
+
+- **Usage:** `tasks:docs`
+
+Regenerate the README task table from mise.toml (README carries the &lt;!-- mise-tasks --> markers)
+
+## `test:package`
+
+- **Usage:** `test:package`
+
+One package's composed gate, e.g. mise run test:package pi-beads
+
+## `test:packages`
+
+- **Usage:** `test:packages`
+
+Every package's composed gate
+<!-- /mise-tasks -->
 
 Design history lives in `docs/superpowers/specs/`, one dated document per feature. Beads must
 be initialized in a project (a `.beads/` directory) for the tracking tools to work.

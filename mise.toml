@@ -102,7 +102,7 @@ description = "Commit and push the beads database - the same command under git a
 run = "bd dolt commit && bd dolt push"
 
 [tasks."tasks:docs"]
-description = "Regenerate the README task table from mise.toml (README needs the <!-- mise-tasks --> markers; Task 7 adds them)"
+description = "Regenerate the README task table from mise.toml (README carries the <!-- mise-tasks --> markers)"
 run = 'PATH="${MISE_INSTALLS_DIR}/bin:${__MISE_ORIG_PATH:-$PATH}" mise generate task-docs --inject --output README.md'
 
 [deps.npm]

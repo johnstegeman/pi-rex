@@ -81,7 +81,27 @@ test('one committed lockfile, at the root', () => {
   assert.ok(!ignored.includes('package-lock.json'), '.gitignore must not hide the root lockfile');
 });
 test('no task or doc tries to install with a non-frozen npm', () => {
-  const spoken = [read('mise.toml'), JSON.stringify(JSON.parse(read('package.json')))].join('\n');
+  // Widened once the documentation pass caught up with the loop: the docs taught `npm install`
+  // when this assertion was written, so it could only read what the loop itself declares. A
+  // reader now follows these files, so a non-frozen install in one of them is the same defect
+  // this test exists to catch. Dated specs (docs/superpowers/specs/**) are history and are
+  // pinned by the test below; the skills under packages/pi-superpowers-plus/skills/** are
+  // generic consumer prose about someone else's project, so neither is read here.
+  const docs = [
+    'README.md',
+    'AGENTS.md',
+    ...readdirSync(join(REPO, 'packages'))
+      .flatMap((dir) => ['README.md', 'CONTRIBUTING.md', 'AGENTS.md'].map((name) => join('packages', dir, name)))
+      .filter((path) => existsSync(join(REPO, path))),
+    ...readdirSync(join(REPO, 'docs'))
+      .filter((name) => name.endsWith('.md'))
+      .map((name) => join('docs', name)),
+  ];
+  const spoken = [
+    read('mise.toml'),
+    JSON.stringify(JSON.parse(read('package.json'))),
+    ...docs.map(read),
+  ].join('\n');
   assert.doesNotMatch(spoken, /npm install\b/);
 });
 
@@ -145,4 +165,34 @@ test('CI drives mise, and installs no tool by hand', () => {
     .filter((line) => /^  [a-z][a-z-]*:$/.test(line))
     .map((line) => line.trim());
   assert.deepEqual(jobs, ['gates-list:', 'guards:', 'package-gates:'], 'three jobs, not seven');
+});
+
+// The documents that describe the developer loop, each of which a reader acts on. Dated specs
+// (docs/superpowers/specs/**) are history and are pinned by the test above; the skills under
+// packages/pi-superpowers-plus/skills/** are generic consumer prose about someone else's
+// project, so neither is in this list.
+const DOCS = [
+  'README.md', 'AGENTS.md',
+  'packages/pi-subagents/README.md', 'packages/pi-subagents/CONTRIBUTING.md',
+  'packages/pi-subagents/AGENTS.md', 'packages/pi-subagents/SECURITY.md',
+  'packages/pi-superpowers-plus/README.md', 'packages/pi-superpowers-plus/CONTRIBUTING.md',
+  'packages/pi-beads/README.md',
+  'docs/pi-subagents-local-patch.md',
+];
+test('every mise run in the docs names a task that exists', () => {
+  const tasks = taskNames(read('mise.toml'));
+  for (const doc of DOCS) {
+    for (const [, name] of read(doc).matchAll(/mise run ([A-Za-z0-9:._-]+)/g)) {
+      assert.ok(tasks.includes(name), doc + ' names mise run ' + name + ', which is not a task');
+    }
+  }
+});
+test('no doc tells a reader to install or test with npm', () => {
+  for (const doc of DOCS) {
+    read(doc).split('\n').forEach((line, index) => {
+      if (line.includes('gate: "npm test"')) return;   // the agent() example, not an instruction
+      const hit = line.match(/\bnpm (install|ci|run|test|--workspace)\b/);
+      assert.equal(hit, null, doc + ':' + (index + 1) + ' still names npm: ' + line.trim());
+    });
+  }
 });

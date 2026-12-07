@@ -32,12 +32,15 @@ Please focus on:
 
 ## Development setup
 
-Requirements: recent Node.js (LTS recommended)
+Requirements: [mise](https://mise.jdx.dev) — it brings the node this package's suite runs on. From
+the repo root:
 
 ```bash
-npm install
-npm test
+mise install && mise run setup            # the workspace tree from the root lockfile
+mise run test:package pi-superpowers-plus # biome check . + test/ scripts + SDD script tests
 ```
+
+`mise run check` runs this package's gate together with every other package's and the repo guards.
 
 ## Pull request guidelines
 
