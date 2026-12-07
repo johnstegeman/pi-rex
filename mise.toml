@@ -79,7 +79,7 @@ description = "Run one script from one package's manifest; a trailing argument r
 # `usage` (not `{{arg()}}`, which mise deprecated) exposes the positionals as `$usage_name`,
 # `$usage_script` and `$usage_args` in the script. Verified on mise 2026.12.2: two args run the
 # script, a third is appended to it (`mise run pkg pi-subagents bench:ab main`). `--prefix`, not
-# `--workspace`: there is no root `workspaces` field until Task 5, and `--prefix` keeps working after it.
+# `--workspace`: `--prefix` keeps working if the workspace glob changes and needs no root field.
 usage = 'arg "<name>"; arg "<script>"; arg "[args]" var=#true'
 run = 'npm --prefix "packages/$usage_name" run "$usage_script" $usage_args'
 

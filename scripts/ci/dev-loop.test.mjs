@@ -14,6 +14,20 @@ import { tableBody, tableEntries, taskNames, toolPins } from './mise-toml.mjs';
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const read = (path) => readFileSync(join(REPO, path), 'utf8');
 
+// The lines a `run = '''…'''` block scalar actually executes, in order, comments and blank lines
+// dropped: `tableBody` keeps the `run =` key and the closing quotes, and those are not commands.
+const runLines = (toml, task) => {
+  const lines = tableBody(toml, `tasks.${task}`).split('\n');
+  const open = lines.findIndex((line) => line.trim() === "run = '''");
+  assert.notEqual(open, -1, task + ' has no run block');
+  const close = lines.findIndex((line, index) => index > open && line.trim() === "'''");
+  assert.notEqual(close, -1, task + "'s run block is never closed");
+  return lines
+    .slice(open + 1, close)
+    .map((line) => line.trim())
+    .filter((line) => line !== '' && !line.startsWith('#'));
+};
+
 test('mise pins exactly the tools the loop runs, and nothing else', () => {
   const pins = toolPins(read('mise.toml'));
   assert.deepEqual(pins, { node: '24', jj: '0.47.1', jactionlint: '2.7.0', shellcheck: '0.11.0' });
@@ -62,6 +76,45 @@ test('every mise run inside a task body names a task that exists', () => {
   for (const nested of bodies) assert.ok(tasks.includes(nested), nested + ' is not a declared task');
 });
 
+test('guards is pinned line for line, and check still delegates to it', () => {
+  // The whole loop rests on one claim: a new guard cannot be missed from `check`. That holds only
+  // while `check` delegates to `guards` and `guards` still runs every guard — and it was the one
+  // claim nothing tested: deleting a line from `guards` left every suite and the whole gate green.
+  // A new guard now costs an edit here too, which is the point.
+  assert.deepEqual(runLines(read('mise.toml'), 'guards'), [
+    'set -e',
+    'node --test scripts/ci/check-deps-mirror.test.mjs',
+    'node scripts/ci/check-deps-mirror.mjs',
+    'node --test scripts/ci/mise-toml.test.mjs',
+    'node --test scripts/ci/doctor.test.mjs',
+    'node --test scripts/ci/dev-loop.test.mjs',
+    'node scripts/ci/manifest.test.mjs',
+    'node --test scripts/ci/package-gate.test.mjs',
+    'node --test scripts/ci/no-vcs-writes.test.mjs',
+    'node scripts/ci/no-vcs-writes.mjs',
+    'jactionlint .github/workflows/*.yml',
+  ]);
+  assert.deepEqual(runLines(read('mise.toml'), 'check'), [
+    'set -e',
+    'PATH="${MISE_INSTALLS_DIR}/bin:${__MISE_ORIG_PATH:-$PATH}" mise run guards',
+    'node scripts/ci/package-gate.mjs --all',
+  ]);
+});
+
+test('the AGENTS.md task table names every task, so it cannot rot', () => {
+  // The table is hand-kept and had already missed `gate:list`. A generated second copy of it would
+  // be another thing to drift, so instead the table is pinned to the task list it describes.
+  const agents = read('AGENTS.md');
+  for (const task of taskNames(read('mise.toml'))) {
+    const escaped = task.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    assert.match(
+      agents,
+      new RegExp('mise run ' + escaped + '(?![A-Za-z0-9:._-])'),
+      'AGENTS.md has no row for mise run ' + task,
+    );
+  }
+});
+
 test('[deps.npm] is the one install: frozen, and sourced from the lock', () => {
   const body = tableBody(read('mise.toml'), 'deps.npm');
   assert.match(body, /^auto = true$/m);
@@ -83,24 +136,12 @@ test('one committed lockfile, at the root', () => {
 test('no task or doc tries to install with a non-frozen npm', () => {
   // Widened once the documentation pass caught up with the loop: the docs taught `npm install`
   // when this assertion was written, so it could only read what the loop itself declares. A
-  // reader now follows these files, so a non-frozen install in one of them is the same defect
-  // this test exists to catch. Dated specs (docs/superpowers/specs/**) are history and are
-  // pinned by the test below; the skills under packages/pi-superpowers-plus/skills/** are
-  // generic consumer prose about someone else's project, so neither is read here.
-  const docs = [
-    'README.md',
-    'AGENTS.md',
-    ...readdirSync(join(REPO, 'packages'))
-      .flatMap((dir) => ['README.md', 'CONTRIBUTING.md', 'AGENTS.md'].map((name) => join('packages', dir, name)))
-      .filter((path) => existsSync(join(REPO, path))),
-    ...readdirSync(join(REPO, 'docs'))
-      .filter((name) => name.endsWith('.md'))
-      .map((name) => join('docs', name)),
-  ];
+  // reader now follows these files — the same walked set the tests at the bottom of this file
+  // read — so a non-frozen install in one of them is the same defect this test exists to catch.
   const spoken = [
     read('mise.toml'),
     JSON.stringify(JSON.parse(read('package.json'))),
-    ...docs.map(read),
+    ...DOCS.map(read),
   ].join('\n');
   assert.doesNotMatch(spoken, /npm install\b/);
 });
@@ -167,18 +208,77 @@ test('CI drives mise, and installs no tool by hand', () => {
   assert.deepEqual(jobs, ['gates-list:', 'guards:', 'package-gates:'], 'three jobs, not seven');
 });
 
-// The documents that describe the developer loop, each of which a reader acts on. Dated specs
-// (docs/superpowers/specs/**) are history and are pinned by the test above; the skills under
-// packages/pi-superpowers-plus/skills/** are generic consumer prose about someone else's
-// project, so neither is in this list.
+// One step of the workflow, from its `- name:` to the next line dedented to job or file level: only
+// the indentation says where a step ends, the same walk `runBlocks` does.
+const stepOf = (yaml, name) => {
+  const start = yaml.indexOf(`- name: ${name}`);
+  assert.notEqual(start, -1, `the workflow has no step named "${name}"`);
+  const rest = yaml.slice(start);
+  const end = rest.slice(1).search(/\n {0,4}\S/);
+  return end === -1 ? rest : rest.slice(0, end + 1);
+};
+
+test('the matrix inventory step prints JSON and installs nothing first', () => {
+  // `$GITHUB_OUTPUT` reads the task's stdout verbatim, and on a cold runner — every CI runner, since
+  // `node_modules` is never cached — the first `mise run` triggers `[deps.npm]`, whose install lines
+  // land in that same stdout. Three lines where the matrix expects JSON is a red pipeline whose
+  // error names `fromJSON`, not the pollution. `--no-deps` keeps the value to the array, and the
+  // parse makes any future pollution fail here, in the step, rather than in the matrix expression.
+  const step = stepOf(read('.github/workflows/ci.yml'), 'List gated packages');
+  assert.match(step, /mise run --no-deps gate:list/);
+  assert.doesNotMatch(
+    step,
+    /mise run gate:list/,
+    'without --no-deps the install lands in the value',
+  );
+  assert.match(step, /JSON\.parse/, 'a polluted value must fail this step');
+  assert.match(step, />> "\$GITHUB_OUTPUT"/);
+});
+
+// The prose a reader of this repo acts on: the root documents, the repo's own `docs/`, and — for
+// each package — the `*.md` at its root plus everything under its `docs/`. Walked, never listed:
+// a hand-kept set is how `packages/pi-superpowers-plus/ROADMAP.md` went on telling readers
+// `npm test` while the loop had not used it for months. Out of scope by construction, each for a
+// reason: `skills/` and `agent-templates/` are generic consumer prose about someone else's project,
+// `examples/` and `test/fixtures/` are sample and test data, vendored `node_modules` is not this
+// repo's writing, and `CHANGELOG.md` is release history — it records what a command was called the
+// day it shipped, exactly like the dated specs pinned above.
+const packageDocs = (pkg) => {
+  const dir = join(REPO, 'packages', pkg);
+  const docsDir = join(dir, 'docs');
+  const underDocs = existsSync(docsDir)
+    ? readdirSync(docsDir, { recursive: true })
+        .filter((name) => name.endsWith('.md'))
+        .map((name) => join('packages', pkg, 'docs', name))
+    : [];
+  return [
+    ...readdirSync(dir)
+      .filter((name) => name.endsWith('.md') && name !== 'CHANGELOG.md')
+      .map((name) => join('packages', pkg, name)),
+    ...underDocs,
+  ];
+};
 const DOCS = [
-  'README.md', 'AGENTS.md',
-  'packages/pi-subagents/README.md', 'packages/pi-subagents/CONTRIBUTING.md',
-  'packages/pi-subagents/AGENTS.md', 'packages/pi-subagents/SECURITY.md',
-  'packages/pi-superpowers-plus/README.md', 'packages/pi-superpowers-plus/CONTRIBUTING.md',
-  'packages/pi-beads/README.md',
-  'docs/pi-subagents-local-patch.md',
-];
+  'README.md',
+  'AGENTS.md',
+  ...readdirSync(join(REPO, 'docs'))
+    .filter((name) => name.endsWith('.md'))
+    .map((name) => join('docs', name)),
+  ...readdirSync(join(REPO, 'packages')).flatMap(packageDocs),
+].sort();
+
+test('the doc rule reads every package document, not a hand-kept handful', () => {
+  // The canary for the walk: these two are what the old list left out — a package's roadmap and a
+  // package's `docs/` — so a future narrowing back to README/CONTRIBUTING fails here.
+  assert.ok(
+    DOCS.includes('packages/pi-superpowers-plus/ROADMAP.md'),
+    'every *.md at a package root is read: ' + DOCS.join(', '),
+  );
+  assert.ok(
+    DOCS.includes('packages/pi-subagents/docs/workflows.md'),
+    'every *.md under a package docs/ is read: ' + DOCS.join(', '),
+  );
+});
 test('every mise run in the docs names a task that exists', () => {
   const tasks = taskNames(read('mise.toml'));
   for (const doc of DOCS) {
@@ -187,11 +287,20 @@ test('every mise run in the docs names a task that exists', () => {
     }
   }
 });
+// An npm command that is not this repo's: a `gate` takes a command handed to a child agent to run in
+// *its* project — `gate: "npm test"` in the `agent()` docs, and the quotes of what a user says
+// around it — and a blockquote is somebody talking rather than an instruction to the reader.
+const belongsToSomeoneElse = (line) => /\bgate/i.test(line) || /^\s*>/.test(line);
+
 test('no doc tells a reader to install or test with npm', () => {
+  // Every subcommand, so `npm i`, `npm -w` and `npm --prefix` are as loud as `npm ci`, and `npx`
+  // too: the workflow check bans it for the same reason — `npx biome` resolves a stale cached
+  // binary and reports a false green — so the document rule cannot be looser than the workflow one.
+  const npmCommand = /\b(?:npm\s+(?:-\S+|i|install|ci|run|test|pack|publish|exec|init|link|ls)\b|npx\s)/;
   for (const doc of DOCS) {
     read(doc).split('\n').forEach((line, index) => {
-      if (line.includes('gate: "npm test"')) return;   // the agent() example, not an instruction
-      const hit = line.match(/\bnpm (install|ci|run|test|--workspace)\b/);
+      if (belongsToSomeoneElse(line)) return;
+      const hit = line.match(npmCommand);
       assert.equal(hit, null, doc + ':' + (index + 1) + ' still names npm: ' + line.trim());
     });
   }

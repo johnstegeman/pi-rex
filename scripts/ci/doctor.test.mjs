@@ -49,8 +49,11 @@ test('node_modules older than the lockfile is fatal and names setup', () => {
     'node_modules is older than package-lock.json — run: mise run setup',
   ]);
 });
-test('a missing root lockfile is fatal', () => {
-  assert.deepEqual(diagnose(facts({ lockfilePresent: false })).fatal, [
+test('a missing root lockfile is fatal, and silences the tree it cannot explain', () => {
+  // Without the lock there is nothing to install from, so `node_modules is missing — run: mise run
+  // setup` names a command that cannot work yet. The lockfile line is the only actionable one.
+  const { fatal } = diagnose(facts({ lockfilePresent: false, nodeModulesMtime: null, lockMtime: null }));
+  assert.deepEqual(fatal, [
     'package-lock.json is missing — mise run setup cannot install; restore it from the repo',
   ]);
 });
@@ -68,22 +71,20 @@ test('a node below the engines floor is fatal and names the floor', () => {
   ]);
 });
 test('fatal findings come in the order the loop is blocked in', () => {
+  // The lockfile case carries no node_modules mtime of its own: a missing lock suppresses the tree
+  // finding, which has its own case above and would be a fix that cannot work here.
   assert.deepEqual(
-    diagnose(
-      facts({
-        installed: { node: '22.23.5', jj: null, actionlint: '1.7.12' },
-        lockfilePresent: false,
-        nodeModulesMtime: null,
-        nodeVersion: 'v22.12.0',
-      }),
-    ).fatal,
+    diagnose(facts({ installed: { node: '22.23.5', jj: null, actionlint: '1.7.12' }, nodeVersion: 'v22.12.0' })).fatal,
     [
       'jj is not installed — run: mise install',
-      'package-lock.json is missing — mise run setup cannot install; restore it from the repo',
-      'node_modules is missing — run: mise run setup',
       'node v22.12.0 is below the declared floor >=22.18.0 — run: mise install',
     ],
     'toolchain, then the lockfile, the installed tree, then the node floor — in that order',
+  );
+  assert.deepEqual(
+    diagnose(facts({ lockfilePresent: false, nodeModulesMtime: null, lockMtime: null })).fatal,
+    ['package-lock.json is missing — mise run setup cannot install; restore it from the repo'],
+    'the lockfile speaks for the tree underneath it',
   );
 });
 

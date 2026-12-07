@@ -38,7 +38,14 @@ jobs:
         id: list
         run: |
           set -euo pipefail
-          echo "packages=$(mise run gate:list)" >> "$GITHUB_OUTPUT"
+          # `--no-deps`, because `$GITHUB_OUTPUT` takes this task's stdout verbatim: on a cold
+          # runner the first `mise run` triggers `[deps.npm]` and mise streams that install's
+          # lines into the same stdout — three lines where the matrix wants JSON.
+          packages="$(mise run --no-deps gate:list)"
+          # Parse before publishing, so a polluted value fails this step by name instead of
+          # surfacing later as an unrelated `fromJSON` error in the matrix expression.
+          node -e 'JSON.parse(process.argv[1])' "$packages"
+          echo "packages=$packages" >> "$GITHUB_OUTPUT"
 
   guards:
     name: Guards / repo invariants

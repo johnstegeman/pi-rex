@@ -51,12 +51,15 @@ export function diagnose(facts) {
   if (!facts.lockfilePresent) {
     fatal.push('package-lock.json is missing — mise run setup cannot install; restore it from the repo');
   }
-  if (facts.nodeModulesMtime === null) {
-    fatal.push('node_modules is missing — run: mise run setup');
-  } else if (facts.nodeModulesMtime < facts.lockMtime) {
-    // No `lockfilePresent` guard on purpose: without a lockfile `lockMtime` is `null`, and
-    // `number < null` is already false — the missing lockfile speaks for itself one line up.
-    fatal.push('node_modules is older than package-lock.json — run: mise run setup');
+  // Guarded by `lockfilePresent`: without the lock, `mise run setup` is a command that cannot
+  // work yet, so a tree finding beside it would name a fix the same report has just ruled out.
+  // The lockfile line above is the only actionable one in that state.
+  if (facts.lockfilePresent) {
+    if (facts.nodeModulesMtime === null) {
+      fatal.push('node_modules is missing — run: mise run setup');
+    } else if (facts.nodeModulesMtime < facts.lockMtime) {
+      fatal.push('node_modules is older than package-lock.json — run: mise run setup');
+    }
   }
 
   if (belowFloor(facts.nodeVersion, facts.enginesNode)) {

@@ -35,6 +35,7 @@ a bug, not a saving.
 | `mise run guards` | The repo guards and the workflow lint alone — no package suites, no network. |
 | `mise run test:package <name>` | One package's composed gate. |
 | `mise run test:packages` | Every package's composed gate — the suites half of `check`, without the guards. |
+| `mise run gate:list` | The gated package list as a JSON array — what the CI matrix consumes. |
 | `mise run pkg <name> <script> [args]` | One script from one package's manifest; a trailing argument reaches the script. |
 | `mise run format` | Biome, writing changes, for every package that defines a `lint:fix` script. |
 | `mise run format:check` | Biome, checking only. |
