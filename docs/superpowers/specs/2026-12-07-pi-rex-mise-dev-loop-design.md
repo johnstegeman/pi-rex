@@ -350,8 +350,10 @@ the dependency collapse, the `package-gate.mjs` change and the CI rewrite land *
 
 The PR body carries the before/after onboarding commands, the tool-boundary table, and one
 manual acceptance result: `pi install git:github.com/johnstegeman/pi-rex` into a scratch
-`PI_HOME` still installs and loads the extensions (nothing gates it, so it is recorded as
-evidence rather than a check).
+`PI_HOME` still installs and loads the extensions. Nothing gates it and nothing should:
+this machine is the only one that uses or develops pi-rex, so the consumer path is recorded
+as evidence — a guard for an audience of zero is a guard nobody maintains. If a second
+machine ever appears, that is the moment to add one.
 
 ## What is left to the builder
 
