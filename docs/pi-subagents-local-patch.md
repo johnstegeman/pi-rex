@@ -1,17 +1,19 @@
 # pi-subagents: local divergences from upstream
 
-`packages/pi-subagents/` is a **vendored fork** of
-[`tintinweb/pi-subagents`](https://github.com/tintinweb/pi-subagents) that this repo owns
-and edits directly.
+`packages/pi-subagents/` is this repository's own package: a **fork** of
+[`tintinweb/pi-subagents`](https://github.com/tintinweb/pi-subagents), heavily modified
+here and published nowhere. Upstream versions no longer apply — this copy is edited
+in-tree, directly, like every other package in the repo.
 
 There is **no upstream sync**: no `git subtree`, no nightly
 `.github/workflows/sync-pi-subagents.yml`, no `bot/update-pi-subagents` branch, and no
-"do not hand-edit" rule. Changes are made in-tree like any other package here, and the
-package's own gate (`cd packages/pi-subagents && npm run check`) is the authority.
+"do not hand-edit" rule. Changes are made here like any other package, and the package's
+own gate (`cd packages/pi-subagents && npm run check`) is the authority.
 
-This file is the divergence record. It exists so a reader comparing our copy against
-upstream can tell an intentional local change from an upstream one, and so the in-code
-marker below has somewhere to point.
+This file is the divergence record: what this repository changed from
+`tintinweb/pi-subagents`. It exists so a reader comparing this copy against upstream can
+tell an intentional local change from an upstream one. The 28
+`// LOCAL PATCH (pi-packages)` comments across `packages/pi-subagents/src` point here.
 
 ## Divergence 1 — host-provided typebox declared as peers (`686e30d`)
 
