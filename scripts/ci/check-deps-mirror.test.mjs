@@ -6,13 +6,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { EXPECTED_PACKAGES } from './packages.mjs';
 
-const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
+// Normalised through `resolve`: `fileURLToPath` keeps the directory's trailing separator, which
+// would make the containment check below compare against `…/feat-warm-ember//`.
+const REPO_ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const SCRIPT_SRC = new URL('./check-deps-mirror.mjs', import.meta.url);
 const SCRIPT = 'scripts/ci/check-deps-mirror.mjs';
 
@@ -51,6 +53,11 @@ function runInScratch({ rootDeps, packages, rootManifest, omitPackagesDir, dirs 
   }
   for (const relative of dirs) mkdirSync(join(dir, relative), { recursive: true });
   if (file) writeFileSync(join(dir, file), "");
+  // The scratch skeleton has no install, and the gate's one dependency (`semver`) has to come from
+  // somewhere: it borrows the checkout's hoisted tree, which is exactly where a real run of the gate
+  // finds it. Without a tree the gate exits 2 — honestly, and for every case at once.
+  const installed = join(REPO_ROOT, 'node_modules');
+  if (existsSync(installed)) symlinkSync(installed, join(dir, 'node_modules'), 'dir');
   cpSync(SCRIPT_SRC, join(dir, SCRIPT));
   const result = run(dir, env);
   rmSync(dir, { recursive: true, force: true });
@@ -259,14 +266,27 @@ test('a directory under packages/ with no manifest is not a package', () => {
   assert.equal(code, 0, out);
 });
 
-test('semver unresolvable exits 2 naming NODE_PATH', () => {
-  const { code, out } = runInScratch({
-    rootDeps: MIRRORED,
-    packages: { alpha: MIRRORED },
-    env: { NODE_PATH: '/nonexistent-path' },
-  });
-  assert.equal(code, 2);
-  assert.match(out, /NODE_PATH=\/nonexistent-path/);
+test('semver is a declared devDependency, and the gate names no NODE_PATH escape hatch', () => {
+  // `semver` is the gate's only dependency, and the repo's one install has to bring it. The old
+  // remedy was `npm install --no-save semver@^7 --prefix /tmp/depsmirror` plus a NODE_PATH export:
+  // an instruction nobody could follow twice, and one that made the gate's own dependency the one
+  // thing the gate could not check.
+  const root = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
+  assert.match(root.devDependencies.semver, /^\^7/);
+  assert.doesNotMatch(readFileSync(new URL('./check-deps-mirror.mjs', import.meta.url), 'utf8'), /NODE_PATH/);
+});
+
+test("the root's pi-vcs entry is a file: spec into a declared workspace member", () => {
+  // What the deleted CI probe (`Prove the root's pi-vcs entry installs and resolves`) asserted by
+  // hand: a `file:` entry misspelled into a path outside the repository resolves to nothing, and
+  // every later import fails naming no manifest. `npm ci` now proves the tree installs; this
+  // proves the spec names the directory we meant.
+  const root = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
+  const spec = root.dependencies['pi-vcs'];
+  assert.match(spec, /^file:\.\//, 'the root installs pi-vcs from the tree, never from a registry');
+  const target = resolve(REPO_ROOT, spec.slice('file:'.length));
+  assert.ok(target.startsWith(REPO_ROOT + sep), 'the spec must not point outside the repository');
+  assert.ok(existsSync(join(target, 'package.json')), 'the spec must resolve to a real package');
 });
 
 test('the real repo passes and reports every ported package', () => {

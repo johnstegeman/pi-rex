@@ -6,7 +6,7 @@
 // `manifest.test.mjs` reads `package.json`.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tableBody, tableEntries, taskNames, toolPins } from './mise-toml.mjs';
@@ -60,6 +60,29 @@ test('every mise run inside a task body names a task that exists', () => {
   const tasks = taskNames(read('mise.toml'));
   const bodies = [...read('mise.toml').matchAll(/mise run ([A-Za-z0-9:._-]+)/g)].map((m) => m[1]);
   for (const nested of bodies) assert.ok(tasks.includes(nested), nested + ' is not a declared task');
+});
+
+test('[deps.npm] is the one install: frozen, and sourced from the lock', () => {
+  const body = tableBody(read('mise.toml'), 'deps.npm');
+  assert.match(body, /^auto = true$/m);
+  assert.match(body, /^run = "npm ci --no-audit --no-fund"$/m);
+  assert.doesNotMatch(body, /npm install/);
+  assert.match(
+    body,
+    /sources = \[[^\]]*"package\.json"[^\]]*"package-lock\.json"[^\]]*"packages\/\*\/package\.json"[^\]]*\]/,
+  );
+});
+test('one committed lockfile, at the root', () => {
+  assert.ok(existsSync(join(REPO, 'package-lock.json')), 'the root lockfile is the install source');
+  const strays = readdirSync(join(REPO, 'packages'))
+    .filter((dir) => existsSync(join(REPO, 'packages', dir, 'package-lock.json')));
+  assert.deepEqual(strays, [], 'package lockfiles belong to the root now');
+  const ignored = read('.gitignore').split('\n').map((line) => line.trim());
+  assert.ok(!ignored.includes('package-lock.json'), '.gitignore must not hide the root lockfile');
+});
+test('no task or doc tries to install with a non-frozen npm', () => {
+  const spoken = [read('mise.toml'), JSON.stringify(JSON.parse(read('package.json')))].join('\n');
+  assert.doesNotMatch(spoken, /npm install\b/);
 });
 
 test('the dated design documents are not rewritten', () => {

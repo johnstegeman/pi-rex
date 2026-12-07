@@ -29,16 +29,15 @@ import { fileURLToPath } from 'node:url';
 // A missing `semver` is the common cause (see the remedy below), but the same catch also fires when
 // node cannot resolve this script's own module context at all — e.g. a root package.json that parses
 // but is not a JSON object breaks node's package lookup before the script body runs. Exit 2 is right
-// either way; do not go chasing NODE_PATH for the second case.
+// either way. `semver` is a root devDependency, so the remedy is the repo's one install — the same
+// command a task runs — and there is no second way to provide it.
 const require = createRequire(import.meta.url);
 let semver;
 try {
   semver = require('semver');
-} catch {
-  const nodePath = process.env.NODE_PATH || '(unset)';
+} catch (err) {
   console.error(
-    `ERROR: \`semver\` not resolvable (NODE_PATH=${nodePath}). ` +
-      'Run `npm install --no-save semver@^7 --prefix /tmp/depsmirror` and set NODE_PATH=/tmp/depsmirror/node_modules.',
+    `ERROR: semver is not resolvable (${err.message}). Run \`mise run setup\` - semver@^7 is a root devDependency.`,
   );
   process.exit(2);
 }

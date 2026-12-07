@@ -99,3 +99,11 @@ run = "bd dolt commit && bd dolt push"
 [tasks."tasks:docs"]
 description = "Regenerate the README task table from mise.toml (README needs the <!-- mise-tasks --> markers; Task 7 adds them)"
 run = 'PATH="${MISE_INSTALLS_DIR}/bin:${__MISE_ORIG_PATH:-$PATH}" mise generate task-docs --inject --output README.md'
+
+[deps.npm]
+# The whole of "dependencies managed by mise": one tree, from one lockfile, installed before a
+# task runs. The provider's built-in source list is the root manifest only, so the workspace
+# members' manifests are named here or a member gaining a dependency would install nothing.
+auto = true
+run = "npm ci --no-audit --no-fund"
+sources = ["package.json", "package-lock.json", "packages/*/package.json"]

@@ -161,7 +161,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: packages/${{ matrix.package }}/package-lock.json
+          cache-dependency-path: package-lock.json
       - name: Install pinned jj
         run: |
           set -euo pipefail

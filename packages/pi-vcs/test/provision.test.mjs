@@ -331,3 +331,19 @@ test("one budget for the whole run, and each install gets what is left of it", a
   await provisionWorkspace(large.exec, root, { budgetMs: 60 * 60 * 1000 });
   assert.equal(large.calls[0].timeoutMs, 15 * 60 * 1000);
 });
+
+test("a single root lockfile installs once, at the copy's root", async (t) => {
+  // The collapsed tree: one lockfile at the workspace root, and members that have a manifest but
+  // no lockfile of their own. A workspace install covers every member, so the answer is one
+  // install at the root — not one per package (five cold installs in this repo, each producing a
+  // tree of its own).
+  const root = tree(t, {
+    "package.json": '{"workspaces":["packages/*"]}',
+    "package-lock.json": "{}",
+    "packages/a/package.json": '{"name":"a"}',
+    "packages/b/package.json": '{"name":"b"}',
+  });
+  const { exec, calls } = fakeExec({ "npm ci": {} });
+  assert.deepEqual(await provisionWorkspace(exec, root), ["npm ci in ."]);
+  assert.deepEqual(where(calls), [{ line: "npm ci", cwd: root }]);
+});

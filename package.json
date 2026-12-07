@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "description": "Personal pi extensions taking the heat: codemode bootstrap, beads, subagents, superpowers",
   "private": true,
+  "workspaces": ["packages/*"],
   "type": "module",
   "keywords": ["pi-package"],
   "license": "MIT",
@@ -20,6 +21,9 @@
   },
   "engines": {
     "node": ">=22.18.0"
+  },
+  "devDependencies": {
+    "semver": "^7"
   },
   "pi": {
     "extensions": [

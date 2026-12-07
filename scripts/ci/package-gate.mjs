@@ -1,13 +1,14 @@
 // scripts/ci/package-gate.mjs
-// Package gate: run each package's composed gate with its installed
-// dependencies, so a pull request cannot merge with an unrun lint/typecheck/test suite.
+// Package gate: run each package's composed gate, so a pull request cannot merge with an
+// unrun lint/typecheck/test suite. The dependency tree is not this script's business — it is
+// mise's `[deps.npm]` — so the gate only runs what each package's own manifest declares.
 //
 // Exit codes:
 //   0 = every runnable package passed
 //   1 = at least one package failed
 //   2 = usage or configuration error
 //
-// Runs only through `npm ci` / `npm run` / `npm test`. Never `npx`: `npx biome`
+// Runs only through `npm run` / `npm test`. Never `npx`: `npx biome`
 // resolves a stale cached binary from ~/.npm/_npx instead of the package's pinned
 // one and reports a false green.
 import { execFileSync } from 'node:child_process';
@@ -165,8 +166,10 @@ function tail(text) {
   return String(text ?? '').trim().split('\n').slice(-TAIL_LINES).join('\n');
 }
 
-// `npm ci` from the committed lockfile, then the selected gate. Any non-zero exit is a
-// failure with its output tail attached — an install failure is never a skip.
+// The gate runs the package's scripts and nothing else: the install is `[deps.npm]`'s in
+// mise.toml, never the gate's. `cwd` stays the package directory so its scripts run where its
+// manifest is and npm walks up to the hoisted root `node_modules/.bin`. A non-zero exit is a
+// failure with its output tail attached.
 export function runGate(name, { packagesDir = PACKAGES_DIR } = {}) {
   const dir = join(packagesDir, name);
   const found = discoverPackages(packagesDir).find((pkg) => pkg.name === name);
@@ -180,10 +183,7 @@ export function runGate(name, { packagesDir = PACKAGES_DIR } = {}) {
   }
   const gate = found.gate;
   const started = Date.now();
-  const steps = [
-    ['npm', ['ci', '--no-audit', '--no-fund']],
-    ...gateSteps(gate).map((argv) => [argv[0], argv.slice(1)]),
-  ];
+  const steps = gateSteps(gate).map((argv) => [argv[0], argv.slice(1)]);
   for (const [cmd, args] of steps) {
     try {
       execFileSync(cmd, args, {

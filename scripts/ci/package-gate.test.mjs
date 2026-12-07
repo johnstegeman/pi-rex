@@ -404,13 +404,6 @@ test('summarize: an errored FAIL row renders its error and counts as failed', ()
 // its own location, so copy it into a scratch skeleton and run it with cwd = scratch.
 const SCRIPT_SRC = new URL('./package-gate.mjs', import.meta.url);
 
-// A dependency-free fixture installs with no network. `npm ci` needs a lockfile that
-// matches package.json; this minimal v3 lock does. If npm ever rejects it, replace the
-// writeFileSync with:
-//   execFileSync('npm', ['install', '--package-lock-only', '--ignore-scripts'], { cwd: pkgDir })
-const minimalLock = (name) =>
-  JSON.stringify({ name, version: '1.0.0', lockfileVersion: 3, requires: true, packages: { '': { name, version: '1.0.0' } } });
-
 function scratchRepo(pkgs) {
   const dir = mkdtempSync(join(tmpdir(), 'pkg-gate-repo-'));
   mkdirSync(join(dir, 'scripts/ci'), { recursive: true });
@@ -419,7 +412,7 @@ function scratchRepo(pkgs) {
     const pkgDir = join(dir, 'packages', name);
     mkdirSync(pkgDir, { recursive: true });
     if (isRaw(testScript)) {
-      // No lockfile on purpose: if anything executed this package, npm would fail with a different
+      // A malformed manifest: if anything executed this package, npm would fail with a different
       // error than the parse error the tests assert on.
       writeFileSync(join(pkgDir, 'package.json'), testScript.raw);
       continue;
@@ -432,7 +425,6 @@ function scratchRepo(pkgs) {
       join(pkgDir, 'package.json'),
       JSON.stringify({ name, version: '1.0.0', dependencies: {}, scripts: { test: testScript } }),
     );
-    writeFileSync(join(pkgDir, 'package-lock.json'), minimalLock(name));
   }
   return dir;
 }
@@ -476,13 +468,15 @@ test('cli --all: a failing package exits 1, prints FAIL and the output tail', ()
   }
 });
 
-test('cli --all: a package with no lockfile fails rather than being skipped', () => {
+test('cli --all: a package with no lockfile still runs its gate', () => {
+  // The tree is the workspace root's, installed by mise's `[deps.npm]`, so a package without a
+  // lockfile of its own is the normal case now — not a failure, and not a skip either: the gate
+  // runs whatever the package's manifest declares.
   const dir = scratchRepo({ alpha: 'node -e "process.exit(0)"' });
-  rmSync(join(dir, 'packages/alpha/package-lock.json'));
   try {
     const { code, out } = runCli(dir, ['--all']);
-    assert.equal(code, 1);
-    assert.match(out, /FAIL\s+alpha/);
+    assert.equal(code, 0, out);
+    assert.match(out, /PASS\s+alpha/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -546,7 +540,7 @@ function gatedPackages(pkgs) {
     const pkgDir = join(dir, name);
     mkdirSync(pkgDir, { recursive: true });
     if (isRaw(testScript)) {
-      // No lockfile on purpose: if anything executed this package, npm would fail with a different
+      // A malformed manifest: if anything executed this package, npm would fail with a different
       // error than the parse error the tests assert on.
       writeFileSync(join(pkgDir, 'package.json'), testScript.raw);
       continue;
@@ -555,7 +549,6 @@ function gatedPackages(pkgs) {
       join(pkgDir, 'package.json'),
       JSON.stringify({ name, version: '1.0.0', scripts: { test: testScript } }),
     );
-    writeFileSync(join(pkgDir, 'package-lock.json'), minimalLock(name));
   }
   return dir;
 }
