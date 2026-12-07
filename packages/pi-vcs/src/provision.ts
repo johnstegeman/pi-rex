@@ -44,7 +44,7 @@
  *     boundary instead of finishing a walk nobody is waiting for. A cancelled run throws: a partial
  *     install list returned as a result would read as a provisioned copy.
  */
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { VcsError } from "./errors.ts";
 import { TIMEOUT_EXIT, type Exec, type ExecResult } from "./exec.ts";
@@ -191,11 +191,17 @@ function plan(root: string, packageDir?: string): Install[] {
  * Named rather than walked, so the answer says which and a misspelt directory is a refusal that
  * lists what the copy holds. `packageDir` is resolved against the copy, and a path that resolves
  * outside it is refused: provisioning somebody else's tree from a copy's settings would install
- * dependencies into a checkout this run was never given.
+ * dependencies into a checkout this run was never given. A directory that is *not there* is refused
+ * for the same reason, and before the workspace answer below: "the root's lock covers the member"
+ * is true of a member that exists, and a typo'd one would otherwise come back as a silent success
+ * the caller then runs its gate somewhere that is not there.
  *
  * A root that holds a lockfile and declares `workspaces` is the whole answer: its frozen install
  * builds the member's dependencies too, and the member has no lockfile of its own to run — which is
- * why a member with none is not the refusal it is in a copy without a workspace at the root.
+ * why a member with none is not the refusal it is in a copy without a workspace at the root. A
+ * member that *does* own a lockfile still installs it under the unscoped walk, which is what that
+ * walk promises; a scoped provision returns root-only. Both are deliberate, and a member with its
+ * own lockfile is illegal in this repo, where the invariant pins one root lockfile.
  */
 function scopedPlan(root: string, packageDir: string): Install[] {
   const dir = resolve(root, packageDir);
@@ -205,6 +211,16 @@ function scopedPlan(root: string, packageDir: string): Install[] {
     throw new VcsError(
       `refusing to provision ${dir}: it is not inside the copy at ${root}. A scoped provision ` +
         "installs the copy's root and one package inside it; nothing was installed",
+      "workspace.new",
+    );
+  }
+  // A directory that is not there has nothing to install *as a member* either, and the workspace
+  // answer below would claim otherwise: it reports the root's install for a member that does not
+  // exist, and the caller then runs its gate in a directory that is not there.
+  if (!existsSync(join(dir, MANIFEST))) {
+    throw new VcsError(
+      `there is no ${MANIFEST} in ${within} (${dir}), so a copy scoped to it would be provisioned ` +
+        "with nothing it was asked for; nothing was installed",
       "workspace.new",
     );
   }

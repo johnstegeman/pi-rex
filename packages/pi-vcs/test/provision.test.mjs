@@ -271,6 +271,27 @@ test("scoped into a workspace copy installs the root alone: its lock covers the 
   assert.deepEqual(where(calls), [{ line: "npm ci", cwd: root }]);
 });
 
+test("scoped into a workspace copy at a directory that is not there is still a refusal", async (t) => {
+  // The workspace early return above answers "the root's lock covers the member" — but only for a
+  // member that exists. Fired before anything looked at `packageDir`, it turned a typo'd directory
+  // into a silent success: the caller got `["npm ci in ."]` and then ran its gate somewhere that
+  // is not there. A misspelt directory is a refusal that lists what the copy holds, workspace or
+  // not.
+  const root = tree(t, {
+    "package.json": JSON.stringify({ name: "root", workspaces: ["packages/*"] }),
+    "package-lock.json": "{}",
+    "packages/b/package.json": "{}",
+  });
+  const { exec, calls } = fakeExec({ "npm ci": {} });
+
+  await assert.rejects(
+    () => provisionWorkspace(exec, root, { packageDir: "packages/nope" }),
+    (error) =>
+      error instanceof VcsError && error.verb === "workspace.new" && /packages\/nope/.test(error.message),
+  );
+  assert.deepEqual(lines(calls), [], "a directory that is not there must not be provisioned");
+});
+
 test("scoped to a package with no lockfile is a refusal, not an empty provision", async (t) => {
   // A copy scoped to a package that has nothing to install would come back "provisioned with
   // nothing" — which reads as a complete answer. The caller named a gate; there is no lockfile for
