@@ -24,26 +24,20 @@ run = "node scripts/ci/doctor.mjs"
 quiet = true
 
 [tasks.setup]
-description = "One-step onboarding: install the toolchain's dependencies, then doctor"
-run = "mise deps install"
+description = "One-step onboarding: [deps.npm] installs the tree, then doctor runs"
 depends_post = ["doctor"]
 
-# The gate, inlined as one script: mise tasks cannot call mise run, and the output has to
+# The gate delegates the guards to `guards` rather than repeating its ten lines: one list of
+# guards, so a new guard cannot be missed in `check`. `check` is not merely `guards` - the
+# package gate runs every package's own suite on top of it. A task gets no `mise` on PATH and
+# `__MISE_ORIG_PATH` is unset outside an activated shell, so mise is reached through
+# MISE_INSTALLS_DIR, which is always set in a task's environment. `set -e` keeps the output
 # read top to bottom with the first failure stopping the run.
 [tasks.check]
 description = "The gate - run this before handing off a change"
 run = '''
 set -e
-node --test scripts/ci/check-deps-mirror.test.mjs
-node scripts/ci/check-deps-mirror.mjs
-node --test scripts/ci/mise-toml.test.mjs
-node --test scripts/ci/doctor.test.mjs
-node --test scripts/ci/dev-loop.test.mjs
-node scripts/ci/manifest.test.mjs
-node --test scripts/ci/package-gate.test.mjs
-node --test scripts/ci/no-vcs-writes.test.mjs
-node scripts/ci/no-vcs-writes.mjs
-jactionlint .github/workflows/*.yml
+PATH="${MISE_INSTALLS_DIR}/bin:${__MISE_ORIG_PATH:-$PATH}" mise run guards
 node scripts/ci/package-gate.mjs --all
 '''
 
@@ -85,14 +79,14 @@ usage = 'arg "<name>"; arg "<script>"; arg "[args]" var=#true'
 run = 'npm --prefix "packages/$usage_name" run "$usage_script" $usage_args'
 
 [tasks.format]
-description = "Biome across every package, writing changes"
+description = "Biome, writing changes, for every package that defines a lint:fix script (a package without one is skipped)"
 run = '''
 set -e
 for d in packages/*/; do npm --prefix "$d" run --if-present lint:fix; done
 '''
 
 [tasks."format:check"]
-description = "Biome across every package, checking only - what the gate enforces"
+description = "Biome, checking only, for every package that defines a lint script (the package gates lint inside their own check)"
 run = '''
 set -e
 for d in packages/*/; do npm --prefix "$d" run --if-present lint; done
@@ -103,5 +97,5 @@ description = "Commit and push the beads database - the same command under git a
 run = "bd dolt commit && bd dolt push"
 
 [tasks."tasks:docs"]
-description = "Regenerate the README task table from mise.toml (needs an activated mise shell)"
-run = 'PATH="${__MISE_ORIG_PATH:-$PATH}" mise generate task-docs --inject --output README.md'
+description = "Regenerate the README task table from mise.toml (README needs the <!-- mise-tasks --> markers; Task 7 adds them)"
+run = 'PATH="${MISE_INSTALLS_DIR}/bin:${__MISE_ORIG_PATH:-$PATH}" mise generate task-docs --inject --output README.md'

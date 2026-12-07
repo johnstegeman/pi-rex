@@ -33,6 +33,22 @@ test('mise.lock locks exactly the pinned tools', () => {
   const names = [...read('mise.lock').matchAll(/^\[\[tools\.([^\]]+)\]\]$/gm)].map((m) => m[1]).sort();
   assert.deepEqual(names, ['jactionlint', 'jj', 'node', 'shellcheck']);
 });
+test('mise.lock records the version each pin resolves to', () => {
+  const lock = read('mise.lock');
+  for (const [name, pin] of Object.entries(toolPins(read('mise.toml')))) {
+    const at = lock.indexOf('[[tools.' + name + ']]');
+    assert.notEqual(at, -1, name + ' is not locked');
+    const block = lock.slice(at);
+    assert.match(
+      block,
+      // A pin may be a minor (`node = "22"`), so the lock's resolved version only has to
+      // start with it: that is what "resolves to" means, and equality would fail on every
+      // minor pin while still catching a lock that names a different release.
+      new RegExp('^version = "' + pin.replace(/\./g, '\\.'), 'm'),
+      name + ' resolves to a version its pin does not name',
+    );
+  }
+});
 
 test('the task surface is exactly the documented set', () => {
   assert.deepEqual(taskNames(read('mise.toml')).sort(), [
