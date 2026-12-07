@@ -19,10 +19,16 @@
     "@sinclair/typebox": "*",
     "typebox": "*"
   },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-coding-agent": { "optional": true },
+    "@earendil-works/pi-ai": { "optional": true },
+    "@earendil-works/pi-tui": { "optional": true }
+  },
   "engines": {
     "node": ">=22.18.0"
   },
   "devDependencies": {
+    "@earendil-works/pi-coding-agent": "0.99.1",
     "semver": "^7"
   },
   "pi": {
