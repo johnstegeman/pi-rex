@@ -2,7 +2,8 @@
 // The reader `dev-loop.test.mjs` asserts the loop with: it has to see the tools table, the
 // settings table and the task headers of a real `mise.toml` without a TOML dependency. Each
 // case below is a shape the committed file (or a later task's edit of it) can take — a
-// comment naming a key, both quote styles, and a quoted task name with a colon in it.
+// comment naming a key, an inline comment after a value, both quote styles, an indented
+// header, a task sub-table, and a quoted task name with a colon in it.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { tableBody, tableEntries, taskNames, toolPins } from './mise-toml.mjs';
@@ -19,6 +20,8 @@ const TOML = [
   '',
   '[tasks.check]',
   'run = "echo hi"',
+  '[tasks.check.env]',
+  'KEY = "not a task"',
   '[tasks."test:packages"]',
   'run = "echo hi"',
 ].join('\n');
@@ -41,4 +44,23 @@ test('toolPins is an object of the tools table', () => {
 });
 test('taskNames reads bracketed and bare task headers in file order', () => {
   assert.deepEqual(taskNames(TOML), ['check', 'test:packages']);
+});
+test('a task sub-table is not a task', () => {
+  assert.deepEqual(taskNames('[tasks.check]\n[tasks.check.env]\nKEY = "x"\n'), ['check']);
+});
+test('an inline comment after a value is not part of the value', () => {
+  const annotated = [
+    '[tools]',
+    'node = "22" # minor-pinned; mise.lock holds the patch',
+    "jj = '0.47.1' # the floor the guard regenerates from",
+    '',
+    '[settings]',
+    'experimental = true # required by [deps.*]',
+  ].join('\n');
+  assert.deepEqual(tableEntries(tableBody(annotated, 'tools')), [['node', '22'], ['jj', '0.47.1']]);
+  assert.deepEqual(tableEntries(tableBody(annotated, 'settings')), [['experimental', 'true']]);
+});
+test('an indented header still opens its table', () => {
+  const indented = ['  [tools] # the pinned toolchain', '  node = "22"', '', '[settings]'].join('\n');
+  assert.deepEqual(toolPins(indented), { node: '22' });
 });

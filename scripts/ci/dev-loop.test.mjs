@@ -23,7 +23,11 @@ test('mise pins exactly the tools the loop runs, and nothing else', () => {
 });
 test('the deps provider can work: min_version and experimental are set', () => {
   assert.match(read('mise.toml'), /^min_version = "2026\.12\.2"$/m);
-  assert.deepEqual(tableEntries(tableBody(read('mise.toml'), 'settings')), [['experimental', 'true']]);
+  assert.deepEqual(
+    tableEntries(tableBody(read('mise.toml'), 'settings')),
+    [['experimental', 'true']],
+    'settings carries experimental and nothing else; a new setting is a deliberate act',
+  );
 });
 test('mise.lock locks exactly the pinned tools', () => {
   const names = [...read('mise.lock').matchAll(/^\[\[tools\.([^\]]+)\]\]$/gm)].map((m) => m[1]).sort();
