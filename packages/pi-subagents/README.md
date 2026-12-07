@@ -36,7 +36,7 @@ A [pi](https://pi.dev) extension that brings **Claude Code-style autonomous sub-
 
 ## Install
 
-This package is published nowhere on its own: it ships in the [pi-rex](https://github.com/johnstegeman/pi-rex) install, which is the only way to get this build.
+This package is published nowhere on its own: it ships in the [pi-rex](https://github.com/johnstegeman/pi-rex) install, which is the way to install this build.
 
 ```bash
 pi install git:github.com/johnstegeman/pi-rex
