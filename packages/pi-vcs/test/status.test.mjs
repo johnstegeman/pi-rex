@@ -376,6 +376,50 @@ test("the nested-jj shape never resolves its base outside the checkout", async (
   );
 });
 
+test("a jj checkout inside a git worktree of a bare wrapper: no jj read runs outside it", async () => {
+  // The wrapper layout this repo and pi-garnish are both in: /w is a git repository (a bare one
+  // with `main` as a linked worktree), and `jj git init` ran *inside* /w/main — so /w/main/.git is
+  // a file naming /w/.git/worktrees/main, the common dir answers /w, and /w holds no .jj and no
+  // working copy. Every jj command run there exits 1 with "There is no jj repo in .".
+  //
+  // The shape shows up in the ordinary fresh state — an empty, unnamed @ — because that is what
+  // sends `workName` to the base for its head. jj's own workspace list is the authority: the only
+  // workspace is this checkout, so `main` lives here and the base is the root, never the wrapper
+  // one directory above it. The table answers the wrapper the way the real one does, so a base
+  // that regressed to /w would fail here with the message a user would see.
+  const wrapper = {
+    [jjFacts("@")]: { code: 1, stderr: 'Error: There is no jj repo in "."' },
+  };
+  const { exec, calls } = routedExec({
+    "/w/main": {
+      [JJ_ROOT]: { code: 0, stdout: "/w/main\n" },
+      [GIT_TOPLEVEL]: { code: 0, stdout: "/w/main\n" },
+      [GIT_COMMON_DIR]: { code: 0, stdout: "/w/.git\n" },
+      [JJ_WORKSPACES]: { code: 0, stdout: "main\t/w/main\n" },
+      [JJ_DIFF]: { code: 0, stdout: "" },
+      [jjFacts("@")]: { code: 0, stdout: `${AT_ID} true\n` },
+      [jjFacts("@-")]: { code: 0, stdout: `${TIP_ID} false main\n` },
+    },
+    "/w": wrapper,
+  });
+  const result = await status(exec, "/w/main");
+  assert.deepEqual(result, {
+    vcs: "jj",
+    root: "/w/main",
+    base: "/w/main",
+    dirty: false,
+    worktree: "main",
+    notices: [],
+  });
+  assert.equal("ref" in result, false, "the copy sits on the base's own head, so the name is the base's");
+  assert.equal(
+    calls.some((call) => call.cwd === "/w"),
+    false,
+    `no command may run in the wrapper, which is not a jj checkout: ${lines(calls).join(" | ")}`,
+  );
+  assertGitReadOnly(calls);
+});
+
 test("jj: a workspace list that does not contain this root is an error, not a guessed name", async () => {
   // `worktree` is what teardown hands to `jj workspace forget`, so a name resolved to the wrong
   // workspace would forget somebody else's work. Say what was seen and stop.

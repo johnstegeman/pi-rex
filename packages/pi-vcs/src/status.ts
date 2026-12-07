@@ -6,10 +6,11 @@
  *     (and a non-colocated jj checkout was converted once, before any read here);
  *   - `base` is a **directory**, not a revision: where `main` lives, resolved in the order the
  *     spec pins — the main worktree of the common git dir (in a jj checkout, the primary
- *     workspace: a secondary one is a linked git worktree of it), then a workspace at
- *     `<root>/main` (which is also rex-config's wrapper layout, and a jj workspace named `main`),
- *     then the root itself. It cannot be `<root>/main` alone: this repo's own checkouts are
- *     linked worktrees, where `main` is a sibling directory and `<root>/main` never exists, so
+ *     workspace: a secondary one is a linked git worktree of it, and its answer is used only when
+ *     that directory is one of this repo's workspaces — see `primaryCheckout`), then a workspace
+ *     at `<root>/main` (which is also rex-config's wrapper layout, and a jj workspace named
+ *     `main`), then the root itself. It cannot be `<root>/main` alone: this repo's own checkouts
+ *     are linked worktrees, where `main` is a sibling directory and `<root>/main` never exists, so
  *     that rule on its own would name the feature checkout as its own base — and the same is true
  *     of a jj workspace, which shares one repo with its primary and is not itself where `main`
  *     lives. A range's *revision* is `mergeBase`'s job, never this field's;
@@ -37,7 +38,8 @@
  * not be started) is not an empty answer. Reading a timed-out `git status` as "no output" would
  * report a dirty workspace as clean and the whole flow would act on it.
  */
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { VcsError } from "./errors.ts";
 import { detect, type Vcs } from "./detect.ts";
 import type { Exec, ExecResult } from "./exec.ts";
@@ -112,7 +114,7 @@ export async function status(exec: Exec, where: string = process.cwd()): Promise
   const { vcs, root, colocated, notices } = await detect(exec, where);
 
   const listed = vcs === "git" ? await gitWorktrees(exec, root) : await jjWorkspaces(exec, root);
-  const primary = await primaryCheckout(exec, vcs, root, colocated);
+  const primary = await primaryCheckout(exec, vcs, root, colocated, listed);
   const dirty = await isDirty(exec, vcs, root);
   const base = resolveBase(root, listed, primary);
   const ref = await workName(exec, vcs, root, base, notices);
@@ -217,12 +219,24 @@ async function jjWorkspaces(exec: Exec, root: string): Promise<Listed[]> {
  * A jj checkout git cannot see is unreachable through `detect` (a non-colocated one is converted,
  * and a failed conversion is an error), so a failed read here is a failed read like any other
  * rather than a fall back to "this is its own base".
+ *
+ * The answer git gives is only *about this jj repo* when the directory it names is one of this
+ * repo's workspaces, and that is checked rather than assumed. The shape it is not: a git
+ * repository whose checkouts are linked worktrees (this repo's and pi-garnish's own layout, a bare
+ * wrapper with `main` beside it) with `jj git init` run inside one of them. There the checkout's
+ * `.git` is a *file* naming `<wrapper>/.git/worktrees/main`, so the common dir answers the
+ * wrapper — a directory holding no `.jj` and no working copy, where every jj command exits 1
+ * with "There is no jj repo in .". Handing that back as the base would fail the reads below that
+ * ask it for its head (`workName`, and `land`'s fold), in the ordinary fresh state: an empty,
+ * unnamed `@` is exactly what sends them to the base. `undefined` is the honest answer there —
+ * rule 2 (a workspace named `main`) or the root itself then answers, inside the checkout.
  */
 async function primaryCheckout(
   exec: Exec,
   vcs: Vcs,
   root: string,
   colocated: boolean,
+  listed: Listed[],
 ): Promise<string | undefined> {
   if (vcs === "git") return gitMainWorktree(exec, root);
   // In a jj checkout git's answer is the primary *workspace*: `detect` leaves every jj checkout
@@ -231,12 +245,34 @@ async function primaryCheckout(
   // own base (a workspace is not where `main` lives).
   //
   // Except when git's answer is about a *different* repository. `detect` reports `colocated: false`
-  // for exactly one shape: a jj repo that git does not see, nested inside a git repo. There git's
-  // common dir is the enclosing repository's, so the main worktree it names is outside this
-  // checkout — and `base` outside the checkout is a merge destination nobody asked for. Absent is
-  // the honest answer; `resolveBase` then falls back to `<root>/main`, then to the root.
+  // for one shape: a jj repo that git does not see, nested inside a git repo. There git's common dir
+  // is the enclosing repository's, so the main worktree it names is outside this checkout — and
+  // `base` outside the checkout is a merge destination nobody asked for. Absent is the honest
+  // answer; `resolveBase` then falls back to `<root>/main`, then to the root.
   if (!colocated) return undefined;
-  return gitMainWorktree(exec, root);
+  const candidate = await gitMainWorktree(exec, root);
+  // The second shape is the one `colocated` cannot flag: git sees the checkout (a linked worktree is
+  // a git checkout), so `detect` says colocated, and the main worktree it names is still the
+  // wrapper's — a directory that is a workspace of this jj repo only by accident. See the header.
+  return isWorkspacePath(candidate, listed) ? candidate : undefined;
+}
+
+/**
+ * Whether `path` is one of the listed workspaces — the guard that keeps `base` a directory the
+ * checkout's own VCS can be asked about. Compared canonically, because a symlinked temporary
+ * directory (`/tmp` is `/private/tmp` on macOS) makes the same workspace two different strings.
+ */
+function isWorkspacePath(path: string, listed: Listed[]): boolean {
+  return listed.some((entry) => canonical(entry.path) === canonical(path));
+}
+
+function canonical(path: string): string {
+  const absolute = resolve(path);
+  try {
+    return realpathSync(absolute);
+  } catch {
+    return absolute;
+  }
 }
 
 async function isDirty(exec: Exec, vcs: Vcs, root: string): Promise<boolean> {

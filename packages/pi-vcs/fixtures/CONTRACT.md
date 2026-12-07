@@ -122,10 +122,14 @@ registrations); git is read-only there and every git command is spelled
      repository with no `bare` entry read positionally makes the base the copy being worked in. In
      a jj checkout the primary workspace is that main worktree, so a secondary workspace —
      `jj-workspace` — is based on the primary, never on itself, exactly as a linked git worktree
-     is (`linked-git-worktree`). A jj checkout git does not see (a jj repo nested inside a git
-     repo, the one shape detection reports as not colocated) resolves no main checkout at all:
-     git's answer there belongs to the enclosing repository, so the base falls through to rule 2
-     and never leaves the checkout;
+     is (`linked-git-worktree`). That answer is used only when the directory it names is one of
+     **this jj repo's workspaces**: a jj checkout that is a linked git worktree of another
+     repository's (a bare wrapper with a worktree beside it, `jj git init` run inside that
+     worktree) gets a common dir belonging to the wrapper, which holds no `.jj` and no working
+     copy, and a base there is a directory no jj command can run in. A jj checkout git does not
+     see (a jj repo nested inside a git repo, the one shape detection reports as not colocated)
+     resolves no main checkout at all: git's answer there belongs to the enclosing repository, so
+     the base falls through to rule 2 and never leaves the checkout;
   2. a directory at `<root>/main`, or a jj workspace named `main` — the wrapper layout, where the
      repository is the parent and the checkout is `<root>/main`;
   3. otherwise `root` itself, which is the plain-git, `jj-colocated` and `jj-non-colocated` answer.
