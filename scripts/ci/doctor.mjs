@@ -13,6 +13,12 @@
 // so a state this machine cannot be put into (no `node_modules`, an older node, a jj from
 // somewhere else) is a test in `doctor.test.mjs` rather than a paragraph nobody has run.
 //
+// "Could not ask" is never rendered as "there is nothing there". A mise that cannot be queried,
+// or a `mise.toml` that cannot be read, means the toolchain is *unknown* — and an unknown
+// toolchain printed as three confident `is not installed — run: mise install` lines would name a
+// fix that cannot work for the reader's actual problem. Those inputs are gathered here, where
+// its own line can say so; `diagnose` only ever sees facts somebody established.
+//
 // Freshness is mtimes, not contents: `node_modules` older than `package-lock.json` means the
 // lock changed after the last install. It is a heuristic, and it is the same one the tools use —
 // a false positive costs one `mise run setup`.
@@ -47,7 +53,9 @@ export function diagnose(facts) {
   }
   if (facts.nodeModulesMtime === null) {
     fatal.push('node_modules is missing — run: mise run setup');
-  } else if (facts.lockfilePresent && facts.nodeModulesMtime < facts.lockMtime) {
+  } else if (facts.nodeModulesMtime < facts.lockMtime) {
+    // No `lockfilePresent` guard on purpose: without a lockfile `lockMtime` is `null`, and
+    // `number < null` is already false — the missing lockfile speaks for itself one line up.
     fatal.push('node_modules is older than package-lock.json — run: mise run setup');
   }
 
@@ -63,42 +71,14 @@ export function diagnose(facts) {
   return { fatal, advisory };
 }
 
-/** Gather the facts from this checkout, print the lines, and set the exit code. */
-export function main(argv, io = console) {
-  // argv is accepted so the entry point keeps the usual (argv, io) shape; there is no flag yet.
-  const facts = gatherFacts(REPO);
-  const { fatal, advisory } = diagnose(facts);
-  for (const line of [...fatal, ...advisory]) io.log(line);
-  if (fatal.length > 0) process.exitCode = 1;
-  return { fatal, advisory };
-}
-
-function gatherFacts(repo) {
-  const lockPath = join(repo, 'package-lock.json');
-  const lockfilePresent = existsSync(lockPath);
-  const pinned = toolPins(readFileSync(join(repo, 'mise.toml'), 'utf8'));
-  return {
-    pinned,
-    installed: installedVersions(repo, pinned),
-    lockfilePresent,
-    nodeModulesMtime: mtimeOrNull(join(repo, 'node_modules')),
-    lockMtime: lockfilePresent ? mtimeOrNull(lockPath) : null,
-    // `process.version` is `v` + `process.versions.node`: the same number, in the form the
-    // engines floor and the message both spell it, so the line reads `node v22.12.0 …`.
-    nodeVersion: process.version,
-    enginesNode: JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8')).engines?.node ?? null,
-    hasBd: onPath('bd') !== null,
-    hasPi: onPath('pi') !== null,
-  };
-}
-
 /**
- * What mise has installed for this checkout, by tool, or `null` for a tool it has no entry for.
- * Only the pinned names are read: `mise ls --current` also answers for every global tool on the
- * machine, and this doctor's subject is the toolchain in this repo's `mise.toml`.
+ * The installed version of each pinned tool, from `mise ls --current --json`: one array of
+ * entries per tool, each carrying `version` and `active`/`installed`. The active entry is what
+ * mise put on PATH, so it wins over a stale installed one; the same listing answers for every
+ * global tool on the machine, and only the pinned names are this repo's business. An entry that
+ * is listed but not installed — or no entry at all — reads as `null`, which `diagnose` reports.
  */
-function installedVersions(repo, pinned) {
-  const listing = miseListing(repo);
+export function pickInstalled(listing, pinned) {
   return Object.fromEntries(
     Object.keys(pinned).map((name) => {
       const entries = Array.isArray(listing[name]) ? listing[name] : [];
@@ -108,13 +88,91 @@ function installedVersions(repo, pinned) {
   );
 }
 
+/** Gather the facts from this checkout, print the lines, and set the exit code. */
+export function main(argv, io = console) {
+  // argv is accepted so the entry point keeps the usual (argv, io) shape; there is no flag yet.
+  const { facts, problems } = gatherFacts(REPO);
+  const { fatal, advisory } = diagnose(facts);
+  for (const line of [...problems, ...fatal, ...advisory]) io.log(line);
+  if (problems.length > 0 || fatal.length > 0) process.exitCode = 1;
+  return { fatal: [...problems, ...fatal], advisory };
+}
+
+/**
+ * The facts `diagnose` judges, plus `problems`: the lines for inputs that could not be read at
+ * all. Those come first, because nothing below them can be trusted until they are fixed.
+ */
+function gatherFacts(repo) {
+  const problems = [];
+
+  const { pinned, problem: pinsProblem } = readPins(repo);
+  if (pinsProblem !== null) problems.push(pinsProblem);
+
+  const { listing, problem: listingProblem } = miseListing(repo);
+  if (listingProblem !== null) {
+    problems.push(`mise could not be queried (${listingProblem}) — fix mise before trusting this report`);
+  }
+
+  const lockPath = join(repo, 'package-lock.json');
+  const lockfilePresent = existsSync(lockPath);
+  return {
+    problems,
+    facts: {
+      // A listing we could not read is not an empty install list — it is a toolchain that
+      // cannot be judged at all. Both halves of the comparison are withheld so `diagnose` says
+      // nothing about the tools and the problem line above says why, once; handing it `{}`
+      // for the installs would print three confident `is not installed — run: mise install`
+      // lines, pointing at a fix that cannot work for a reader whose real problem is mise.
+      pinned: listing === null ? {} : pinned,
+      installed: listing === null ? {} : pickInstalled(listing, pinned),
+      lockfilePresent,
+      nodeModulesMtime: mtimeOrNull(join(repo, 'node_modules')),
+      lockMtime: lockfilePresent ? mtimeOrNull(lockPath) : null,
+      // `process.version` is `v` + `process.versions.node`: the same number, in the form the
+      // engines floor and the message both spell it, so the line reads `node v22.12.0 …`.
+      nodeVersion: process.version,
+      enginesNode: declaredEngine(repo),
+      hasBd: onPath('bd') !== null,
+      hasPi: onPath('pi') !== null,
+    },
+  };
+}
+
+/** The `[tools]` pins, or a line saying why there are none to read. */
+function readPins(repo) {
+  const path = join(repo, 'mise.toml');
+  if (!existsSync(path)) {
+    return { pinned: {}, problem: 'mise.toml is missing — restore it from the repo; no tool is pinned without it' };
+  }
+  try {
+    return { pinned: toolPins(readFileSync(path, 'utf8')), problem: null };
+  } catch {
+    return { pinned: {}, problem: 'mise.toml cannot be read — restore it from the repo; no tool is pinned without it' };
+  }
+}
+
+/** The `engines.node` floor, or `null`: a manifest nobody can parse is not a node-floor finding. */
+function declaredEngine(repo) {
+  try {
+    return JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8')).engines?.node ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `{ listing, problem }` — mise's answer, or one line saying why there is no answer. The three
+ * ways that happens are kept apart from "queried, nothing installed", which is a real finding.
+ */
 function miseListing(repo) {
   const result = spawnSync(miseBinary(), ['ls', '--current', '--json'], { cwd: repo, encoding: 'utf8' });
-  if (result.status !== 0 || result.stdout === '') return {};
+  if (result.error !== undefined || result.status !== 0) {
+    return { listing: null, problem: firstLine(result.stderr) ?? result.error?.message ?? `exit ${result.status}` };
+  }
   try {
-    return JSON.parse(result.stdout);
+    return { listing: JSON.parse(result.stdout), problem: null };
   } catch {
-    return {};
+    return { listing: null, problem: 'its output was not JSON' };
   }
 }
 
@@ -150,12 +208,21 @@ function mtimeOrNull(path) {
   }
 }
 
+function firstLine(text) {
+  const line = (text ?? '').trim().split('\n')[0].trim();
+  return line === '' ? null : line;
+}
+
 /** `22` matches `22.23.5`: mise's minor pin wildcards only the segments it leaves out. */
 function satisfiesPin(installed, pin) {
   return installed === pin || installed.startsWith(`${pin}.`);
 }
 
-/** Compare `v22.12.0` against a floor like `>=22.18.0`, segment by segment, numerically. */
+/**
+ * Compare `v22.12.0` against a floor like `>=22.18.0`, segment by segment, numerically. This is
+ * a `>=` floor and nothing else: `engines.node` carries `>=` in this repo, and any other
+ * operator — a strict `>`, a caret, a tilde — is read as `>=` rather than quietly half-honoured.
+ */
 function belowFloor(nodeVersion, enginesNode) {
   const node = segments(nodeVersion);
   const floor = segments(enginesNode ?? '');

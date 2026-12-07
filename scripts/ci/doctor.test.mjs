@@ -10,7 +10,7 @@
 // product here, not the detection.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { diagnose } from './doctor.mjs';
+import { diagnose, pickInstalled } from './doctor.mjs';
 
 const facts = (over = {}) => ({
   pinned: { node: '22', jj: '0.47.1', actionlint: '1.7.12' },
@@ -66,4 +66,58 @@ test('a node below the engines floor is fatal and names the floor', () => {
   assert.deepEqual(diagnose(facts({ nodeVersion: 'v22.12.0' })).fatal, [
     'node v22.12.0 is below the declared floor >=22.18.0 — run: mise install',
   ]);
+});
+test('fatal findings come in the order the loop is blocked in', () => {
+  assert.deepEqual(
+    diagnose(
+      facts({
+        installed: { node: '22.23.5', jj: null, actionlint: '1.7.12' },
+        lockfilePresent: false,
+        nodeModulesMtime: null,
+        nodeVersion: 'v22.12.0',
+      }),
+    ).fatal,
+    [
+      'jj is not installed — run: mise install',
+      'package-lock.json is missing — mise run setup cannot install; restore it from the repo',
+      'node_modules is missing — run: mise run setup',
+      'node v22.12.0 is below the declared floor >=22.18.0 — run: mise install',
+    ],
+    'toolchain, then the lockfile, the installed tree, then the node floor — in that order',
+  );
+});
+
+// A sample of the shape `mise ls --current --json` actually answers with (mise 2026.12.2, measured on
+// this machine): one array per tool, the active entry not necessarily first, every global tool
+// present beside the repo's three. `diagnose` is only as honest as this reading, so the reading
+// gets its own case instead of three tool pins standing in for it.
+const LISTING = {
+  node: [
+    {
+      version: '22.23.5',
+      requested_version: '22',
+      install_path: '/opt/m/node/22.23.5',
+      source: { type: 'mise.toml', path: '/repo/mise.toml' },
+      installed: true,
+      active: true,
+    },
+  ],
+  jj: [
+    { version: '0.46.0', requested_version: '0.46.0', installed: true, active: false },
+    { version: '0.47.1', requested_version: '0.47.1', installed: true, active: true },
+  ],
+  actionlint: [{ version: '1.7.12', requested_version: '1.7.12', installed: false, active: false }],
+  terraform: [{ version: '1.17.3', requested_version: 'latest', installed: true, active: true }],
+};
+test('pickInstalled reads the active entry of each pinned tool and nothing else', () => {
+  assert.deepEqual(
+    pickInstalled(LISTING, { node: '22', jj: '0.47.1', actionlint: '1.7.12', ripgrep: '16.0.0' }),
+    {
+      node: '22.23.5',
+      jj: '0.47.1',
+      actionlint: null, // listed, but not installed — `diagnose` calls that missing
+      ripgrep: null, // pinned and absent from the listing
+      // terraform is not pinned: the listing answers for global tools too, and they are not ours
+    },
+  );
 });
