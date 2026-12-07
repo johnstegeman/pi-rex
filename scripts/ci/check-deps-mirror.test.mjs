@@ -36,8 +36,18 @@ function run(cwd, env) {
 // `rootManifest: null` omits the root manifest entirely; `omitPackagesDir` omits the packages/
 // directory entirely (the scan has nowhere to look). `dirs` creates empty directories (relative to
 // the scratch repo) — a `file:` spec's target has to exist as a directory, and `file` makes it a
-// regular file instead.
-function runInScratch({ rootDeps, packages, rootManifest, omitPackagesDir, dirs = [], file, env } = {}) {
+// regular file instead. `borrowInstall: false` leaves the checkout's hoisted tree out, which is the
+// only way to reach the gate's exit-2 path for an unresolvable `semver`.
+function runInScratch({
+  rootDeps,
+  packages,
+  rootManifest,
+  omitPackagesDir,
+  dirs = [],
+  file,
+  env,
+  borrowInstall = true,
+} = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'depmirror-'));
   mkdirSync(join(dir, 'scripts/ci'), { recursive: true });
   if (rootManifest !== null) {
@@ -57,7 +67,7 @@ function runInScratch({ rootDeps, packages, rootManifest, omitPackagesDir, dirs 
   // somewhere: it borrows the checkout's hoisted tree, which is exactly where a real run of the gate
   // finds it. Without a tree the gate exits 2 — honestly, and for every case at once.
   const installed = join(REPO_ROOT, 'node_modules');
-  if (existsSync(installed)) symlinkSync(installed, join(dir, 'node_modules'), 'dir');
+  if (borrowInstall && existsSync(installed)) symlinkSync(installed, join(dir, 'node_modules'), 'dir');
   cpSync(SCRIPT_SRC, join(dir, SCRIPT));
   const result = run(dir, env);
   rmSync(dir, { recursive: true, force: true });
@@ -298,4 +308,23 @@ test('the real repo passes and reports every ported package', () => {
   assert.ok(reported, `the OK line must report the count and the names: ${out}`);
   assert.equal(Number(reported[1]), EXPECTED_PACKAGES.length);
   assert.deepEqual(reported[2].split(',').map((name) => name.trim()), [...EXPECTED_PACKAGES]);
+});
+
+test('an unresolvable semver exits 2 with the one install that supplies it, on one line', () => {
+  // The gate's only dependency, missing: that is the configuration error (exit 2), not a pass over
+  // an empty scan — and the remedy is the repo's one install, because there is no second way to
+  // provide `semver`. `err.message` for a failed require carries a three-line Require stack after
+  // the reason, so this asserts the whole finding stays one line: a log reader reassembling a
+  // message across three lines is exactly what the rest of this file is written to avoid.
+  const { code, out } = runInScratch({
+    rootDeps: MIRRORED,
+    packages: { alpha: MIRRORED },
+    borrowInstall: false,
+  });
+  assert.equal(code, 2, out);
+  assert.match(out, /ERROR: semver is not resolvable \(/);
+  assert.match(out, /mise run setup/);
+  assert.doesNotMatch(out, /Require stack/);
+  const reported = out.split('\n').filter((line) => line.startsWith('ERROR:'));
+  assert.equal(reported.length, 1, `one finding, one line: ${out}`);
 });

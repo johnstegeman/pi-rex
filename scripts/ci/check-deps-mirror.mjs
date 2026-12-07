@@ -36,8 +36,11 @@ let semver;
 try {
   semver = require('semver');
 } catch (err) {
+  // `err.message` carries a three-line Require stack after the reason, and this file's whole rule
+  // is one line per finding: the reason is the first line, and the reader gets the remedy, not the
+  // resolution path they can already read in the error's own stack if they want it.
   console.error(
-    `ERROR: semver is not resolvable (${err.message}). Run \`mise run setup\` - semver@^7 is a root devDependency.`,
+    `ERROR: semver is not resolvable (${String(err.message).split('\n')[0]}). Run \`mise run setup\` - semver@^7 is a root devDependency.`,
   );
   process.exit(2);
 }
