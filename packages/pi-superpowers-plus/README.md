@@ -11,7 +11,7 @@ Your coding agent doesn't just know the rules - it follows them. Skills teach th
 **13 workflow skills** that guide the agent through a structured development process - from brainstorming ideas through shipping code. 11 of them are hidden from the system prompt and load on demand, so the context stays lean — only `using-superpowers` and `systematic-debugging` remain visible. There's no runtime enforcement layer watching tool calls; phase loading is via pi's native `/skill:` expansion (see [Phase Commands](#phase-commands) below).
 
 **Three companion packages** provide the tooling the skills reference (bundled with the pi-rex install):
-- [`@tintinweb/pi-subagents`](https://github.com/tintinweb/pi-subagents) — registers the `Agent` / `get_subagent_result` / `steer_subagent` tools for dispatching implementation and review work to subagents — a floating Rex pane each inside Rex, in-process elsewhere — with a persistent widget, FleetView, mid-run steering, and session resume.
+- **`pi-subagents`** — registers the `Agent` / `get_subagent_result` / `steer_subagent` tools for dispatching implementation and review work to subagents — a floating Rex pane each inside Rex, in-process elsewhere — with a persistent widget, FleetView, mid-run steering, and session resume.
 - **forked [`pi-beads`](https://github.com/abix5/pi-beads)** — registers the `beads_create` / `beads_update` / `beads_close` / `beads_dep` / `beads_list` / `beads_show` tools for beads issue tracking — persistent issues for plan work, wisps (`ephemeral: true`) for session phase bookkeeping. The fork (bundled in pi-rex) adds the `ephemeral`/wisp support that upstream v0.2.2 lacks. The live workflow display is provided by this package's own `beads-molecule-widget` extension, not by pi-beads.
 - **`pi-codemode-bootstrap`** — activates pi's `codemode` tool for every session, which is the only path to the codemode-exposed `beads_*` and subagent-workflow tools (see [Pi Tool Prerequisites](skills/using-superpowers/references/pi-tools.md)).
 
@@ -55,7 +55,7 @@ This package is vendored as `packages/pi-superpowers-plus/` inside the [pi-rex](
 pi install git:github.com/johnstegeman/pi-rex
 ```
 
-Then copy the agent templates into a location `pi-subagents` discovers (see its [Custom Agents](https://github.com/tintinweb/pi-subagents#custom-agents) docs):
+Then copy the agent templates into a location `pi-subagents` discovers (see its [Custom Agents](../pi-subagents/README.md#custom-agents) docs):
 
 ```bash
 # Global (available everywhere) — pick this or the project-local option:
@@ -100,7 +100,7 @@ If you're currently using [`pi-superpowers`](https://github.com/coctostan/pi-sup
 
 ### What's new in `pi-superpowers-plus`
 - **Three-scenario TDD model** — new feature (full TDD), modifying tested code (run existing tests), trivial change (judgment) — applied consistently across skills, agent templates, and plan templates
-- **Subagent dispatch** via [`@tintinweb/pi-subagents`](https://github.com/tintinweb/pi-subagents) (`Agent` tool) for delegating implementation/review work to subagents (Rex panes inside Rex, in-process elsewhere)
+- **Subagent dispatch** via `pi-subagents` (`Agent` tool) for delegating implementation/review work to subagents (Rex panes inside Rex, in-process elsewhere)
 - **Task tracking** via forked [`pi-beads`](https://github.com/abix5/pi-beads) (`beads_create`/`beads_update`/`beads_close`/`beads_dep` tools) — persistent issues for plan work, self-owned wisps for phase bookkeeping
 - Restored inline red flags, rationalizations, and verification checklists in several skills for more self-contained guidance
 
@@ -212,12 +212,12 @@ Skills are markdown files the agent reads to learn *what* to do; discipline (TDD
 | Investigate before fixing | `systematic-debugging` |
 | Run tests before claiming done | `verification-before-completion` |
 | Follow workflow phases | All skills cross-reference each other |
-| Dispatch implementation work | `subagent-driven-development` (uses the `Agent` tool from `@tintinweb/pi-subagents`) |
+| Dispatch implementation work | `subagent-driven-development` (uses the `Agent` tool from `pi-subagents`) |
 | Review before merge | `requesting-code-review` (dispatches a `code-reviewer` agent) |
 
 ## Subagent Dispatch
 
-Subagent dispatch is provided by [`@tintinweb/pi-subagents`](https://github.com/tintinweb/pi-subagents). Inside Rex every subagent is a real `pi` process in its own minimized floating pane; outside Rex it runs **in-process** via the pi SDK — no subprocess, no stdout parsing, no hand-rolled inactivity watchdog. It ships with the pi-rex install (see Prerequisites); the `Agent`, `get_subagent_result`, and `steer_subagent` tools become available.
+Subagent dispatch is provided by `pi-subagents`. Inside Rex every subagent is a real `pi` process in its own minimized floating pane; outside Rex it runs **in-process** via the pi SDK — no subprocess, no stdout parsing, no hand-rolled inactivity watchdog. It ships with the pi-rex install (see Prerequisites); the `Agent`, `get_subagent_result`, and `steer_subagent` tools become available.
 
 ### Agent Templates
 
@@ -344,7 +344,7 @@ Agent({ subagent_type: "implementer", resume: "<agent_id>", prompt: "<findings>"
 
 ### Custom Agents
 
-Add `.md` files to `.pi/agents/` (project) or `~/.pi/agent/agents/` (global). `pi-subagents` discovers them automatically (see its [Custom Agents](https://github.com/tintinweb/pi-subagents#custom-agents) docs for the full frontmatter schema). The filename becomes the agent type name.
+Add `.md` files to `.pi/agents/` (project) or `~/.pi/agent/agents/` (global). `pi-subagents` discovers them automatically (see its [Custom Agents](../pi-subagents/README.md#custom-agents) docs for the full frontmatter schema). The filename becomes the agent type name.
 
 ## Compared to Superpowers
 
@@ -356,7 +356,7 @@ Based on [Superpowers](https://github.com/obra/superpowers) by Jesse Vincent, po
 | **Skills** | 13 workflow skills | Same 13 skills (pi port) | Same 13 skills (three-scenario TDD, restored inline guidance) |
 | **TDD discipline** | Skill tells agent the rules | Skill tells agent the rules | Skill tells agent the rules (three-scenario model) |
 | **Debug discipline** | Manual discipline | Manual discipline | Manual discipline |
-| **Subagent dispatch** | — | — | `@tintinweb/pi-subagents` (`Agent` tool) + 6 agent templates |
+| **Subagent dispatch** | — | — | `pi-subagents` (`Agent` tool) + 6 agent templates |
 | **TDD in subagents** | — | — | Three-scenario TDD instructions in agent templates + prompt templates |
 | **Task tracking** | — | — | beads via forked `pi-beads` (`beads_create`/`beads_update`/`beads_close`) — persistent issues + wisps |
 | **Reference content** | Everything in SKILL.md | Everything in SKILL.md | Inline guidance + separate reference files loaded on demand |
@@ -417,7 +417,7 @@ No compiled code ships — the package is markdown skills, agent templates, and 
 
 ## Attribution
 
-Skill content adapted from [Superpowers](https://github.com/obra/superpowers) by Jesse Vincent (MIT). This package builds on [pi-superpowers](https://github.com/coctostan/pi-superpowers). Subagent dispatch is provided by [`@tintinweb/pi-subagents`](https://github.com/tintinweb/pi-subagents) and task tracking by beads (a [`pi-beads`](https://github.com/abix5/pi-beads) fork with `ephemeral`/wisp support; bundled with the pi-rex install).
+Skill content adapted from [Superpowers](https://github.com/obra/superpowers) by Jesse Vincent (MIT). This package builds on [pi-superpowers](https://github.com/coctostan/pi-superpowers). Subagent dispatch is provided by [`pi-subagents`](https://github.com/tintinweb/pi-subagents) and task tracking by beads (a [`pi-beads`](https://github.com/abix5/pi-beads) fork with `ephemeral`/wisp support; bundled with the pi-rex install).
 
 ## License
 

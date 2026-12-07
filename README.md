@@ -22,10 +22,11 @@ This is what makes the repo a repo rather than four folders that happen to share
   contract, the agent-dispatch guard, the widget/formula coupling), so the prose cannot rot
   away from the code.
 - **Deterministic and gated.** One committed root lockfile, from which `mise` installs the whole
-  workspace, and one gate — `mise run check` — that runs every
-  package's declared `check`/`typecheck`/`test`: a package whose suite nobody runs is a bug. The
-  workflow linter is pinned the same way (`jactionlint` 2.7.0, with `shellcheck` 0.11.0 beside it),
-  so a workflow cannot lint clean only on the one machine that happened to install the tool.
+  workspace in a frozen install — never `npx`, which resolves whichever stale cached binary happens
+  to be first — and one gate, `mise run check`, that runs every package's declared
+  `check`/`typecheck`/`test`: a package whose suite nobody runs is a bug. The workflow linter is
+  pinned the same way (`jactionlint` 2.7.0, with `shellcheck` 0.11.0 beside it), so a workflow
+  cannot lint clean only on the one machine that happened to install the tool.
 
 ## The packages
 
@@ -74,7 +75,7 @@ skill, prompt, AGENTS.md rule, script or formula names a git write or any jj com
 
 ## Install
 
-Two audiences, two commands.
+Two audiences, two entry points.
 
 **Develop this repo.** Install [mise](https://mise.jdx.dev) — the only prerequisite — then:
 
@@ -121,7 +122,7 @@ Biome, writing changes, for every package that defines a lint:fix script (a pack
 
 - **Usage:** `format:check`
 
-Biome, checking only, for every package that defines a lint script (the package gates lint inside their own check)
+Biome, checking only, for every package that defines a lint script (pi-subagents and pi-superpowers-plus do, and their own gates lint too; codemode-bootstrap, pi-beads and pi-vcs define none)
 
 ## `gate:list`
 
@@ -133,7 +134,7 @@ The gated package list as a JSON array (what the CI matrix consumes)
 
 - **Usage:** `guards`
 
-Repo guards and workflow lint - no suites, no network
+Repo guards and workflow lint - no package suites (a cold tree installs first, through [deps.npm])
 
 ## `pkg`
 
@@ -151,7 +152,7 @@ Run one script from one package's manifest; a trailing argument reaches the scri
 
 - **Usage:** `setup`
 
-One-step onboarding: [deps.npm] installs the tree, then doctor runs
+One-step onboarding: install the workspace tree from the root lockfile, then run doctor
 
 ## `tasks:docs`
 

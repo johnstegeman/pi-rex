@@ -452,9 +452,11 @@ Upstream's `package.json` declares no `engines` field at all, so it says nothing
 Node the package needs — even though its suite imports `.ts` sources directly and therefore
 needs Node 22's type stripping to run.
 
-This repo's Global Constraints require `engines.node` `>=22.6.0` in **every** manifest, and
-the root plus both other packages (`packages/pi-beads`, `packages/codemode-bootstrap`)
-declare exactly that floor. This copy declares it too:
+This repo's Global Constraints require `engines.node` `>=22.6.0` in **every** manifest, and the
+package manifests declare that floor — `packages/pi-beads`, `packages/codemode-bootstrap` and this
+copy declare exactly `>=22.6.0`. The root manifest declares `>=22.18.0` instead, as do the two
+package manifests written since (`packages/pi-superpowers-plus`, `packages/pi-vcs`), because the pi
+host's own engines put that floor on the workspace. This copy declares:
 
 ```json
 "engines": {

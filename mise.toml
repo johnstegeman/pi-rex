@@ -3,9 +3,9 @@ min_version = "2026.12.2"
 [tools]
 # The runtime, and the npm the gate installs with. Minor-pinned; mise.lock holds the patch.
 # node 24 bundles npm 11. Node 22's npm 10 cannot re-lock this workspace reliably: on a lock
-# refresh it exits 0 but silently strips the lock's 14 libc platform markers, and resolving from
-# the manifests alone dies with "Cannot read properties of null (reading 'edgesOut')" - the state
-# a new dependency needs. Either way lockfile work is blocked on the old pin.
+# refresh it exits 0 but silently strips the lock's 14 libc platform markers, and a lock-less
+# resolve (a regenerated or lost lock) dies with "Cannot read properties of null (reading
+# 'edgesOut')". Either way every lockfile write under npm 10 fails or corrupts.
 # The pi host's engines (`@earendil-works/pi-coding-agent`) are >=22.19.0, so the host allows 24.
 node = "24"
 # The floor scripts/ci/no-vcs-writes.test.mjs regenerates its jj verb list from.
@@ -29,10 +29,10 @@ run = "node scripts/ci/doctor.mjs"
 quiet = true
 
 [tasks.setup]
-description = "One-step onboarding: [deps.npm] installs the tree, then doctor runs"
+description = "One-step onboarding: install the workspace tree from the root lockfile, then run doctor"
 depends_post = ["doctor"]
 
-# The gate delegates the guards to `guards` rather than repeating its ten lines: one list of
+# The gate delegates the guards to `guards` rather than repeating its eleven lines: one list of
 # guards, so a new guard cannot be missed in `check`. `check` is not merely `guards` - the
 # package gate runs every package's own suite on top of it. A task gets no `mise` on PATH and
 # `__MISE_ORIG_PATH` is unset outside an activated shell, so mise is reached through
@@ -47,7 +47,7 @@ node scripts/ci/package-gate.mjs --all
 '''
 
 [tasks.guards]
-description = "Repo guards and workflow lint - no suites, no network"
+description = "Repo guards and workflow lint - no package suites (a cold tree installs first, through [deps.npm])"
 run = '''
 set -e
 node --test scripts/ci/check-deps-mirror.test.mjs
@@ -91,7 +91,7 @@ for d in packages/*/; do npm --prefix "$d" run --if-present lint:fix; done
 '''
 
 [tasks."format:check"]
-description = "Biome, checking only, for every package that defines a lint script (the package gates lint inside their own check)"
+description = "Biome, checking only, for every package that defines a lint script (pi-subagents and pi-superpowers-plus do, and their own gates lint too; codemode-bootstrap, pi-beads and pi-vcs define none)"
 run = '''
 set -e
 for d in packages/*/; do npm --prefix "$d" run --if-present lint; done

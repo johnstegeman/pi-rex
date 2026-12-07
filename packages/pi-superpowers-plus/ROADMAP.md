@@ -22,8 +22,9 @@ For shipped history see [CHANGELOG.md](./CHANGELOG.md).
 `pi-superpowers-plus` ships Superpowers workflow skills, 6 agent templates, and
 its own pi extensions (`phase-commands`, `set-phase`, `beads-molecule-widget`,
 `formula-seed`) plus the `superpowers-workflow` formula. It has no compiled output
-co-located SDD script tests), run with `mise run pkg pi-superpowers-plus test` — which is
-`biome check .` followed by every script.
+and no `src/` tree. Tests are plain `node:*` scripts under `test/` (plus the
+co-located SDD script tests), run with `mise run pkg pi-superpowers-plus test` —
+which is `biome check .` followed by every test script.
 
 ## Next
 

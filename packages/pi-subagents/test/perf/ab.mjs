@@ -2,8 +2,8 @@
  * ab.mjs — run the benchmarks against the working tree AND against another git
  * ref, then print the difference.
  *
- *   npm run bench:ab -- master
- *   npm run bench:ab -- HEAD~1 --rounds 5 --filter viewer
+ *   mise run pkg pi-subagents bench:ab main
+ *   mise run pkg pi-subagents bench:ab HEAD~1 --rounds 5 --filter viewer
  *
  * This is the question `vitest bench --compare` cannot answer. `--compare` only
  * annotates a run with a stored baseline and never fails; more importantly the
@@ -42,9 +42,9 @@ const FIXTURES = join("test", "helpers", "perf-fixtures.ts");
 function usage(message) {
   if (message) console.error(`\n  ${message}`);
   console.error(`
-  Usage: npm run bench:ab -- <ref> [--rounds N] [--filter substring]
+  Usage: mise run pkg pi-subagents bench:ab <ref> [--rounds N] [--filter substring]
 
-    <ref>       git ref to compare the working tree against (e.g. master, HEAD~1)
+    <ref>       ref to compare the working tree against (e.g. main, HEAD~1)
     --rounds    how many alternating A/B rounds to run (default 3)
     --filter    only benchmark files whose path contains this substring
 `);

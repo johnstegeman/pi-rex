@@ -92,5 +92,5 @@ is out of scope.
 
 When possible, include the exact affected path, package version or commit SHA,
 configuration, and a proof of concept against the latest release or latest
-`master`. For dependency reports, include evidence that the shipped dependency is
+`main`. For dependency reports, include evidence that the shipped dependency is
 affected and that the issue is reachable through `pi-subagents`.
