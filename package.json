@@ -4,9 +4,6 @@
   "description": "Personal pi extensions taking the heat: codemode bootstrap, beads, subagents, superpowers",
   "private": true,
   "type": "module",
-  "scripts": {
-    "test": "node --test scripts/ci/manifest.test.mjs && node --test scripts/ci/package-gate.test.mjs && node --test scripts/ci/no-vcs-writes.test.mjs && node scripts/ci/no-vcs-writes.mjs && node scripts/ci/package-gate.mjs --all"
-  },
   "keywords": ["pi-package"],
   "license": "MIT",
   "dependencies": {

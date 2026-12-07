@@ -9,14 +9,14 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { tableBody, tableEntries, toolPins } from './mise-toml.mjs';
+import { tableBody, tableEntries, taskNames, toolPins } from './mise-toml.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const read = (path) => readFileSync(join(REPO, path), 'utf8');
 
 test('mise pins exactly the tools the loop runs, and nothing else', () => {
   const pins = toolPins(read('mise.toml'));
-  assert.deepEqual(pins, { node: '22', jj: '0.47.1', actionlint: '1.7.12' });
+  assert.deepEqual(pins, { node: '22', jj: '0.47.1', jactionlint: '2.7.0', shellcheck: '0.11.0' });
   for (const [name, version] of Object.entries(pins)) {
     assert.notEqual(version, 'latest', name + ' must be pinned, not "latest"');
   }
@@ -31,7 +31,19 @@ test('the deps provider can work: min_version and experimental are set', () => {
 });
 test('mise.lock locks exactly the pinned tools', () => {
   const names = [...read('mise.lock').matchAll(/^\[\[tools\.([^\]]+)\]\]$/gm)].map((m) => m[1]).sort();
-  assert.deepEqual(names, ['actionlint', 'jj', 'node']);
+  assert.deepEqual(names, ['jactionlint', 'jj', 'node', 'shellcheck']);
+});
+
+test('the task surface is exactly the documented set', () => {
+  assert.deepEqual(taskNames(read('mise.toml')).sort(), [
+    'bd:sync', 'check', 'doctor', 'format', 'format:check', 'gate:list', 'guards',
+    'pkg', 'setup', 'tasks:docs', 'test:package', 'test:packages',
+  ]);
+});
+test('every mise run inside a task body names a task that exists', () => {
+  const tasks = taskNames(read('mise.toml'));
+  const bodies = [...read('mise.toml').matchAll(/mise run ([A-Za-z0-9:._-]+)/g)].map((m) => m[1]);
+  for (const nested of bodies) assert.ok(tasks.includes(nested), nested + ' is not a declared task');
 });
 
 test('the dated design documents are not rewritten', () => {

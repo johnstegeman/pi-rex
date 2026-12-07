@@ -5,8 +5,12 @@ min_version = "2026.12.2"
 node = "22"
 # The floor scripts/ci/no-vcs-writes.test.mjs regenerates its jj verb list from.
 jj = "0.47.1"
-# What the old workflow downloaded by hand for the workflow-lint job.
-actionlint = "1.7.12"
+# The workflow linter. jactionlint is the maintained fork of actionlint; mise warns that the
+# actionlint entry is deprecated.
+jactionlint = "2.7.0"
+# jactionlint runs shellcheck over every `run:` block; without it each workflow prints a
+# "shellcheck was not found" note, which is the ambient dependency this loop exists to remove.
+shellcheck = "0.11.0"
 
 [settings]
 # Required by [deps.*]; ambient settings are invisible to a clean machine.
@@ -18,3 +22,86 @@ run = "node scripts/ci/doctor.mjs"
 # The findings are the output. mise's own `$ node …` echo would be the only thing printed on
 # a healthy machine, and "no problems" has to read as silence, not as a command line.
 quiet = true
+
+[tasks.setup]
+description = "One-step onboarding: install the toolchain's dependencies, then doctor"
+run = "mise deps install"
+depends_post = ["doctor"]
+
+# The gate, inlined as one script: mise tasks cannot call mise run, and the output has to
+# read top to bottom with the first failure stopping the run.
+[tasks.check]
+description = "The gate - run this before handing off a change"
+run = '''
+set -e
+node --test scripts/ci/check-deps-mirror.test.mjs
+node scripts/ci/check-deps-mirror.mjs
+node --test scripts/ci/mise-toml.test.mjs
+node --test scripts/ci/doctor.test.mjs
+node --test scripts/ci/dev-loop.test.mjs
+node scripts/ci/manifest.test.mjs
+node --test scripts/ci/package-gate.test.mjs
+node --test scripts/ci/no-vcs-writes.test.mjs
+node scripts/ci/no-vcs-writes.mjs
+jactionlint .github/workflows/*.yml
+node scripts/ci/package-gate.mjs --all
+'''
+
+[tasks.guards]
+description = "Repo guards and workflow lint - no suites, no network"
+run = '''
+set -e
+node --test scripts/ci/check-deps-mirror.test.mjs
+node scripts/ci/check-deps-mirror.mjs
+node --test scripts/ci/mise-toml.test.mjs
+node --test scripts/ci/doctor.test.mjs
+node --test scripts/ci/dev-loop.test.mjs
+node scripts/ci/manifest.test.mjs
+node --test scripts/ci/package-gate.test.mjs
+node --test scripts/ci/no-vcs-writes.test.mjs
+node scripts/ci/no-vcs-writes.mjs
+jactionlint .github/workflows/*.yml
+'''
+
+[tasks."test:package"]
+description = "One package's composed gate, e.g. mise run test:package pi-beads"
+run = "node scripts/ci/package-gate.mjs"
+
+[tasks."test:packages"]
+description = "Every package's composed gate"
+run = "node scripts/ci/package-gate.mjs --all"
+
+[tasks."gate:list"]
+description = "The gated package list as a JSON array (what the CI matrix consumes)"
+run = "node scripts/ci/package-gate.mjs --list --json"
+
+[tasks.pkg]
+description = "Run one script from one package's manifest; a trailing argument reaches the script"
+# `usage` (not `{{arg()}}`, which mise deprecated) exposes the positionals as `$usage_name`,
+# `$usage_script` and `$usage_args` in the script. Verified on mise 2026.12.2: two args run the
+# script, a third is appended to it (`mise run pkg pi-subagents bench:ab main`). `--prefix`, not
+# `--workspace`: there is no root `workspaces` field until Task 5, and `--prefix` keeps working after it.
+usage = 'arg "<name>"; arg "<script>"; arg "[args]" var=#true'
+run = 'npm --prefix "packages/$usage_name" run "$usage_script" $usage_args'
+
+[tasks.format]
+description = "Biome across every package, writing changes"
+run = '''
+set -e
+for d in packages/*/; do npm --prefix "$d" run --if-present lint:fix; done
+'''
+
+[tasks."format:check"]
+description = "Biome across every package, checking only - what the gate enforces"
+run = '''
+set -e
+for d in packages/*/; do npm --prefix "$d" run --if-present lint; done
+'''
+
+[tasks."bd:sync"]
+description = "Commit and push the beads database - the same command under git and jj"
+run = "bd dolt commit && bd dolt push"
+
+[tasks."tasks:docs"]
+description = "Regenerate the README task table from mise.toml (needs an activated mise shell)"
+run = 'PATH="${__MISE_ORIG_PATH:-$PATH}" mise generate task-docs --inject --output README.md'
