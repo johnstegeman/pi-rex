@@ -2,10 +2,11 @@ min_version = "2026.12.2"
 
 [tools]
 # The runtime, and the npm the gate installs with. Minor-pinned; mise.lock holds the patch.
-# node 24 bundles npm 11; node 22 bundles npm 10, whose resolver crashes on this workspace
-# graph ("Cannot read properties of null (reading 'edgesOut')") when the lock is refreshed
-# or a dependency is added - work that would be impossible for a maintainer on exactly the
-# toolchain this repo chose. pi's own engines is >=22.19.0, so the host allows 24.
+# node 24 bundles npm 11. Node 22's npm 10 cannot re-lock this workspace reliably: on a lock
+# refresh it exits 0 but silently strips the lock's 14 libc platform markers, and resolving from
+# the manifests alone dies with "Cannot read properties of null (reading 'edgesOut')" - the state
+# a new dependency needs. Either way lockfile work is blocked on the old pin.
+# The pi host's engines (`@earendil-works/pi-coding-agent`) are >=22.19.0, so the host allows 24.
 node = "24"
 # The floor scripts/ci/no-vcs-writes.test.mjs regenerates its jj verb list from.
 jj = "0.47.1"

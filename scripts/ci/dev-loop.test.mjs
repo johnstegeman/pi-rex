@@ -41,7 +41,7 @@ test('mise.lock records the version each pin resolves to', () => {
     const block = lock.slice(at);
     assert.match(
       block,
-      // A pin may be a minor (`node = "22"`), so the lock's resolved version only has to
+      // A pin may be a minor (`node = "24"`), so the lock's resolved version only has to
       // start with it: that is what "resolves to" means, and equality would fail on every
       // minor pin while still catching a lock that names a different release.
       new RegExp('^version = "' + pin.replace(/\./g, '\\.'), 'm'),
