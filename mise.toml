@@ -11,3 +11,10 @@ actionlint = "1.7.12"
 [settings]
 # Required by [deps.*]; ambient settings are invisible to a clean machine.
 experimental = true
+
+[tasks.doctor]
+description = "Check the local environment and print one actionable line per problem"
+run = "node scripts/ci/doctor.mjs"
+# The findings are the output. mise's own `$ node …` echo would be the only thing printed on
+# a healthy machine, and "no problems" has to read as silence, not as a command line.
+quiet = true
