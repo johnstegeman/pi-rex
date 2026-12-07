@@ -372,53 +372,51 @@ test('every mise run in the docs names a task that exists', () => {
 // around it — and a blockquote is somebody talking rather than an instruction to the reader.
 //
 // Structural, not "the line mentions a gate": a line with the word `gate` in it is not thereby
-// somebody else's — "the gate runs `npm test`" is an instruction to this repo's reader, and it is
-// exactly what the old test would have waved through. The shapes that *are* somebody else's are a
-// `gate:` setting (`gate: 'npm test'`) and a blockquote — somebody talking, not the document
-// instructing.
+// somebody else's — "The gate runs `npm test` for you" is an instruction to this repo's reader, and
+// it is exactly what a bare `\bgate\s*:` waved through.
 //
-// Quotes are handled by *position*, not by a "quoted npm command" pattern: an exemption for a line
-// that merely contains one applied to the whole line, so `Put "npm test" in your CI config.` and
+// A quote is read by *position*, not by a "quoted npm command" pattern: an exemption for a line that
+// merely contains one applied to the whole line, so `Put "npm test" in your CI config.` and
 // `- run: "npm ci"` passed — the first is an instruction to this repo's reader with a phrase in
 // quotes, the second a CI step. What separates the two kinds of quotation is what is *inside* it: a
-// quotation that consists of a command is a command being handed to something (a CI step), and one
-// that is a sentence is somebody talking (a user telling their agent what they want, which is what
-// the workflows doc's table of utterances records). So the sentence is blanked before matching and
-// the command is left in. Blanking *every* quoted span would answer 0 for the tree today and still
-// miss both shapes, which is not a fix. Backticks deliberately stay: a backticked `npm test` in
-// prose is this repo's own instruction wearing code formatting.
+// quotation that consists of a command is a command being handed to something (a CI step, a child
+// agent's gate), and one that is a sentence is somebody talking (a user telling their agent what
+// they want, which is what the workflows doc's table of utterances records). So the sentence is
+// blanked before matching and the command is left in. Backticks deliberately stay: a backticked
+// `npm test` in prose is this repo's own instruction wearing code formatting.
+//
+// The gate exemption is earned by the gate's *value*: a gate whose value is a command is a command
+// handed to that child, so the line is prose about the child. `gate: "lint"` earns nothing —
+// `Then set gate: "lint" and also run npm test.` still instructs this repo's reader.
 const npmCommand = /\b(?:npm\s+(?:-\S+|i|install|ci|run|test|pack|publish|exec|init|link|ls)\b|npx\s)/;
 const commandOnly = /^\s*(?:npm\s+(?:-\S+|i|install|ci|run|test|pack|publish|exec|init|link|ls)\b|npx\s)[^"]*$/;
 const unquoted = (line) =>
   line.replace(/"([^"]*)"/g, (span, inner) => (commandOnly.test(inner) ? span : '""'));
-const belongsToSomeoneElse = (line) => /\bgate\s*:\s*['"`]/.test(line) || /^\s*>/.test(line);
+const gateValue = /\bgate\s*:\s*(['"`])([^'"`]*)\1/g;
+const gateCommand = (line) =>
+  [...line.matchAll(gateValue)].some(([, , value]) => commandOnly.test(value));
+const belongsToSomeoneElse = (line) => gateCommand(line) || /^\s*>/.test(line);
 
 test('the npm rule reads what a line instructs, not what it quotes', () => {
-  // The two shapes the whole-line exemption let through: a quoted command in an instruction to this
-  // repo's reader, and a quoted command in a CI step.
   const namesNpm = (line) => !belongsToSomeoneElse(line) && npmCommand.test(unquoted(line));
-  for (const line of ['Put "npm test" in your CI config.', '- run: "npm ci"']) {
-    assert.equal(namesNpm(line), true, "this repo's instruction, quotes or not: " + line);
-  }
-  // And what stays somebody else's — a gate handed to a child agent, single-quoted or not, and a
-  // blockquote.
-  for (const line of [
-    '- **Scripted workflows** — `agent()` also takes `gate: "npm test"` to verify a child',
-    "Recognize it by `gate: 'npm test'` on the fix agent.",
-    '> npm test is what the loop did for months',
+  // The whole table, so this is measured once instead of re-derived by each reviewer: the lines a
+  // reader of this repo acts on (true), and the commands handed to something else (false).
+  for (const [line, expected] of [
+    // An instruction carrying a phrase in quotes, and a CI step.
+    ['Put "npm test" in your CI config.', true],
+    ['- run: "npm ci"', true],
+    // The gate exemption, narrowed: only a gate whose *value is a command* is somebody else's.
+    ['- **Scripted workflows** — `agent()` also takes `gate: "npm test"` to verify a child', false],
+    ["Recognize it by `gate: 'npm test'` on the fix agent.", false],
+    ['`agent(prompt, { gate: "npm test" })` runs the command after the agent finishes', false],
+    ['Then set gate: "lint" and also run npm test.', true],
+    // Somebody talking, and this repo's own instruction wearing code formatting.
+    ['| "fix the failing test until `npm test` passes" | a gate on the fix agent |', false],
+    ['> npm test is what the loop did for months', false],
+    ['The gate runs `npm test` for you', true],
+    ['run npm ci at the root', true],
   ]) {
-    assert.equal(namesNpm(line), false, "not this repo's instruction: " + line);
-  }
-  // A quotation that is a sentence is somebody talking; one that is a command is handed to a
-  // machine, which is the difference the old line-wide exemption could not see.
-  assert.equal(
-    namesNpm('| "fix the failing test until `npm test` passes" | a gate on the fix agent |'),
-    false,
-    'a quoted utterance is not the document instructing its reader',
-  );
-  // A reader's instruction stays one whether or not it wears code formatting.
-  for (const line of ['The gate runs `npm test` for you', 'run npm ci at the root']) {
-    assert.equal(namesNpm(line), true, "this repo's own instruction: " + line);
+    assert.equal(namesNpm(line), expected, (expected ? 'must flag: ' : 'must not flag: ') + line);
   }
 });
 

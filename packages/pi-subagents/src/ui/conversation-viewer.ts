@@ -403,8 +403,10 @@ export class ConversationViewer implements Component {
     return dim ? lines.map(l => this.theme.fg("dim", l)) : lines;
   }
 
-  /** Render `text` as Markdown, reusing this message's component instance. */
-  private markdownLines(msg: AgentSession["messages"][number], text: string, width: number, dim: boolean): string[] {
+  // `readonly string[]`, because that is what pi-tui 1.8's `Markdown.render()` declares — the
+  // renderer hands back a view it may freeze, and this never mutates it (both callers only spread
+  // it). Declaring `string[]` type-checked against 0.99 and stopped compiling against 1.8.
+  private markdownLines(msg: AgentSession["messages"][number], text: string, width: number, dim: boolean): readonly string[] {
     let entry = this.markdownCache.get(msg);
     if (!entry) {
       entry = {

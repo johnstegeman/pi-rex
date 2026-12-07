@@ -48,7 +48,7 @@ Or load this package directly for development:
 pi -e ./src/index.ts
 ```
 
-This package requires pi **0.99.0 or newer**: this fork is ported to `@earendil-works/*` 0.99.1, and the `peerDependencies` ranges for `@earendil-works/pi-coding-agent`, `pi-ai` and `pi-tui` declare `>=0.99.0`, so an older host is rejected at install time rather than failing later. (It also builds on `constrainedSampling`, pi 0.82.0, and pi-tui's `stripTerminalSequences`, 0.84.0 — both covered by that floor.)
+This package requires pi **0.99.0 or newer**: this fork is developed against `@earendil-works/*` 1.8.0, and the `peerDependencies` ranges for `@earendil-works/pi-coding-agent`, `pi-ai` and `pi-tui` declare `>=0.99.0`, so an older host is rejected at install time rather than failing later. (It also builds on `constrainedSampling`, pi 0.82.0, and pi-tui's `stripTerminalSequences`, 0.84.0 — both covered by that floor.)
 
 ### Other hosts
 

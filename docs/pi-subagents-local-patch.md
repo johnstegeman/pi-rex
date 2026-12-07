@@ -38,7 +38,9 @@ in 0.99.0, the same release that added `codemode`. There is no intermediate vers
 
 The port is:
 
-- **devDependencies** at `0.99.1`; **peer ranges** at `>=0.99.0`.
+- **devDependencies** at `1.8.0` — the version the host runs — with **peer ranges** at
+  `>=0.99.0`, which 1.8.0 satisfies. The port itself landed at 0.99.1; the devDeps are
+  aligned to the host since, so the suite is tested against the pi the developer has.
 - **`src/mention-clone.ts`** adapted to the split extension context and the read-only
   agent system prompt (see the file's own comments).
 - **`src/index.ts`** — the `Agent` tool's handler now declares its context as

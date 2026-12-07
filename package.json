@@ -28,7 +28,6 @@
     "node": ">=22.18.0"
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "0.99.1",
     "semver": "^7"
   },
   "pi": {
