@@ -649,12 +649,8 @@ test("a jj diff that fails is an error naming the command and its exit code", as
 });
 
 test("status defaults to the current directory", async () => {
-  // The current directory is lent by the helper rather than inherited: an absent `where` has to
-  // mean "here", and it is detection — not the test — that asks the filesystem whether "here"
-  // holds a `.jj`. Run this suite from a jj checkout, as in this repo's own workspace, and the
-  // inherited directory answers that question with a checkout the fixture never described. The
-  // helper lends a fresh empty temp directory, so the assertion is about the default and not
-  // about which checkout the machine happens to run the suite in.
+  // The current directory is lent by the helper, so this is about the default and not about the
+  // checkout the suite happens to run in — see helpers/neutral-cwd.mjs.
   await withNeutralCwd(async () => {
     const { exec, calls } = fakeExec({
       [JJ_ROOT]: JJ_ABSENT,

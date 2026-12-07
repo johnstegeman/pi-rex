@@ -13,10 +13,11 @@
 //
 // So those three tests lend the process a directory that is guaranteed to be nothing: `mkdtempSync`
 // always creates a *new*, empty directory under `os.tmpdir()`, and a directory that was just made
-// holds neither a `.jj` nor a `.git` (asserted in this helper's own test). `node --test` runs each
-// test file in its own process, and inside a file runs top-level tests one at a time, so the chdir
-// cannot reach another file or a sibling test; restoring in a `finally` keeps that true when an
-// assertion throws.
+// holds neither a `.jj` nor a `.git` — nor does any directory above it, which is the half that
+// matters, because detection walks ancestors (both halves are asserted in this helper's own test).
+// `node --test` runs each test file in its own process, and inside a file runs top-level tests one
+// at a time, so the chdir cannot reach another file or a sibling test; restoring in a `finally`
+// keeps that true when an assertion throws.
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -36,8 +37,10 @@ import { join } from "node:path";
 export async function withNeutralCwd(body) {
   const before = process.cwd();
   const dir = mkdtempSync(join(realpathSync(tmpdir()), "pi-vcs-cwd-"));
-  process.chdir(dir);
+  // Inside the `try`: a chdir that fails would otherwise leave the directory it just made behind,
+  // and the cleanup that removes it is the `finally` below.
   try {
+    process.chdir(dir);
     return await body(dir);
   } finally {
     process.chdir(before);

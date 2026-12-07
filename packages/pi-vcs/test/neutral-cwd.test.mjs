@@ -8,13 +8,23 @@
 import assert from "node:assert/strict";
 import { existsSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, sep } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { test } from "node:test";
 import { withNeutralCwd } from "./helpers/neutral-cwd.mjs";
 
 // The real temp root: on macOS `tmpdir()` answers `/var/...`, which is a symlink into
 // `/private/var`, and `process.cwd()` always answers the resolved path.
 const TMP = realpathSync(tmpdir());
+
+/** `dir`, then its parent, then its parent's — up to the filesystem root, inclusive. */
+function* ancestorsOf(dir) {
+  for (let at = dir; ; ) {
+    yield at;
+    const up = dirname(at);
+    if (up === at) return;
+    at = up;
+  }
+}
 
 test("withNeutralCwd lends a fresh empty directory and gives the current directory back", async () => {
   const before = process.cwd();
@@ -41,12 +51,21 @@ test("withNeutralCwd restores the current directory even when the body throws", 
   assert.equal(process.cwd(), before, "a throwing body must not leave the process chdir'd");
 });
 
-test("the directory it lends holds no checkout, so the tests cannot depend on one", async () => {
-  // The premise, stated once: a fresh temp directory is neither a jj nor a git checkout, so
-  // detection's filesystem question ("does the directory I was handed hold a .jj?") has an answer
-  // that does not vary with the machine the suite runs on.
+test("the directory it lends, and every directory above it, holds no checkout", async () => {
+  // The premise, stated once. A fresh temp directory holds neither a `.jj` nor a `.git` — but that
+  // is only half of it: detection walks *ancestors*, so a `.jj` above `TMPDIR` decides the lent
+  // directory too, and reproduces the `VcsError` this helper exists to keep out of the suite. So
+  // every directory from the lent one up to the filesystem root is checked, not just the leaf.
   await withNeutralCwd(async (dir) => {
-    assert.equal(existsSync(join(dir, ".jj")), false);
-    assert.equal(existsSync(join(dir, ".git")), false);
+    for (const ancestor of [...ancestorsOf(dir)]) {
+      for (const marker of [".jj", ".git"]) {
+        assert.equal(
+          existsSync(join(ancestor, marker)),
+          false,
+          `${ancestor} holds a ${marker}. Detection walks up from the lent directory, so this`
+            + ` machine needs a TMPDIR outside every checkout; ${TMP} is inside one.`
+        );
+      }
+    }
   });
 });

@@ -483,13 +483,9 @@ test("a path a verb cannot work without is refused before any command runs", asy
 });
 
 test("a where that is not a usable string falls back to the current directory", async () => {
-  // The current directory is lent by the helper rather than inherited: an absent `where` has to
-  // mean "here", and it is detection — not the test — that asks the filesystem whether "here"
-  // holds a `.jj`. Run this suite from a jj checkout, as in this repo's own workspace, and the
-  // inherited directory answers that question with a checkout the fixture never described, so
-  // the second probe of each call never runs and the four calls below become two. The helper
-  // lends a fresh empty temp directory, so the assertion is about the fallback and not about
-  // which checkout the machine happens to run the suite in.
+  // The current directory is lent by the helper, so this is about the fallback and not about the
+  // checkout the suite happens to run in. Inherited, a `.jj` here fails the second probe of each
+  // call, and the four calls below become two — see helpers/neutral-cwd.mjs.
   await withNeutralCwd(async () => {
     const cwds = [];
     const tools = [];

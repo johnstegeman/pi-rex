@@ -44,7 +44,7 @@
  *     boundary instead of finishing a walk nobody is waiting for. A cancelled run throws: a partial
  *     install list returned as a result would read as a provisioned copy.
  */
-import { readdirSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { VcsError } from "./errors.ts";
 import { TIMEOUT_EXIT, type Exec, type ExecResult } from "./exec.ts";
@@ -185,12 +185,17 @@ function plan(root: string, packageDir?: string): Install[] {
 }
 
 /**
- * The two directories a package-scoped copy installs: its root, and the package the caller named.
+ * The directories a package-scoped copy installs: its root, and the package the caller named — or
+ * the root alone when the root is a workspace.
  *
- * Named rather than walked, so the answer says which two and a misspelt directory is a refusal that
+ * Named rather than walked, so the answer says which and a misspelt directory is a refusal that
  * lists what the copy holds. `packageDir` is resolved against the copy, and a path that resolves
  * outside it is refused: provisioning somebody else's tree from a copy's settings would install
  * dependencies into a checkout this run was never given.
+ *
+ * A root that holds a lockfile and declares `workspaces` is the whole answer: its frozen install
+ * builds the member's dependencies too, and the member has no lockfile of its own to run — which is
+ * why a member with none is not the refusal it is in a copy without a workspace at the root.
  */
 function scopedPlan(root: string, packageDir: string): Install[] {
   const dir = resolve(root, packageDir);
@@ -204,6 +209,9 @@ function scopedPlan(root: string, packageDir: string): Install[] {
     );
   }
   const installs = onlyInstall(root, root);
+  // A workspace member is installed by the root's lockfile, not by one of its own: there is nothing
+  // to run in the member, and the root's `npm ci` already built its dependencies.
+  if (declaresWorkspaces(root) && installs.length > 0) return installs;
   const nested = onlyInstall(root, dir);
   if (nested.length === 0) {
     throw new VcsError(
@@ -213,6 +221,18 @@ function scopedPlan(root: string, packageDir: string): Install[] {
     );
   }
   return [...installs, ...nested];
+}
+
+/** Whether this directory's manifest declares `workspaces` — the root of a monorepo's tree. */
+function declaresWorkspaces(dir: string): boolean {
+  try {
+    const manifest = JSON.parse(readFileSync(join(dir, MANIFEST), "utf8"));
+    return manifest?.workspaces !== undefined && manifest.workspaces !== null;
+  } catch {
+    // An unreadable or unparseable root manifest is not a workspace claim: the member install below
+    // answers with its own refusal, which names the directory the caller asked for.
+    return false;
+  }
 }
 
 /** The install for one directory, if it has one — by the same lockfile table the walk uses. */

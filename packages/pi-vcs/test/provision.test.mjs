@@ -255,6 +255,22 @@ test("scoped to a package: the workspace root and that package, and nothing else
   assert.deepEqual(done, ["npm ci in .", "npm ci in packages/b"]);
 });
 
+test("scoped into a workspace copy installs the root alone: its lock covers the member", async (t) => {
+  // A workspace member in a healthy monorepo has no lockfile of its own — the root's frozen install
+  // builds the whole tree, members included. Refusing that as "there is no lockfile to install in
+  // packages/b" was wrong for exactly the copies a scoped provision exists to serve, so a root that
+  // holds a lock and declares `workspaces` is the whole answer.
+  const root = tree(t, {
+    "package.json": JSON.stringify({ name: "root", workspaces: ["packages/*"] }),
+    "package-lock.json": "{}",
+    "packages/b/package.json": "{}",
+  });
+  const { exec, calls } = fakeExec({ "npm ci": {} });
+
+  assert.deepEqual(await provisionWorkspace(exec, root, { packageDir: "packages/b" }), ["npm ci in ."]);
+  assert.deepEqual(where(calls), [{ line: "npm ci", cwd: root }]);
+});
+
 test("scoped to a package with no lockfile is a refusal, not an empty provision", async (t) => {
   // A copy scoped to a package that has nothing to install would come back "provisioned with
   // nothing" — which reads as a complete answer. The caller named a gate; there is no lockfile for
