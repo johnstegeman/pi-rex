@@ -97,3 +97,52 @@ test('the dated design documents are not rewritten', () => {
     '2026-12-07-pi-rex-mise-dev-loop-design.md',
   ], 'a new dated spec is a deliberate act; editing an old one is not');
 });
+
+// Every `run:` block in the workflow, whether the command sits on the key's own line
+// (`- run: mise run guards`) or under a block scalar (`run: |`). A line walk, not a regex:
+// only the indentation says where one step's block ends and the next one begins.
+const runBlocks = (yaml) => {
+  const lines = yaml.split('\n');
+  const blocks = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const key = lines[i].match(/^(\s*)(?:-\s+)?run:[ \t]*(.*)$/);
+    if (!key) continue;
+    const [, indent, first] = key;
+    const body = [first];
+    if (/^\|[-+\d]*$/.test(first.trim())) {
+      for (let j = i + 1; j < lines.length; j += 1) {
+        if (lines[j].trim() !== '' && lines[j].match(/^\s*/)[0].length <= indent.length) break;
+        body.push(lines[j]);
+      }
+    }
+    blocks.push(body.join('\n').trim());
+  }
+  return blocks.filter((block) => block !== '');
+};
+
+test('CI drives mise, and installs no tool by hand', () => {
+  const workflow = read('.github/workflows/ci.yml');
+  // Three jobs, so at least three blocks; the old workflow's seven jobs each hand-installed
+  // their own tool, which is what this floor used to count.
+  const blocks = runBlocks(workflow);
+  assert.ok(blocks.length >= 3, 'every job should have at least one run block');
+  for (const body of blocks) {
+    assert.match(body, /mise run [A-Za-z0-9:._-]+/, 'a run block must drive a mise task: ' + body.trim());
+  }
+  for (const forbidden of ['actions/setup-node', 'npm ci', 'npm install', 'npx ', 'curl ', 'sudo ']) {
+    assert.ok(!workflow.includes(forbidden), 'the workflow still contains: ' + forbidden);
+  }
+  // Pinned to a commit SHA, with the tag left readable beside it: an unpinned `@v5` is a
+  // moving target, and a bare SHA is a mystery.
+  assert.match(workflow, /jdx\/mise-action@[0-9a-f]{40} +# v5/);
+  assert.match(workflow, /MISE_LOCKED: "1"/);
+  assert.match(workflow, /version: "2026\.12\.2"/);
+  // Counted under `jobs:` only: the `on:` block has two-space keys of its own (`push:`),
+  // which are triggers, not jobs.
+  const jobSection = workflow.slice(workflow.indexOf('\njobs:\n'));
+  const jobs = jobSection
+    .split('\n')
+    .filter((line) => /^  [a-z][a-z-]*:$/.test(line))
+    .map((line) => line.trim());
+  assert.deepEqual(jobs, ['gates-list:', 'guards:', 'package-gates:'], 'three jobs, not seven');
+});

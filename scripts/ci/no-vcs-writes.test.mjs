@@ -17,6 +17,7 @@ import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeF
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { toolPins } from './mise-toml.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const { JJ_COMMANDS, jjCommandsFromHelp } = await import('./no-vcs-writes.mjs');
@@ -439,14 +440,12 @@ test('a file over the size cap is reported, not skipped silently', () => {
 
 test('the jj command list is what `jj help` on the pinned floor says', (t) => {
   // A closed list is only as good as the pass that built it, and this one was built once, by hand,
-  // and then trusted. The pin is read from the workflow that installs it rather than repeated
-  // here: if the floor moves, this test moves with it, and the two cannot disagree. Every `JJV=` in
-  // the file has to be the same number, or the next job to install jj tests a different floor.
-  const workflow = readFileSync(join(REPO_ROOT, '.github/workflows/ci.yml'), 'utf8');
-  const pins = [...workflow.matchAll(/JJV=(\d+\.\d+\.\d+)/g)].map((m) => m[1]);
-  assert.ok(pins.length > 0, 'the pinned jj version must stay findable in .github/workflows/ci.yml as JJV=x.y.z');
-  assert.equal(new Set(pins).size, 1, `every job must pin the same jj: ${pins.join(', ')}`);
-  const [pin] = pins;
+  // and then trusted. The pin is read from the toolchain statement rather than repeated here: if
+  // the floor moves, this test moves with it, and the two cannot disagree. `mise.toml` is now the
+  // only thing that installs jj - CI installs it through mise too - so there is one pin, and no
+  // per-job `JJV=` left in the workflow to drift away from it.
+  const pin = toolPins(readFileSync(join(REPO_ROOT, 'mise.toml'), 'utf8')).jj;
+  assert.match(pin, /^\d+\.\d+\.\d+$/, 'mise.toml must pin jj to a full x.y.z, so the floor is a release');
 
   let help;
   try {

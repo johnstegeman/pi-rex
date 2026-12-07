@@ -13,164 +13,60 @@ concurrency:
 permissions:
   contents: read
 
+# mise owns the toolchain here exactly as it does on a laptop: jdx/mise-action installs what
+# mise.toml pins (node, jj, jactionlint, shellcheck) at the versions mise.lock resolved, the
+# [deps.npm] provider installs the workspace tree from the root lockfile, and every step below is
+# a task a developer can run. Nothing is fetched by hand, so CI and the laptop cannot drift.
+env:
+  MISE_LOCKED: "1"
+
 jobs:
-  manifest:
-    name: Manifest / registration
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Run the root manifest guard
-        run: node --test scripts/ci/manifest.test.mjs
-
-  deps-mirror:
-    name: Deps mirrored in root
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Cache semver helper
-        id: depsmirror-cache
-        uses: actions/cache@v4
-        with:
-          path: /tmp/depsmirror
-          key: depsmirror-semver7-${{ runner.os }}-v1
-      - name: Install semver helper
-        if: steps.depsmirror-cache.outputs.cache-hit != 'true'
-        run: npm install --no-save semver@^7 --prefix /tmp/depsmirror --silent
-      - name: Run dep-mirror gate
-        env:
-          NODE_PATH: /tmp/depsmirror/node_modules
-        run: node scripts/ci/check-deps-mirror.mjs
-      - name: Run dep-mirror tests
-        env:
-          NODE_PATH: /tmp/depsmirror/node_modules
-        run: node --test scripts/ci/check-deps-mirror.test.mjs
-      # The manifest check above compares declarations; this proves the one that installs. A
-      # `file:` entry can be misspelled into a path outside the repository, and `npm install` does
-      # not complain — it creates the dependency as a symlink to nothing, and every `import` of the
-      # name fails later, on the documented install path, naming no manifest. pi-vcs has no
-      # dependencies of its own, so a throwaway package that installs the root's declared spec and
-      # resolves it costs seconds and no registry tree.
-      - name: Prove the root's pi-vcs entry installs and resolves
-        run: |
-          set -euo pipefail
-          target="$(node -e "
-            const path = require('node:path');
-            const spec = require('./package.json').dependencies['pi-vcs'];
-            if (!spec.startsWith('file:')) { throw new Error('pi-vcs is not a file: dependency: ' + spec); }
-            process.stdout.write(path.resolve(process.cwd(), spec.slice('file:'.length)));
-          ")"
-          test -d "$target" || { echo "::error::the root's pi-vcs entry resolves to $target, which is not a directory"; exit 1; }
-          probe="$(mktemp -d)"
-          cd "$probe" || exit 1
-          printf '{"name":"pi-vcs-probe","private":true}' > package.json
-          npm install --ignore-scripts --no-audit --no-fund --no-package-lock --silent "pi-vcs@file:$target"
-          # `require.resolve` of the package itself, not of a subpath: pi-vcs's `exports` maps the
-          # package to its `.ts` entry, so only the entry is resolvable — and the entry resolving is
-          # exactly the claim (a symlink to a directory that is not there resolves to nothing).
-          node -e "console.log('resolved pi-vcs to', require.resolve('pi-vcs'))"
-
-  vcs-neutrality:
-    name: No VCS writes outside pi-vcs
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      # The guard's test file regenerates `JJ_COMMANDS` from `jj help` and fails when the list has
-      # drifted from the floor (`jj next`, `jj restore` and ten others were missing once). Without
-      # jj that check skips visibly, which is right on a laptop and wrong here: this is the job
-      # that owns the claim, so it installs the same pinned build the package gates use.
-      - name: Install pinned jj
-        run: |
-          set -euo pipefail
-          JJV=0.47.1
-          # The release publishes no checksum asset, so the digest is pinned here: the step fails
-          # before installing anything if the tarball is not the one this line names.
-          JJSHA=d4b657f622ee50929c8916466dfa3d6a6c17a0a32b50e7b2c793707ec9ebcad7
-          curl -fsSL -o jj.tar.gz "https://github.com/jj-vcs/jj/releases/download/v${JJV}/jj-v${JJV}-x86_64-unknown-linux-musl.tar.gz"
-          echo "${JJSHA}  jj.tar.gz" | sha256sum -c -
-          tar -xzf jj.tar.gz && sudo install -m755 ./jj /usr/local/bin/jj && jj --version
-      - name: Run the VCS-neutrality guard's tests
-        run: node --test scripts/ci/no-vcs-writes.test.mjs
-      - name: Run the VCS-neutrality guard
-        run: node scripts/ci/no-vcs-writes.mjs
-
-  gate-selftest:
-    name: Package gate self-test
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Run the package-gate test suite
-        run: node --test scripts/ci/package-gate.test.mjs
-
-  workflow-lint:
-    name: Actionlint workflows
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install actionlint (pinned v1.7.12)
-        run: |
-          set -euo pipefail
-          ALV=v1.7.12
-          ALV_NUM="${ALV#v}"
-          curl -fsSL -o "actionlint_${ALV_NUM}_linux_amd64.tar.gz" \
-            "https://github.com/rhysd/actionlint/releases/download/${ALV}/actionlint_${ALV_NUM}_linux_amd64.tar.gz"
-          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/${ALV}/actionlint_${ALV_NUM}_checksums.txt" \
-            | grep -F "actionlint_${ALV_NUM}_linux_amd64.tar.gz" > checksums.txt
-          sha256sum -c checksums.txt
-          tar -xzf "actionlint_${ALV_NUM}_linux_amd64.tar.gz"
-          sudo mv actionlint /usr/local/bin/
-      - name: Lint workflows
-        run: actionlint .github/workflows/*.yml
-
   gates-list:
     name: Package gate inventory
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       packages: ${{ steps.list.outputs.packages }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
-          node-version: 22
+          persist-credentials: false
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92  # v5
+        with:
+          version: "2026.12.2"
       - name: List gated packages
         id: list
         run: |
           set -euo pipefail
-          packages="$(node scripts/ci/package-gate.mjs --list --json)"
-          echo "packages=$packages" >> "$GITHUB_OUTPUT"
+          echo "packages=$(mise run gate:list)" >> "$GITHUB_OUTPUT"
+
+  guards:
+    name: Guards / repo invariants
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92  # v5
+        with:
+          version: "2026.12.2"
+      - run: mise run guards
 
   package-gates:
     name: Package gate (${{ matrix.package }})
     needs: gates-list
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         package: ${{ fromJSON(needs.gates-list.outputs.packages) }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: package-lock.json
-      - name: Install pinned jj
-        run: |
-          set -euo pipefail
-          JJV=0.47.1
-          # The release publishes no checksum asset, so the digest is pinned here: the step fails
-          # before installing anything if the tarball is not the one this line names.
-          JJSHA=d4b657f622ee50929c8916466dfa3d6a6c17a0a32b50e7b2c793707ec9ebcad7
-          curl -fsSL -o jj.tar.gz "https://github.com/jj-vcs/jj/releases/download/v${JJV}/jj-v${JJV}-x86_64-unknown-linux-musl.tar.gz"
-          echo "${JJSHA}  jj.tar.gz" | sha256sum -c -
-          tar -xzf jj.tar.gz && sudo install -m755 ./jj /usr/local/bin/jj && jj --version
-      - name: Gate ${{ matrix.package }}
-        run: node scripts/ci/package-gate.mjs "${{ matrix.package }}"
+          persist-credentials: false
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92  # v5
+        with:
+          version: "2026.12.2"
+      - run: mise run test:package ${{ matrix.package }}
