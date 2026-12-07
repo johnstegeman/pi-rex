@@ -44,7 +44,12 @@ test('the deps provider can work: min_version and experimental are set', () => {
   );
 });
 test('mise.lock locks exactly the pinned tools', () => {
-  const names = [...read('mise.lock').matchAll(/^\[\[tools\.([^\]]+)\]\]$/gm)].map((m) => m[1]).sort();
+  // Leading whitespace is tolerated so the assertion survives a lock written with indented
+  // tables; the trade is that a *nested* `[[tools.x]]` at any depth would count — mise's writer
+  // emits them flush left, so today it cannot.
+  const names = [...read('mise.lock').matchAll(/^\s*\[\[tools\.([^\]]+)\]\]\s*$/gm)]
+    .map((m) => m[1])
+    .sort();
   assert.deepEqual(names, ['jactionlint', 'jj', 'node', 'shellcheck']);
 });
 test('mise.lock records the version each pin resolves to', () => {
@@ -58,7 +63,7 @@ test('mise.lock records the version each pin resolves to', () => {
       // A pin may be a minor (`node = "24"`), so the lock's resolved version only has to
       // start with it: that is what "resolves to" means, and equality would fail on every
       // minor pin while still catching a lock that names a different release.
-      new RegExp('^version = "' + pin.replace(/\./g, '\\.'), 'm'),
+      new RegExp('^version = "' + pin.replace(/\./g, '\\.') + '(\\.[0-9]+)*"$', 'm'),
       name + ' resolves to a version its pin does not name',
     );
   }
@@ -104,13 +109,15 @@ test('guards is pinned line for line, and check still delegates to it', () => {
 test('the AGENTS.md task table names every task, so it cannot rot', () => {
   // The table is hand-kept and had already missed `gate:list`. A generated second copy of it would
   // be another thing to drift, so instead the table is pinned to the task list it describes.
+  // A *table row*, not a mention: six of the task names also appear in the prose around the table,
+  // so a looser match would keep passing after the row it pins was deleted.
   const agents = read('AGENTS.md');
   for (const task of taskNames(read('mise.toml'))) {
     const escaped = task.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     assert.match(
       agents,
-      new RegExp('mise run ' + escaped + '(?![A-Za-z0-9:._-])'),
-      'AGENTS.md has no row for mise run ' + task,
+      new RegExp('^\\| `mise run ' + escaped + '(?![A-Za-z0-9:._-])', 'm'),
+      'AGENTS.md has no table row for mise run ' + task,
     );
   }
 });
@@ -179,6 +186,17 @@ const runBlocks = (yaml) => {
     blocks.push(body.join('\n').trim());
   }
   return blocks.filter((block) => block !== '');
+  return blocks.filter((block) => block !== '');
+};
+
+// One job of the workflow, from its two-space key to the next line dedented to a key or the file
+// root: the same indentation walk `runBlocks` and `stepOf` do.
+const jobOf = (yaml, name) => {
+  const start = yaml.indexOf(`\n  ${name}:\n`);
+  assert.notEqual(start, -1, `the workflow has no job "${name}"`);
+  const rest = yaml.slice(start + 1);
+  const end = rest.slice(1).search(/\n {0,2}\S/);
+  return end === -1 ? rest : rest.slice(0, end + 1);
 };
 
 test('CI drives mise, and installs no tool by hand', () => {
@@ -189,6 +207,16 @@ test('CI drives mise, and installs no tool by hand', () => {
   assert.ok(blocks.length >= 3, 'every job should have at least one run block');
   for (const body of blocks) {
     assert.match(body, /mise run [A-Za-z0-9:._-]+/, 'a run block must drive a mise task: ' + body.trim());
+    // *Only* a mise task, plus shell plumbing: a block that drives one and then hand-runs `npm
+    // install` of its own is the workflow this test exists to forbid. The one exception is pinned
+    // to its exact text below — the inventory step parses the task's own stdout with `node -e`,
+    // installs nothing, and has its own test.
+    const withoutTheParse = body.replace(/^\s*node -e 'JSON\.parse\(process\.argv\[1\]\)' "\$packages"$/m, '');
+    assert.doesNotMatch(
+      withoutTheParse,
+      /^\s*(?:node|npm|npx|curl|wget|sudo|apt-get|brew)\b/m,
+      'a run block may not run a command of its own: ' + body.trim(),
+    );
   }
   for (const forbidden of ['actions/setup-node', 'npm ci', 'npm install', 'npx ', 'curl ', 'sudo ']) {
     assert.ok(!workflow.includes(forbidden), 'the workflow still contains: ' + forbidden);
@@ -196,6 +224,14 @@ test('CI drives mise, and installs no tool by hand', () => {
   // Pinned to a commit SHA, with the tag left readable beside it: an unpinned `@v5` is a
   // moving target, and a bare SHA is a mystery.
   assert.match(workflow, /jdx\/mise-action@[0-9a-f]{40} +# v5/);
+  // One pinned checkout per job, and every one of them keeps its credentials out of the tree: a
+  // count catches a job added without either, which a presence match cannot.
+  assert.equal([...workflow.matchAll(/actions\/checkout@[0-9a-f]{40} +# v4/g)].length, 3, 'one pinned checkout per job');
+  assert.equal(
+    [...workflow.matchAll(/^\s*persist-credentials: false$/gm)].length,
+    3,
+    'every checkout keeps its credentials out of the tree',
+  );
   assert.match(workflow, /MISE_LOCKED: "1"/);
   assert.match(workflow, /version: "2026\.12\.2"/);
   // Counted under `jobs:` only: the `on:` block has two-space keys of its own (`push:`),
@@ -206,6 +242,14 @@ test('CI drives mise, and installs no tool by hand', () => {
     .filter((line) => /^  [a-z][a-z-]*:$/.test(line))
     .map((line) => line.trim());
   assert.deepEqual(jobs, ['gates-list:', 'guards:', 'package-gates:'], 'three jobs, not seven');
+  // And *which* task each job runs, so a swap between the two is a failure here rather than a
+  // pipeline that lints nothing and gates packages with the repo guards.
+  const guardsJob = jobOf(jobSection, 'guards');
+  const gateJob = jobOf(jobSection, 'package-gates');
+  assert.match(guardsJob, /^ +- run: mise run guards$/m);
+  assert.doesNotMatch(guardsJob, /test:package/, 'the guards job runs no package suite');
+  assert.match(gateJob, /^ +- run: mise run test:package \$\{\{ matrix\.package \}\}$/m);
+  assert.doesNotMatch(gateJob, /mise run guards/, 'the package job runs the guard set once, in its own job');
 });
 
 // One step of the workflow, from its `- name:` to the next line dedented to job or file level: only
@@ -252,19 +296,25 @@ const packageDocs = (pkg) => {
         .map((name) => join('packages', pkg, 'docs', name))
     : [];
   return [
-    ...readdirSync(dir)
-      .filter((name) => name.endsWith('.md') && name !== 'CHANGELOG.md')
-      .map((name) => join('packages', pkg, name)),
+    // `withFileTypes`, so a stray file beside the documents — a `.DS_Store`, an editor's
+    // swap file — is skipped rather than read as a package whose directory does not exist:
+    // `readdirSync` on `packages/.DS_Store` is an ENOTDIR crash, not a readable failure.
+    ...readdirSync(dir, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.endsWith('.md') && entry.name !== 'CHANGELOG.md')
+      .map((entry) => join('packages', pkg, entry.name)),
     ...underDocs,
   ];
 };
 const DOCS = [
   'README.md',
   'AGENTS.md',
-  ...readdirSync(join(REPO, 'docs'))
-    .filter((name) => name.endsWith('.md'))
-    .map((name) => join('docs', name)),
-  ...readdirSync(join(REPO, 'packages')).flatMap(packageDocs),
+  ...readdirSync(join(REPO, 'docs'), { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith('.md'))
+    .map((entry) => join('docs', entry.name)),
+  ...readdirSync(join(REPO, 'packages'), { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .flatMap(packageDocs),
 ].sort();
 
 test('the doc rule reads every package document, not a hand-kept handful', () => {
@@ -290,7 +340,14 @@ test('every mise run in the docs names a task that exists', () => {
 // An npm command that is not this repo's: a `gate` takes a command handed to a child agent to run in
 // *its* project — `gate: "npm test"` in the `agent()` docs, and the quotes of what a user says
 // around it — and a blockquote is somebody talking rather than an instruction to the reader.
-const belongsToSomeoneElse = (line) => /\bgate/i.test(line) || /^\s*>/.test(line);
+//
+// Structural, not "the line mentions a gate": a line with the word `gate` in it is not thereby
+// somebody else's — "the gate runs `npm test`" is an instruction to this repo's reader, and it is
+// exactly what the old test would have waved through. The shapes that *are* somebody else's are a
+// `gate:` setting (`gate: 'npm test'`), an npm command inside a quoted utterance (a user telling
+// their own agent what to run), and a blockquote — somebody talking, not the document instructing.
+const belongsToSomeoneElse = (line) =>
+  /\bgate\s*:\s*['"`]/.test(line) || /"[^"]*\b(?:npm|npx)\b[^"]*"/.test(line) || /^\s*>/.test(line);
 
 test('no doc tells a reader to install or test with npm', () => {
   // Every subcommand, so `npm i`, `npm -w` and `npm --prefix` are as loud as `npm ci`, and `npx`

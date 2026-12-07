@@ -64,3 +64,20 @@ test('an indented header still opens its table', () => {
   const indented = ['  [tools] # the pinned toolchain', '  node = "22"', '', '[settings]'].join('\n');
   assert.deepEqual(toolPins(indented), { node: '22' });
 });
+test('a header whose comment has no space before it still opens its table', () => {
+  // `[tools]#the pinned toolchain` is a header with a comment glued to it. It opened nothing while
+  // the strip needed whitespace before the `#`, and the pins it holds then read as absent.
+  const tight = ['[tools]#the pinned toolchain', 'node = "22"', '', '[settings]'].join('\n');
+  assert.deepEqual(toolPins(tight), { node: '22' });
+});
+test('a # inside a bare value is part of the value', () => {
+  // The other half of the header fix: a value is only stripped of a comment that follows
+  // whitespace, so `a#b` — a bare value with a `#` in it — keeps every character.
+  assert.deepEqual(toolPins(['[tools]', 'flag = a#b', ''].join('\n')), { flag: 'a#b' });
+});
+test('a multi-line value reads as its opener line', () => {
+  // The header promises the *opener line* for a `"""` block, as it already gives for
+  // `sources = [`. Reading the opener as a closed empty string broke that promise.
+  const block = ['[tools]', 'description = """', 'still part of it', '"""', ''].join('\n');
+  assert.deepEqual(tableEntries(tableBody(block, 'tools')), [['description', '"""']]);
+});
