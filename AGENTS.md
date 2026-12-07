@@ -32,7 +32,7 @@ a bug, not a saving.
 | Task | What it does |
 |---|---|
 | `mise run check` | The gate: guards, workflow lint, every package's gate. Run this before handing off. |
-| `mise run guards` | The repo guards and the workflow lint alone — no package suites (a cold tree installs first, through `[deps.npm]`). |
+| `mise run guards` | The repo guards and the workflow lint alone — no package suites (a cold tree runs the workspace install first). |
 | `mise run test:package <name>` | One package's composed gate. |
 | `mise run test:packages` | Every package's composed gate — the suites half of `check`, without the guards. |
 | `mise run gate:list` | The gated package list as a JSON array — what the CI matrix consumes. |

@@ -134,7 +134,7 @@ The gated package list as a JSON array (what the CI matrix consumes)
 
 - **Usage:** `guards`
 
-Repo guards and workflow lint - no package suites (a cold tree installs first, through [deps.npm])
+Repo guards and workflow lint - no package suites (a cold tree runs the workspace install first)
 
 ## `pkg`
 

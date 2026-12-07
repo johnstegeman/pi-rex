@@ -6,9 +6,10 @@
 // `manifest.test.mjs` reads `package.json`.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { tmpdir } from 'node:os';
 import { tableBody, tableEntries, taskNames, toolPins } from './mise-toml.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -304,6 +305,13 @@ const packageDocs = (pkg) => {
     ...underDocs,
   ];
 };
+// A directory, or a symlink that resolves to one: a linked package is still a package, and the walk
+// must read its documents rather than drop them silently. A link to nothing is not a package —
+// `throwIfNoEntry: false` says so instead of turning the walk into a crash.
+const isPackageDirectory = (dir) => (entry) =>
+  entry.isDirectory() ||
+  (entry.isSymbolicLink() &&
+    statSync(join(dir, entry.name), { throwIfNoEntry: false })?.isDirectory() === true);
 const DOCS = [
   'README.md',
   'AGENTS.md',
@@ -311,7 +319,7 @@ const DOCS = [
     .filter((entry) => entry.isFile() && entry.name.endsWith('.md'))
     .map((entry) => join('docs', entry.name)),
   ...readdirSync(join(REPO, 'packages'), { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
+    .filter(isPackageDirectory(join(REPO, 'packages')))
     .map((entry) => entry.name)
     .flatMap(packageDocs),
 ].sort();
@@ -328,6 +336,29 @@ test('the doc rule reads every package document, not a hand-kept handful', () =>
     'every *.md under a package docs/ is read: ' + DOCS.join(', '),
   );
 });
+test('a linked package directory is read, not silently dropped', () => {
+  // `entry.isDirectory()` is false for a symlink, so a package reached through one would vanish
+  // from the walk with nothing reported — the same silent narrowing the DOCS canary exists to
+  // catch, one level down. A link to nothing is not a package, and must not crash the walk.
+  const root = mkdtempSync(join(tmpdir(), 'dev-loop-doc-walk-'));
+  // The link's target lives outside the walked directory, so the only directory the walk can see
+  // twice is the one it reaches through the link.
+  const target = mkdtempSync(join(tmpdir(), 'dev-loop-doc-walk-target-'));
+  try {
+    mkdirSync(join(root, 'real-package'));
+    symlinkSync(target, join(root, 'linked-package'));
+    symlinkSync(join(root, 'gone'), join(root, 'broken-link'));
+    writeFileSync(join(root, 'notes.md'), '');
+    const names = readdirSync(root, { withFileTypes: true })
+      .filter(isPackageDirectory(root))
+      .map((entry) => entry.name)
+      .sort();
+    assert.deepEqual(names, ['linked-package', 'real-package']);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(target, { recursive: true, force: true });
+  }
+});
 test('every mise run in the docs names a task that exists', () => {
   const tasks = taskNames(read('mise.toml'));
   for (const doc of DOCS) {
@@ -343,20 +374,62 @@ test('every mise run in the docs names a task that exists', () => {
 // Structural, not "the line mentions a gate": a line with the word `gate` in it is not thereby
 // somebody else's — "the gate runs `npm test`" is an instruction to this repo's reader, and it is
 // exactly what the old test would have waved through. The shapes that *are* somebody else's are a
-// `gate:` setting (`gate: 'npm test'`), an npm command inside a quoted utterance (a user telling
-// their own agent what to run), and a blockquote — somebody talking, not the document instructing.
-const belongsToSomeoneElse = (line) =>
-  /\bgate\s*:\s*['"`]/.test(line) || /"[^"]*\b(?:npm|npx)\b[^"]*"/.test(line) || /^\s*>/.test(line);
+// `gate:` setting (`gate: 'npm test'`) and a blockquote — somebody talking, not the document
+// instructing.
+//
+// Quotes are handled by *position*, not by a "quoted npm command" pattern: an exemption for a line
+// that merely contains one applied to the whole line, so `Put "npm test" in your CI config.` and
+// `- run: "npm ci"` passed — the first is an instruction to this repo's reader with a phrase in
+// quotes, the second a CI step. What separates the two kinds of quotation is what is *inside* it: a
+// quotation that consists of a command is a command being handed to something (a CI step), and one
+// that is a sentence is somebody talking (a user telling their agent what they want, which is what
+// the workflows doc's table of utterances records). So the sentence is blanked before matching and
+// the command is left in. Blanking *every* quoted span would answer 0 for the tree today and still
+// miss both shapes, which is not a fix. Backticks deliberately stay: a backticked `npm test` in
+// prose is this repo's own instruction wearing code formatting.
+const npmCommand = /\b(?:npm\s+(?:-\S+|i|install|ci|run|test|pack|publish|exec|init|link|ls)\b|npx\s)/;
+const commandOnly = /^\s*(?:npm\s+(?:-\S+|i|install|ci|run|test|pack|publish|exec|init|link|ls)\b|npx\s)[^"]*$/;
+const unquoted = (line) =>
+  line.replace(/"([^"]*)"/g, (span, inner) => (commandOnly.test(inner) ? span : '""'));
+const belongsToSomeoneElse = (line) => /\bgate\s*:\s*['"`]/.test(line) || /^\s*>/.test(line);
+
+test('the npm rule reads what a line instructs, not what it quotes', () => {
+  // The two shapes the whole-line exemption let through: a quoted command in an instruction to this
+  // repo's reader, and a quoted command in a CI step.
+  const namesNpm = (line) => !belongsToSomeoneElse(line) && npmCommand.test(unquoted(line));
+  for (const line of ['Put "npm test" in your CI config.', '- run: "npm ci"']) {
+    assert.equal(namesNpm(line), true, "this repo's instruction, quotes or not: " + line);
+  }
+  // And what stays somebody else's — a gate handed to a child agent, single-quoted or not, and a
+  // blockquote.
+  for (const line of [
+    '- **Scripted workflows** — `agent()` also takes `gate: "npm test"` to verify a child',
+    "Recognize it by `gate: 'npm test'` on the fix agent.",
+    '> npm test is what the loop did for months',
+  ]) {
+    assert.equal(namesNpm(line), false, "not this repo's instruction: " + line);
+  }
+  // A quotation that is a sentence is somebody talking; one that is a command is handed to a
+  // machine, which is the difference the old line-wide exemption could not see.
+  assert.equal(
+    namesNpm('| "fix the failing test until `npm test` passes" | a gate on the fix agent |'),
+    false,
+    'a quoted utterance is not the document instructing its reader',
+  );
+  // A reader's instruction stays one whether or not it wears code formatting.
+  for (const line of ['The gate runs `npm test` for you', 'run npm ci at the root']) {
+    assert.equal(namesNpm(line), true, "this repo's own instruction: " + line);
+  }
+});
 
 test('no doc tells a reader to install or test with npm', () => {
   // Every subcommand, so `npm i`, `npm -w` and `npm --prefix` are as loud as `npm ci`, and `npx`
   // too: the workflow check bans it for the same reason — `npx biome` resolves a stale cached
   // binary and reports a false green — so the document rule cannot be looser than the workflow one.
-  const npmCommand = /\b(?:npm\s+(?:-\S+|i|install|ci|run|test|pack|publish|exec|init|link|ls)\b|npx\s)/;
   for (const doc of DOCS) {
     read(doc).split('\n').forEach((line, index) => {
       if (belongsToSomeoneElse(line)) return;
-      const hit = line.match(npmCommand);
+      const hit = unquoted(line).match(npmCommand);
       assert.equal(hit, null, doc + ':' + (index + 1) + ' still names npm: ' + line.trim());
     });
   }

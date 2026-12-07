@@ -150,6 +150,23 @@ test('fatal findings come in the order the loop is blocked in', () => {
   );
 });
 
+test('the tree finding sits between the lockfile and the node floor', () => {
+  // The ordering case above cannot cover this leg: a missing lockfile suppresses the tree finding,
+  // so a transcript carrying every finding is impossible. Here the lockfile is present and the tree
+  // is stale, which pins where the tree lands relative to the node floor rather than only that the
+  // line exists somewhere.
+  assert.deepEqual(
+    diagnose(
+      facts({ lockfilePresent: true, nodeModulesMtime: 50, lockMtime: 100, nodeVersion: 'v22.12.0' }),
+    ).fatal,
+    [
+      'node_modules is older than package-lock.json — run: mise run setup',
+      'node v22.12.0 is below the declared floor >=22.18.0 — run: mise install',
+    ],
+    'the stale tree, then the node floor — in that order',
+  );
+});
+
 // A sample of the shape `mise ls --current --json` actually answers with (mise 2026.12.2, measured on
 // this machine): one array per tool, the active entry not necessarily first, every global tool
 // present beside the repo's three. `diagnose` is only as honest as this reading, so the reading

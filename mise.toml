@@ -47,7 +47,7 @@ node scripts/ci/package-gate.mjs --all
 '''
 
 [tasks.guards]
-description = "Repo guards and workflow lint - no package suites (a cold tree installs first, through [deps.npm])"
+description = "Repo guards and workflow lint - no package suites (a cold tree runs the workspace install first)"
 run = '''
 set -e
 node --test scripts/ci/check-deps-mirror.test.mjs
