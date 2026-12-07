@@ -13,6 +13,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { TIMEOUT_EXIT, VcsError, changed, head, mergeBase } from "../src/index.ts";
 import { fakeExec, lines } from "./helpers/fake-exec.mjs";
+import { withNeutralCwd } from "./helpers/neutral-cwd.mjs";
 
 const JJ_ROOT = "jj workspace root";
 const GIT_TOPLEVEL = "git --no-optional-locks rev-parse --show-toplevel";
@@ -97,9 +98,13 @@ test("changed reads at the root even when probed from a subdirectory", async () 
 });
 
 test("changed defaults to the current directory", async () => {
-  const { exec, calls } = fakeExec(gitCheckout({ [GIT_STATUS]: { code: 0, stdout: "" } }));
-  await changed(exec);
-  assert.equal(calls[0].cwd, process.cwd());
+  // The current directory is lent by the helper, so this is about the default and not about the
+  // checkout the suite happens to run in — see helpers/neutral-cwd.mjs.
+  await withNeutralCwd(async () => {
+    const { exec, calls } = fakeExec(gitCheckout({ [GIT_STATUS]: { code: 0, stdout: "" } }));
+    await changed(exec);
+    assert.equal(calls[0].cwd, process.cwd());
+  });
 });
 
 test("changed throws when the diff timed out instead of reporting a clean checkout", async () => {

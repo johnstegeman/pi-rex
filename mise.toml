@@ -1,2 +1,114 @@
+min_version = "2026.12.2"
+
 [tools]
-node = "22"
+# The runtime, and the npm the gate installs with. Minor-pinned; mise.lock holds the patch.
+# node 24 bundles npm 11. Node 22's npm 10 cannot re-lock this workspace reliably: on a lock
+# refresh it exits 0 but silently strips the lock's 14 libc platform markers, and a lock-less
+# resolve (a regenerated or lost lock) dies with "Cannot read properties of null (reading
+# 'edgesOut')". Either way every lockfile write under npm 10 fails or corrupts.
+# The pi host's engines (`@earendil-works/pi-coding-agent`) are >=22.19.0, so the host allows 24.
+node = "24"
+# The floor scripts/ci/no-vcs-writes.test.mjs regenerates its jj verb list from.
+jj = "0.47.1"
+# The workflow linter. jactionlint is the maintained fork of actionlint; mise warns that the
+# actionlint entry is deprecated.
+jactionlint = "2.7.0"
+# jactionlint runs shellcheck over every `run:` block; without it each workflow prints a
+# "shellcheck was not found" note, which is the ambient dependency this loop exists to remove.
+shellcheck = "0.11.0"
+
+[settings]
+# Required by [deps.*]; ambient settings are invisible to a clean machine.
+experimental = true
+
+[tasks.doctor]
+description = "Check the local environment and print one actionable line per problem"
+run = "node scripts/ci/doctor.mjs"
+# The findings are the output. mise's own `$ node …` echo would be the only thing printed on
+# a healthy machine, and "no problems" has to read as silence, not as a command line.
+quiet = true
+
+[tasks.setup]
+description = "One-step onboarding: install the workspace tree from the root lockfile, then run doctor"
+depends_post = ["doctor"]
+
+# The gate delegates the guards to `guards` rather than repeating its eleven lines: one list of
+# guards, so a new guard cannot be missed in `check`. `check` is not merely `guards` - the
+# package gate runs every package's own suite on top of it. A task gets no `mise` on PATH and
+# `__MISE_ORIG_PATH` is unset outside an activated shell, so mise is reached through
+# MISE_INSTALLS_DIR, which is always set in a task's environment. `set -e` keeps the output
+# read top to bottom with the first failure stopping the run.
+[tasks.check]
+description = "The gate - run this before handing off a change"
+run = '''
+set -e
+PATH="${MISE_INSTALLS_DIR}/bin:${__MISE_ORIG_PATH:-$PATH}" mise run guards
+node scripts/ci/package-gate.mjs --all
+'''
+
+[tasks.guards]
+description = "Repo guards and workflow lint - no package suites (a cold tree runs the workspace install first)"
+run = '''
+set -e
+node --test scripts/ci/check-deps-mirror.test.mjs
+node scripts/ci/check-deps-mirror.mjs
+node --test scripts/ci/mise-toml.test.mjs
+node --test scripts/ci/doctor.test.mjs
+node --test scripts/ci/dev-loop.test.mjs
+node scripts/ci/manifest.test.mjs
+node --test scripts/ci/package-gate.test.mjs
+node --test scripts/ci/no-vcs-writes.test.mjs
+node scripts/ci/no-vcs-writes.mjs
+jactionlint .github/workflows/*.yml
+'''
+
+[tasks."test:package"]
+description = "One package's composed gate, e.g. mise run test:package pi-beads"
+run = "node scripts/ci/package-gate.mjs"
+
+[tasks."test:packages"]
+description = "Every package's composed gate"
+run = "node scripts/ci/package-gate.mjs --all"
+
+[tasks."gate:list"]
+description = "The gated package list as a JSON array (what the CI matrix consumes)"
+run = "node scripts/ci/package-gate.mjs --list --json"
+
+[tasks.pkg]
+description = "Run one script from one package's manifest; a trailing argument reaches the script"
+# `usage` (not `{{arg()}}`, which mise deprecated) exposes the positionals as `$usage_name`,
+# `$usage_script` and `$usage_args` in the script. Verified on mise 2026.12.2: two args run the
+# script, a third is appended to it (`mise run pkg pi-subagents bench:ab main`). `--prefix`, not
+# `--workspace`: `--prefix` keeps working if the workspace glob changes and needs no root field.
+usage = 'arg "<name>"; arg "<script>"; arg "[args]" var=#true'
+run = 'npm --prefix "packages/$usage_name" run "$usage_script" $usage_args'
+
+[tasks.format]
+description = "Biome, writing changes, for every package that defines a lint:fix script (a package without one is skipped)"
+run = '''
+set -e
+for d in packages/*/; do npm --prefix "$d" run --if-present lint:fix; done
+'''
+
+[tasks."format:check"]
+description = "Biome, checking only, for every package that defines a lint script (pi-subagents and pi-superpowers-plus do, and their own gates lint too; codemode-bootstrap, pi-beads and pi-vcs define none)"
+run = '''
+set -e
+for d in packages/*/; do npm --prefix "$d" run --if-present lint; done
+'''
+
+[tasks."bd:sync"]
+description = "Commit and push the beads database - the same command under git and jj"
+run = "bd dolt commit && bd dolt push"
+
+[tasks."tasks:docs"]
+description = "Regenerate the README task table from mise.toml (README carries the <!-- mise-tasks --> markers)"
+run = 'PATH="${MISE_INSTALLS_DIR}/bin:${__MISE_ORIG_PATH:-$PATH}" mise generate task-docs --inject --output README.md'
+
+[deps.npm]
+# The whole of "dependencies managed by mise": one tree, from one lockfile, installed before a
+# task runs. The provider's built-in source list is the root manifest only, so the workspace
+# members' manifests are named here or a member gaining a dependency would install nothing.
+auto = true
+run = "npm ci --no-audit --no-fund"
+sources = ["package.json", "package-lock.json", "packages/*/package.json"]

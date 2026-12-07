@@ -6,13 +6,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { EXPECTED_PACKAGES } from './packages.mjs';
 
-const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
+// Normalised through `resolve`: `fileURLToPath` keeps the directory's trailing separator, which
+// would make the containment check below compare against `…/feat-warm-ember//`.
+const REPO_ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const SCRIPT_SRC = new URL('./check-deps-mirror.mjs', import.meta.url);
 const SCRIPT = 'scripts/ci/check-deps-mirror.mjs';
 
@@ -34,8 +36,18 @@ function run(cwd, env) {
 // `rootManifest: null` omits the root manifest entirely; `omitPackagesDir` omits the packages/
 // directory entirely (the scan has nowhere to look). `dirs` creates empty directories (relative to
 // the scratch repo) — a `file:` spec's target has to exist as a directory, and `file` makes it a
-// regular file instead.
-function runInScratch({ rootDeps, packages, rootManifest, omitPackagesDir, dirs = [], file, env } = {}) {
+// regular file instead. `borrowInstall: false` leaves the checkout's hoisted tree out, which is the
+// only way to reach the gate's exit-2 path for an unresolvable `semver`.
+function runInScratch({
+  rootDeps,
+  packages,
+  rootManifest,
+  omitPackagesDir,
+  dirs = [],
+  file,
+  env,
+  borrowInstall = true,
+} = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'depmirror-'));
   mkdirSync(join(dir, 'scripts/ci'), { recursive: true });
   if (rootManifest !== null) {
@@ -51,6 +63,11 @@ function runInScratch({ rootDeps, packages, rootManifest, omitPackagesDir, dirs 
   }
   for (const relative of dirs) mkdirSync(join(dir, relative), { recursive: true });
   if (file) writeFileSync(join(dir, file), "");
+  // The scratch skeleton has no install, and the gate's one dependency (`semver`) has to come from
+  // somewhere: it borrows the checkout's hoisted tree, which is exactly where a real run of the gate
+  // finds it. Without a tree the gate exits 2 — honestly, and for every case at once.
+  const installed = join(REPO_ROOT, 'node_modules');
+  if (borrowInstall && existsSync(installed)) symlinkSync(installed, join(dir, 'node_modules'), 'dir');
   cpSync(SCRIPT_SRC, join(dir, SCRIPT));
   const result = run(dir, env);
   rmSync(dir, { recursive: true, force: true });
@@ -259,14 +276,27 @@ test('a directory under packages/ with no manifest is not a package', () => {
   assert.equal(code, 0, out);
 });
 
-test('semver unresolvable exits 2 naming NODE_PATH', () => {
-  const { code, out } = runInScratch({
-    rootDeps: MIRRORED,
-    packages: { alpha: MIRRORED },
-    env: { NODE_PATH: '/nonexistent-path' },
-  });
-  assert.equal(code, 2);
-  assert.match(out, /NODE_PATH=\/nonexistent-path/);
+test('semver is a declared devDependency, and the gate names no NODE_PATH escape hatch', () => {
+  // `semver` is the gate's only dependency, and the repo's one install has to bring it. The old
+  // remedy was `npm install --no-save semver@^7 --prefix /tmp/depsmirror` plus a NODE_PATH export:
+  // an instruction nobody could follow twice, and one that made the gate's own dependency the one
+  // thing the gate could not check.
+  const root = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
+  assert.match(root.devDependencies.semver, /^\^7/);
+  assert.doesNotMatch(readFileSync(new URL('./check-deps-mirror.mjs', import.meta.url), 'utf8'), /NODE_PATH/);
+});
+
+test("the root's pi-vcs entry is a file: spec into a declared workspace member", () => {
+  // What the deleted CI probe (`Prove the root's pi-vcs entry installs and resolves`) asserted by
+  // hand: a `file:` entry misspelled into a path outside the repository resolves to nothing, and
+  // every later import fails naming no manifest. `npm ci` now proves the tree installs; this
+  // proves the spec names the directory we meant.
+  const root = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
+  const spec = root.dependencies['pi-vcs'];
+  assert.match(spec, /^file:\.\//, 'the root installs pi-vcs from the tree, never from a registry');
+  const target = resolve(REPO_ROOT, spec.slice('file:'.length));
+  assert.ok(target.startsWith(REPO_ROOT + sep), 'the spec must not point outside the repository');
+  assert.ok(existsSync(join(target, 'package.json')), 'the spec must resolve to a real package');
 });
 
 test('the real repo passes and reports every ported package', () => {
@@ -278,4 +308,23 @@ test('the real repo passes and reports every ported package', () => {
   assert.ok(reported, `the OK line must report the count and the names: ${out}`);
   assert.equal(Number(reported[1]), EXPECTED_PACKAGES.length);
   assert.deepEqual(reported[2].split(',').map((name) => name.trim()), [...EXPECTED_PACKAGES]);
+});
+
+test('an unresolvable semver exits 2 with the one install that supplies it, on one line', () => {
+  // The gate's only dependency, missing: that is the configuration error (exit 2), not a pass over
+  // an empty scan — and the remedy is the repo's one install, because there is no second way to
+  // provide `semver`. `err.message` for a failed require carries a three-line Require stack after
+  // the reason, so this asserts the whole finding stays one line: a log reader reassembling a
+  // message across three lines is exactly what the rest of this file is written to avoid.
+  const { code, out } = runInScratch({
+    rootDeps: MIRRORED,
+    packages: { alpha: MIRRORED },
+    borrowInstall: false,
+  });
+  assert.equal(code, 2, out);
+  assert.match(out, /ERROR: semver is not resolvable \(/);
+  assert.match(out, /mise run setup/);
+  assert.doesNotMatch(out, /Require stack/);
+  const reported = out.split('\n').filter((line) => line.startsWith('ERROR:'));
+  assert.equal(reported.length, 1, `one finding, one line: ${out}`);
 });

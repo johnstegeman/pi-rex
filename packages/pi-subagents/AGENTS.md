@@ -41,19 +41,20 @@ Read the file that covers a surface before changing its behavior; update it in t
 
 - After code changes (not docs), run the full check suite and fix all errors and warnings:
   ```bash
-  npm run check       # lint + typecheck + test (what CI runs)
+  mise run pkg pi-subagents check   # lint + typecheck + test (the steps the gate reads)
   ```
   The steps individually, when you need to isolate a failure:
   ```bash
-  npm run lint        # biome
-  npm run typecheck   # tsc --noEmit
-  npm run test        # vitest run
+  mise run pkg pi-subagents lint        # biome
+  mise run pkg pi-subagents typecheck   # tsc --noEmit
+  mise run pkg pi-subagents test        # vitest run
   ```
-- `npm run lint:fix` auto-fixes most style issues.
-- `npm run test` runs the whole suite, including `*-e2e.test.ts` files. To iterate on a single file, run it directly: `npx vitest run test/<file>.test.ts`.
+  All of these run from the repo root; the whole repo's gate is `mise run check`.
+- `mise run pkg pi-subagents lint:fix` auto-fixes most style issues.
+- `mise run pkg pi-subagents test` runs the whole suite, including `*-e2e.test.ts` files. To iterate on a single file, run it directly: `mise run pkg pi-subagents test -- test/<file>.test.ts`.
 - If you create or modify a test file, run it and iterate on the test or implementation until it passes.
-- `npm run build` compiles with `tsc`; run it only when verifying the build output or when requested.
-- `npm run bench` runs the benchmarks in `test/perf/*.bench.ts` (absolute timings, ~1 min). Opt-in: it is not part of the check suite, and `npm run test` never picks bench files up. `npm run bench:ab -- <ref>` benchmarks the working tree against another commit and prints the delta — use it for a PR's `## Performance` section. The `*.perf.test.ts` guards beside them assert operation counts, not time, and DO run in the normal suite.
+- `mise run pkg pi-subagents build` compiles with `tsc`; run it only when verifying the build output or when requested.
+- `mise run pkg pi-subagents bench` runs the benchmarks in `test/perf/*.bench.ts` (absolute timings, ~1 min). Opt-in: it is not part of the check suite, and `mise run pkg pi-subagents test` never picks bench files up. `mise run pkg pi-subagents bench:ab <ref>` benchmarks the working tree against another commit and prints the delta — use it for a PR's `## Performance` section. The `*.perf.test.ts` guards beside them assert operation counts, not time, and DO run in the normal suite.
 - For ad-hoc scripts, write them to a temp file (e.g. `/tmp`), run, edit if needed, remove when done. Don't embed multi-line scripts in `bash` commands.
 
 ## Version control
@@ -98,7 +99,7 @@ Write the body to a temp file and pass `--body-file` (`gh pr create`, `gh pr edi
 
 Add sections a change needs; use fenced `text` blocks or screenshots for UI changes.
 
-Testing section: paste real results (`npm run lint`, `npm run typecheck`, `npm run build`, `npm run test` with pass/skip/file counts), not "tests pass". Mutation-check every new assertion — break the source line, confirm red, restore — and say what you broke.
+Testing section: paste real results (`mise run pkg pi-subagents lint`, `… typecheck`, `… build`, `… test` with pass/skip/file counts), not "tests pass". Mutation-check every new assertion — break the source line, confirm red, restore — and say what you broke.
 
 ### Reviewing PRs
 
@@ -121,7 +122,7 @@ Location: `CHANGELOG.md` (single file, [Keep a Changelog](https://keepachangelog
 - Entries are concise — a bold lead-in stating what changed, then a sentence or two on why it changed and anything a user must do about it. Aim for 2–4 sentences; a genuinely intricate change may run longer, but length is never the goal. Do not match the density of older entries, several of which are far too long.
 - Cut what the reader doesn't need: narration of the investigation, alternatives considered and rejected, restatements of the diff, and detail recoverable from the code or the linked issue. Name a file or symbol only when it helps someone find the change.
 - Released version sections (e.g. `## [0.12.0]`) are immutable; never modify them.
-- Attribute external contributions: `... ([#456](https://github.com/tintinweb/pi-subagents/pull/456) — thanks [@username](https://github.com/username))`.
+- Attribute external contributions: `... ([#456](https://github.com/johnstegeman/pi-rex/pull/456) — thanks [@username](https://github.com/username))`.
 
 ## Releasing
 
@@ -134,20 +135,19 @@ Before a release:
 
 - Update `CHANGELOG.md` — move the `## [Unreleased]` entries under a new `## [X.Y.Z]` version section, and add a fresh empty `## [Unreleased]` for the next cycle.
 - Update `README.md` if user-facing behavior changed (features list, settings, usage), and the matching guide in `docs/` if the change touches workflows or the event/RPC surface.
-- Run the full check suite plus the e2e tests, and fix anything that fails:
+- Run the full check suite plus the e2e tests, and fix anything that fails. From the repo root:
   ```bash
-  npm run check                    # lint + typecheck + test
-  npm run test:e2e                 # faux/scripted e2e — no network, no keys
-  npm run build
+  mise run pkg pi-subagents check     # lint + typecheck + test
+  mise run pkg pi-subagents test:e2e  # faux/scripted e2e — no network, no keys
+  mise run pkg pi-subagents build
   ```
-- For a real pre-publish smoke test, run the **live** e2e against an actual model:
+- For a real smoke test against an actual model, run the **live** e2e:
   ```bash
-  PI_E2E_LIVE=1 npm run test:e2e   # uses your local `pi` login; optional PI_PROVIDER / PI_MODEL
+  PI_E2E_LIVE=1 mise run pkg pi-subagents test:e2e   # uses your local `pi` login; optional PI_PROVIDER / PI_MODEL
   ```
   `PI_E2E_LIVE=1` swaps the scripted faux suite for the live one (the faux suite is `skipIf(LIVE)`).
-  (`prepublishOnly` runs lint + typecheck + test + build; the live e2e is the smoke test to run by hand before publishing.)
 
-**Never publish.** The user runs `npm version` / `npm publish` and any tagging manually. Do not run those commands unless the user explicitly asks.
+**Never publish.** This package is repo-owned and published nowhere — its manifest is `private`, and there is no publish machinery to run. Do not publish it or tag a release unless the user explicitly asks.
 
 ## User Override
 

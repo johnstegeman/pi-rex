@@ -23,7 +23,8 @@ For shipped history see [CHANGELOG.md](./CHANGELOG.md).
 its own pi extensions (`phase-commands`, `set-phase`, `beads-molecule-widget`,
 `formula-seed`) plus the `superpowers-workflow` formula. It has no compiled output
 and no `src/` tree. Tests are plain `node:*` scripts under `test/` (plus the
-co-located SDD script tests), run with `npm test` alongside `biome check .`.
+co-located SDD script tests), run with `mise run pkg pi-superpowers-plus test` —
+which is `biome check .` followed by every test script.
 
 ## Next
 

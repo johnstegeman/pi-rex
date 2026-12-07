@@ -1,17 +1,19 @@
 # pi-subagents: local divergences from upstream
 
-`packages/pi-subagents/` is a **vendored fork** of
-[`tintinweb/pi-subagents`](https://github.com/tintinweb/pi-subagents) that this repo owns
-and edits directly.
+`packages/pi-subagents/` is this repository's own package: a **fork** of
+[`tintinweb/pi-subagents`](https://github.com/tintinweb/pi-subagents), heavily modified
+here and published nowhere. Upstream versions no longer apply — this copy is edited
+in-tree, directly, like every other package in the repo.
 
 There is **no upstream sync**: no `git subtree`, no nightly
 `.github/workflows/sync-pi-subagents.yml`, no `bot/update-pi-subagents` branch, and no
-"do not hand-edit" rule. Changes are made in-tree like any other package here, and the
-package's own gate (`cd packages/pi-subagents && npm run check`) is the authority.
+"do not hand-edit" rule. Changes are made here like any other package, and the package's
+own gate (`mise run pkg pi-subagents check`) is the authority.
 
-This file is the divergence record. It exists so a reader comparing our copy against
-upstream can tell an intentional local change from an upstream one, and so the in-code
-marker below has somewhere to point.
+This file is the divergence record: what this repository changed from
+`tintinweb/pi-subagents`. It exists so a reader comparing this copy against upstream can
+tell an intentional local change from an upstream one. The 28
+`// LOCAL PATCH (pi-packages)` comments across `packages/pi-subagents/src` point here.
 
 ## Divergence 1 — host-provided typebox declared as peers (`686e30d`)
 
@@ -36,7 +38,9 @@ in 0.99.0, the same release that added `codemode`. There is no intermediate vers
 
 The port is:
 
-- **devDependencies** at `0.99.1`; **peer ranges** at `>=0.99.0`.
+- **devDependencies** at `1.8.0` — the version the host runs — with **peer ranges** at
+  `>=0.99.0`, which 1.8.0 satisfies. The port itself landed at 0.99.1; the devDeps are
+  aligned to the host since, so the suite is tested against the pi the developer has.
 - **`src/mention-clone.ts`** adapted to the split extension context and the read-only
   agent system prompt (see the file's own comments).
 - **`src/index.ts`** — the `Agent` tool's handler now declares its context as
@@ -450,9 +454,11 @@ Upstream's `package.json` declares no `engines` field at all, so it says nothing
 Node the package needs — even though its suite imports `.ts` sources directly and therefore
 needs Node 22's type stripping to run.
 
-This repo's Global Constraints require `engines.node` `>=22.6.0` in **every** manifest, and
-the root plus both other packages (`packages/pi-beads`, `packages/codemode-bootstrap`)
-declare exactly that floor. This copy declares it too:
+This repo's Global Constraints require `engines.node` `>=22.6.0` in **every** manifest, and the
+package manifests declare that floor — `packages/pi-beads`, `packages/codemode-bootstrap` and this
+copy declare exactly `>=22.6.0`. The root manifest declares `>=22.18.0` instead, as do the two
+package manifests written since (`packages/pi-superpowers-plus`, `packages/pi-vcs`), because the pi
+host's own engines put that floor on the workspace. This copy declares:
 
 ```json
 "engines": {
@@ -461,7 +467,7 @@ declare exactly that floor. This copy declares it too:
 ```
 
 Only `package.json` is affected — no `package-lock.json` churn, since `engines` is not a
-dependency edge and `npm ci` still satisfies the lockfile unchanged. There is no in-code
+dependency edge and a frozen install still satisfies the lockfile unchanged. There is no in-code
 marker, for the same reason Divergence 1 gives: a JSON manifest has nowhere to carry one,
 and the change is visible in the diff.
 

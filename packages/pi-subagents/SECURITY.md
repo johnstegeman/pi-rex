@@ -1,6 +1,6 @@
 # Security Policy
 
-This document explains the security model behind `@tintinweb/pi-subagents` and
+This document explains the security model behind `pi-subagents` and
 where the boundaries are.
 
 `pi-subagents` is a [pi](https://pi.dev) extension. It spawns and orchestrates
@@ -31,7 +31,7 @@ coding agent and its sub-agents trivially, and this cannot be protected against.
 
 If you believe you found a security vulnerability in `pi-subagents`, please
 report it privately by opening a draft advisory through
-[GitHub Security Advisories](https://github.com/tintinweb/pi-subagents/security/advisories/new)
+[GitHub Security Advisories](https://github.com/johnstegeman/pi-rex/security/advisories/new)
 for this repository.
 
 Please include:
@@ -46,10 +46,11 @@ reviewed and disclosure coordinated as appropriate.
 
 ## Scope
 
-Security issues in the published npm package and the code in this repository are
-in scope — for example, a flaw in `pi-subagents` that crosses an
-operating-system privilege boundary, or that causes the extension to bypass a
-tool restriction, denylist, or agent boundary it claims to enforce.
+This package is repo-owned and published nowhere: there is no published artifact to report
+against, so the code in this repository is the whole surface. Security issues in it are in
+scope — for example, a flaw in `pi-subagents` that crosses an operating-system privilege
+boundary, or that causes the extension to bypass a tool restriction, denylist, or agent boundary
+it claims to enforce.
 
 ## Out Of Scope
 
@@ -91,5 +92,5 @@ is out of scope.
 
 When possible, include the exact affected path, package version or commit SHA,
 configuration, and a proof of concept against the latest release or latest
-`master`. For dependency reports, include evidence that the shipped dependency is
+`main`. For dependency reports, include evidence that the shipped dependency is
 affected and that the issue is reachable through `pi-subagents`.

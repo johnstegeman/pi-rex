@@ -1,4 +1,4 @@
-# Contributing to @tintinweb/pi-subagents
+# Contributing to pi-subagents
 
 This guide exists to save both sides time.
 
@@ -41,20 +41,22 @@ For security issues, do **not** open a public issue — see [SECURITY.md](SECURI
 For anything beyond a trivial fix, open an issue first so we can agree on the
 approach before you invest the time.
 
-Make sure the full check suite passes locally:
+Make sure the full check suite passes locally. Run these from the repo root:
 
 ```bash
-npm run lint        # biome
-npm run typecheck   # tsc --noEmit
-npm run test        # vitest
-npm run build       # tsc
+mise run pkg pi-subagents lint        # biome
+mise run pkg pi-subagents typecheck   # tsc --noEmit
+mise run pkg pi-subagents test        # vitest
+mise run pkg pi-subagents build       # tsc
 ```
 
-All four must pass. `npm run lint:fix` will auto-fix most style issues, and
-`npm run test:e2e` runs the end-to-end suite if your change touches that surface.
+All four must pass. `mise run pkg pi-subagents lint:fix` will auto-fix most style issues, and
+`mise run pkg pi-subagents test:e2e` runs the end-to-end suite if your change touches that
+surface. The whole gate — this package's plus every other package's and the repo guards — is
+`mise run check`.
 
-If your change touches a render path or the spawn path, `npm run bench` prints
-absolute timings and `npm run bench:ab -- master` compares them against master.
+If your change touches a render path or the spawn path, `mise run pkg pi-subagents bench` prints
+absolute timings and `mise run pkg pi-subagents bench:ab main` compares them against `main`.
 Neither is required to pass; both are opt-in, and neither runs in CI.
 
 Other guidelines:
@@ -68,5 +70,5 @@ Other guidelines:
 
 ## Questions?
 
-Open an [issue](https://github.com/tintinweb/pi-subagents/issues) — questions and
+Open an [issue](https://github.com/johnstegeman/pi-rex/issues) — questions and
 discussion are welcome.
