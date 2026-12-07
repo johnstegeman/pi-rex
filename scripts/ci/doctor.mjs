@@ -19,9 +19,15 @@
 // fix that cannot work for the reader's actual problem. Those inputs are gathered here, where
 // its own line can say so; `diagnose` only ever sees facts somebody established.
 //
-// Freshness is mtimes, not contents: `node_modules` older than `package-lock.json` means the
-// lock changed after the last install. It is a heuristic, and it is the same one the tools use —
-// a false positive costs one `mise run setup`.
+// Freshness is the tree's own record of what it was installed from: `node_modules/.package-lock.json`
+// is the copy npm writes there at the end of an install, so comparing it with `package-lock.json`
+// byte for byte is the answer the `[deps.npm]` provider already gives. Mtimes came first and were
+// wrong in the direction that loops: a rewrite of the lock that changes no content — every no-op
+// `--package-lock-only` — made doctor say "older than package-lock.json — run: mise run setup"
+// while the provider's hash said fresh, so setup installed nothing and doctor said it again.
+// Only when that record is absent is the mtime comparison the heuristic it used to be — `node_modules`
+// older than `package-lock.json` means the lock changed after the last install, and a false
+// positive there costs one `mise run setup`.
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -57,7 +63,12 @@ export function diagnose(facts) {
   if (facts.lockfilePresent) {
     if (facts.nodeModulesMtime === null) {
       fatal.push('node_modules is missing — run: mise run setup');
-    } else if (facts.nodeModulesMtime < facts.lockMtime) {
+    } else if (facts.treeMatchesLock === false) {
+      // The tree's own record disagrees with the committed lock: it was installed from a different
+      // one, whatever the mtimes say.
+      fatal.push('node_modules does not match package-lock.json — run: mise run setup');
+    } else if (facts.treeMatchesLock !== true && facts.nodeModulesMtime < facts.lockMtime) {
+      // No record to compare (`null`): the mtimes are all there is to go on.
       fatal.push('node_modules is older than package-lock.json — run: mise run setup');
     }
   }
@@ -98,7 +109,7 @@ export function main(argv, io = console) {
   const { fatal, advisory } = diagnose(facts);
   for (const line of [...problems, ...fatal, ...advisory]) io.log(line);
   if (problems.length > 0 || fatal.length > 0) process.exitCode = 1;
-  return { fatal: [...problems, ...fatal], advisory };
+  return { problems, fatal, advisory };
 }
 
 /**
@@ -131,6 +142,7 @@ function gatherFacts(repo) {
       lockfilePresent,
       nodeModulesMtime: mtimeOrNull(join(repo, 'node_modules')),
       lockMtime: lockfilePresent ? mtimeOrNull(lockPath) : null,
+      treeMatchesLock: lockfilePresent ? treeMatchesLock(repo) : null,
       // `process.version` is `v` + `process.versions.node`: the same number, in the form the
       // engines floor and the message both spell it, so the line reads `node v22.12.0 …`.
       nodeVersion: process.version,
@@ -148,7 +160,13 @@ function readPins(repo) {
     return { pinned: {}, problem: 'mise.toml is missing — restore it from the repo; no tool is pinned without it' };
   }
   try {
-    return { pinned: toolPins(readFileSync(path, 'utf8')), problem: null };
+    const pinned = toolPins(readFileSync(path, 'utf8'));
+    // A `[tools]` table that yields no entries is not a healthy machine: nothing is pinned, so
+    // every check below it passes over nothing at all and the report would be silence.
+    if (Object.keys(pinned).length === 0) {
+      return { pinned, problem: 'mise.toml pins no tools — restore [tools] from the repo; the loop runs on nothing without it' };
+    }
+    return { pinned, problem: null };
   } catch {
     return { pinned: {}, problem: 'mise.toml cannot be read — restore it from the repo; no tool is pinned without it' };
   }
@@ -167,16 +185,34 @@ function declaredEngine(repo) {
  * `{ listing, problem }` — mise's answer, or one line saying why there is no answer. The three
  * ways that happens are kept apart from "queried, nothing installed", which is a real finding.
  */
-function miseListing(repo) {
-  const result = spawnSync(miseBinary(), ['ls', '--current', '--json'], { cwd: repo, encoding: 'utf8' });
-  if (result.error !== undefined || result.status !== 0) {
-    return { listing: null, problem: firstLine(result.stderr) ?? result.error?.message ?? `exit ${result.status}` };
+export function interpretListing(result) {
+  if (result.error !== undefined) {
+    // Could not be spawned at all — no mise on PATH, or not an executable.
+    return { listing: null, problem: firstLine(result.stderr) ?? result.error.message };
+  }
+  if (result.status !== 0) {
+    return { listing: null, problem: firstLine(result.stderr) ?? exitDescription(result) };
   }
   try {
     return { listing: JSON.parse(result.stdout), problem: null };
   } catch {
     return { listing: null, problem: 'its output was not JSON' };
   }
+}
+
+function miseListing(repo) {
+  return interpretListing(
+    spawnSync(miseBinary(), ['ls', '--current', '--json'], { cwd: repo, encoding: 'utf8' }),
+  );
+}
+
+/**
+ * How a run that produced no exit code is named. A child killed by a signal has `status: null`,
+ * and the fallback used to render that as `exit null` — the one fact that identifies the problem
+ * (which signal) dropped, leaving a plausible-looking exit line that names nothing.
+ */
+function exitDescription(result) {
+  return result.signal === null || result.signal === undefined ? `exit ${result.status}` : `killed by ${result.signal}`;
 }
 
 /**
@@ -241,6 +277,57 @@ function belowFloor(nodeVersion, enginesNode) {
 function segments(version) {
   const match = /(\d+(?:\.\d+)*)/.exec(version);
   return match === null ? null : match[1].split('.').map(Number);
+}
+
+/**
+ * Whether the installed tree is the tree the committed lock describes — `null` when there is no
+ * record to compare, which is when `diagnose` falls back to the mtimes.
+ *
+ * `node_modules/.package-lock.json` is the record npm writes for the tree it installed, so the two
+ * locks are one document written from the two sides and comparing them is the question `[deps.npm]`
+ * asks too. A lock rewritten with no content change — every no-op `--package-lock-only` — leaves
+ * the pair agreeing, where the mtimes said stale: `mise run setup` then installed nothing and
+ * doctor said it again, forever.
+ *
+ * Not byte for byte, though the two files look comparable: the tree's copy never carries the root
+ * entry, and never carries another platform's optional dependencies — 35 of them in this repo's
+ * lock — so whole-file equality would call every healthy machine stale. What has to hold is the
+ * projection: every package the tree holds is exactly the entry the lock names for it, and
+ * everything the lock requires is in the tree unless it is `optional` (the platform's business,
+ * not the lock's) or the root itself.
+ */
+export function treeMatchesLock(repo) {
+  const committed = lockPackages(join(repo, 'package-lock.json'));
+  const installed = lockPackages(join(repo, 'node_modules', '.package-lock.json'));
+  if (committed === null || installed === null) return null;
+  for (const [path, entry] of Object.entries(installed)) {
+    if (committed[path] === undefined) return false; // a package the lock does not name
+    if (canonical(entry) !== canonical(committed[path])) return false; // a different version of one
+  }
+  for (const [path, entry] of Object.entries(committed)) {
+    if (path === '' || entry.optional === true) continue;
+    if (installed[path] === undefined) return false; // a required package the tree is missing
+  }
+  return true;
+}
+
+/** A lockfile's `packages` map, or `null` when the file is not there to read. */
+function lockPackages(path) {
+  try {
+    const { packages } = JSON.parse(readFileSync(path, 'utf8'));
+    return packages !== null && typeof packages === 'object' ? packages : null;
+  } catch {
+    return null;
+  }
+}
+
+/** JSON with object keys in a fixed order, so two equal entries compare equal. */
+function canonical(value) {
+  return JSON.stringify(value, (_, inner) =>
+    inner !== null && typeof inner === 'object' && !Array.isArray(inner)
+      ? Object.fromEntries(Object.entries(inner).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      : inner,
+  );
 }
 
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
