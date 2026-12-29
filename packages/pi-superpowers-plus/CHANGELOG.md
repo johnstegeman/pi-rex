@@ -9,6 +9,21 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`/brainstorming` means the brainstorming workflow, however detailed the request is.** pi appends
+  a skill command's arguments after the loaded skill, so a long work order sat at the end of the
+  message and the model read it as permission to skip the workflow (five of ~70 `/brainstorming`
+  sessions did exactly that from 2026-12-28 on). The phase-command transform now appends a short
+  trailer *after* the arguments — the skill's first move — and the brainstorming skill says outright
+  that a detailed request, a list of decisions, or a continuation-looking message is not the
+  fast-route opt-out, closing with a "First move" remainder next to the user's text.
+- **No more hunting for beads tool names.** `beads_mol_pour` and the other deferred tools were named
+  bare while the "call them from a codemode script" note sat 60 lines below (or nowhere). Every
+  skill and reference that shows a `beads_*` call shape now carries the reach note at its top and
+  shows the callable form — `await tools.beads_mol_pour({ ... })`, no `searchTools` lookup first —
+  and a contract test keeps it that way.
+
 ### Changed
 
 - **The molecule pane names itself after the molecule, and leaves the tab when it has nothing to

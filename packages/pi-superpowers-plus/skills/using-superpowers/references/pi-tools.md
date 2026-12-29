@@ -27,8 +27,9 @@ There is **no fallback** if the tools aren't present (they ship in the pi-rex in
 > return await tools.beads_show({ id: "<task-id>", full: true });
 > ```
 >
-> Deferred tools are reachable the same way; find them with `await searchTools("beads")` or
-> by filtering `ALL_TOOLS`. `codemode` itself is direct when the pi-rex install is present
+> Deferred tools are the same `tools` methods, callable by name with no lookup first —
+> deferred only means the prompt does not list the name (`await searchTools("beads")` lists
+> them if a name ever misses). `codemode` itself is direct when the pi-rex install is present
 > (its `pi-codemode-bootstrap` extension activates it). Every call shape in the skills below is
 > written in the shorter direct form — wrap it in a script as above.
 

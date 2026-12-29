@@ -1,5 +1,11 @@
 # The fix loop
 
+> **Reaching beads tools:** every `beads_*` tool has `codemode`/`deferred` exposure, so
+> none is in your tool list — but every one is a `tools` method in a `codemode` script,
+> callable by name with no lookup first: `await tools.beads_show({ id: "<id>", full: true })`.
+> Deferred only means the prompt does not list the name; `await searchTools("beads")` lists
+> them if a name ever misses. The call shapes below are that script's arguments.
+
 The loop triggers when the review reports spec ❌, any Critical or Important
 finding, or a ⚠️ item you confirmed as a real gap.
 

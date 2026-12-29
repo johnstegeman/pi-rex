@@ -9,9 +9,10 @@ disable-model-invocation: true
 # Verification Before Completion
 
 > **Reaching beads tools:** every `beads_*` tool has `codemode`/`deferred` exposure, so
-> none is in your tool list. Call them from a `codemode` script —
-> `await tools.beads_update({ ... })` — and find the deferred ones with
-> `await searchTools("beads")`. The call shapes below are that script's arguments.
+> none is in your tool list — but every one is a `tools` method in a `codemode` script,
+> callable by name with no lookup first: `await tools.beads_update({ ... })`. Deferred
+> only means the prompt does not list the name; `await searchTools("beads")` lists them
+> if a name ever misses. The call shapes below are that script's arguments.
 
 ## Overview
 

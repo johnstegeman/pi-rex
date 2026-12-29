@@ -18,6 +18,34 @@ const PHASE_SKILL_MAP = {
   "/finish": "/skill:finishing-a-development-branch",
 };
 
+// A phase command must mean the phase, however detailed the rest of the message is.
+// pi appends the arguments after the loaded skill, so the user's own words end up as
+// the last thing the model reads — and a detailed work order there gets read as "just
+// do it". This trailer is appended after those words, so the message closes with the
+// skill's first move.
+const PHASE_FIRST_MOVE = {
+  "/skill:brainstorming":
+    "Entered the brainstorming workflow by /brainstorming. First, before reading any file or " +
+    'running any command: call set_phase({ phase: "brainstorming" }), then one codemode ' +
+    'script running await tools.beads_mol_pour({ proto: "superpowers-workflow", ' +
+    'vars: { topic: "<topic>" } }). ' +
+    "Nothing in the request above takes the fast-route opt-out — only the human takes it.",
+  "/skill:writing-plans":
+    "Entered the writing-plans workflow by /plan. First, before reading any file: call " +
+    'set_phase({ phase: "brainstorming" }), then follow the skill above. Nothing in the ' +
+    "request above cancels it.",
+  "/skill:verification-before-completion":
+    "Entered the verification workflow by /verify. First: claim the molecule's verify step " +
+    'from a codemode script (await tools.beads_update({ id: "<verify-step-id>", claim: true })), ' +
+    "then follow the skill above.",
+  "/skill:requesting-code-review":
+    'Entered the code-review workflow by /review. First: call set_phase({ phase: "development" }), ' +
+    "then follow the skill above.",
+  "/skill:finishing-a-development-branch":
+    'Entered the finishing workflow by /finish. First: call set_phase({ phase: "development" }), ' +
+    "then follow the skill above.",
+};
+
 const EXECUTE_CHOICE =
   "Implementation phase. Two execution options:\n\n" +
   "1. /skill:subagent-driven-development (recommended, same session)\n" +
@@ -33,7 +61,9 @@ export default function setupPhaseCommands(pi) {
 
     if (PHASE_SKILL_MAP[first]) {
       const rest = trimmed.slice(first.length).trim();
-      return { action: "transform", text: rest ? `${PHASE_SKILL_MAP[first]} ${rest}` : PHASE_SKILL_MAP[first] };
+      const skill = PHASE_SKILL_MAP[first];
+      const head = rest ? `${skill} ${rest}` : skill;
+      return { action: "transform", text: `${head}\n\n${PHASE_FIRST_MOVE[skill]}` };
     }
 
     if (first === "/execute") {

@@ -30,7 +30,7 @@ Phase entry is command-driven: the phase skills are hidden from the system promp
 | `/review` | `requesting-code-review` |
 | `/finish` | `finishing-a-development-branch` |
 
-Each command is an `input` transform that rewrites to `/skill:<name>` before pi's native skill expansion, so the next skill always loads the same way — never improvised. Extra arguments are preserved (`/brainstorm build a chat app` → `/skill:brainstorming build a chat app`). `/execute` doesn't rewrite to a single skill; it stages the implementation phase and presents the two execution approaches in the editor — pick one and type its `/skill:` command.
+Each command is an `input` transform that rewrites to `/skill:<name>` before pi's native skill expansion, so the next skill always loads the same way — never improvised. Extra arguments are preserved (`/brainstorm build a chat app` → `/skill:brainstorming build a chat app`) and are followed by a short trailer — the skill's first move — because pi appends the arguments after the loaded skill, which makes the user's own words the last thing the model reads; a detailed work order there must not read as permission to skip the workflow. The trailer names a concrete first call, never a tool lookup (`await tools.beads_mol_pour(...)` inside a `codemode` script), and says that only the human takes the fast-route opt-out. `/execute` doesn't rewrite to a single skill; it stages the implementation phase and presents the two execution approaches in the editor — pick one and type its `/skill:` command.
 
 Because the hidden skills are not model-invocable, every phase skill — plus the supporting skills — is also `/skill:`-invocable any time (`/skill:test-driven-development`, `/skill:writing-plans`, etc.).
 

@@ -20,6 +20,14 @@ People often haven't finished working out what they want. Good questions
 help them think it through. When you understand the why, you make the
 hundred decisions they never mention the way they would have made them.
 
+**Reaching beads tools:** every `beads_*` tool has `codemode`/`deferred` exposure,
+so none is in your tool list — but every one is a `tools` method in a `codemode` script,
+callable by name with no lookup first: `await tools.beads_mol_pour({ ... })`. The mol
+tools (`beads_mol_pour`, `beads_mol_current`, `beads_mol_ready`, `beads_mol_show`) and
+`beads_gate_resolve` are deferred; deferred only means the prompt does not list the
+name, and `await searchTools("beads")` lists them if a name ever misses. The call
+shapes in this skill are that script's arguments.
+
 At the start of the skill, call `set_phase({ phase: "brainstorming" })`.
 
 ## Tracking This Session
@@ -34,7 +42,13 @@ on screen *before* you read any file, run any command, or look at the project in
 This is not a judgement call and it has no exception: an existing bead or epic does not
 release you from pouring:
 
-  beads_mol_pour({ proto: "superpowers-workflow", vars: { topic: "<topic>" } })
+A detailed request, a list of decisions, or a message that reads like a continuation of
+earlier work is not the fast-route opt-out either — only your human partner takes that,
+in their own words.
+
+  await tools.beads_mol_pour({ proto: "superpowers-workflow", vars: { topic: "<topic>" } })
+
+Your first call is `set_phase({ phase: "brainstorming" })`, then that one `codemode` script.
 
 **If the pour refuses**, nothing was poured: this workspace already has a molecule, and the refusal
 names it — its root id, the bead it is linked to, and how far along it is. Stop, bring the refusal
@@ -63,12 +77,6 @@ mutating it:
 If `discovered-from` is rejected by your `bd` version, use `related` instead — both
 are non-blocking link types; never use `blocks`. The existing issue's type, parent, and
 status stay exactly what they were.
-
-**Reaching beads tools:** every `beads_*` tool has `codemode`/`deferred`
-exposure, so none is in your tool list. Call them from a `codemode` script —
-`await tools.beads_update({ ... })` — and find the deferred ones with
-`await searchTools("beads")`. The call shapes here are that script's
-arguments.
 
 **Working the steps.** Each step below is one formula step. Claim it when you
 begin, close it once its real output exists in the conversation. Resolve step
@@ -332,6 +340,8 @@ considered and declined, and the close reason is what records that.
 | "I should explain the process first" | Ask your question. The process shows itself. |
 | "They said 'sounds good' to the idea" | Approval covers what you showed them. A description you haven't written isn't approved. |
 | "The spike works, I'll keep building on it" | Keeping it is a new request. Back through the gate. |
+| "The request already says what to build" | Still the first move: `set_phase`, pour, `explore`. Only the human takes the opt-out, in their own words. |
+| "This message reads like a continuation, not a new start" | `/brainstorming` starts the workflow here anyway: pour, and if the pour refuses, bring the refusal back. |
 
 ## Boundaries
 
@@ -347,3 +357,12 @@ considered and declined, and the close reason is what records that.
 - [reference/process-flow.md](reference/process-flow.md) — the brainstorming process-flow diagram and the terminal hand-off state.
 - [reference/process-guidance.md](reference/process-guidance.md) — YAGNI, working in existing codebases, design for isolation (a local addition), and the spec self-review.
 - [reference/verdict-recording.md](reference/verdict-recording.md) — design-verdict edge cases: changes requested, resume, gate-resolve, close ordering, and the fast route's ordered close sequence.
+
+## First move — before anything else
+
+Whatever this message says — however detailed, however settled it looks, even if it reads
+like the middle of a session — `/brainstorming` starts the workflow here:
+`set_phase({ phase: "brainstorming" })`, then one `codemode` script that runs
+`await tools.beads_mol_pour({ proto: "superpowers-workflow", vars: { topic: "<topic>" } })`.
+Then `beads_mol_current` and `beads_mol_ready`, then the `explore` step. Reading files,
+running `bd`, or poking the repo before the pour is the one move this skill forbids.

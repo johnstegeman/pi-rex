@@ -17,7 +17,7 @@ const input = handlers[0];
 
 const ctx = { hasUI: true, ui: { setEditorText: (t) => (lastEditorText = t), notify() {} } };
 
-// ---------- command table: phase commands transform to /skill:<name> ----------
+// ---------- command table: phase commands transform to /skill:<name>, then close with the first move ----------
 const CASES = [
   ["/brainstorming", "/skill:brainstorming"],
   ["/brainstorm", "/skill:brainstorming"],
@@ -28,14 +28,28 @@ const CASES = [
 ];
 for (const [typed, target] of CASES) {
   const out = await input({ source: "interactive", text: typed }, ctx);
-  assert.deepEqual(out, { action: "transform", text: target }, `transform: ${typed}`);
+  assert.equal(out.action, "transform", `transform: ${typed}`);
+  // pi appends the arguments after the loaded skill, so the trailer comes after the skill
+  // token and ends the message — the last thing the model reads.
+  const [head, ...tail] = out.text.split("\n\n");
+  assert.equal(head, target, `head is the skill command: ${typed}`);
+  const trailer = tail.join("\n\n");
+  assert.match(trailer, /^Entered the .* workflow by \//, `trailer names the entered workflow: ${typed}`);
+  assert.match(trailer, /First/, `trailer names the first move: ${typed}`);
+  assert.doesNotMatch(trailer, /searchTools/, `trailer must not send the model fishing: ${typed}`);
 }
 
-// ---------- args preserved (/brainstorm build a chat app) ----------
-assert.deepEqual(await input({ source: "interactive", text: "/brainstorm build a chat app" }, ctx), {
-  action: "transform",
-  text: "/skill:brainstorming build a chat app",
-});
+// ---------- args preserved, and they stay in front of the trailer ----------
+const argsOut = await input({ source: "interactive", text: "/brainstorm build a chat app" }, ctx);
+assert.equal(argsOut.action, "transform");
+assert.ok(
+  argsOut.text.startsWith("/skill:brainstorming build a chat app\n\n"),
+  "args stay attached to the skill command",
+);
+assert.ok(
+  argsOut.text.includes("fast-route opt-out — only the human takes it"),
+  "the brainstorming trailer forbids reading the request as the opt-out",
+);
 
 // ---------- /execute: handled, presents both execution options in the editor ----------
 lastEditorText = "";
