@@ -419,4 +419,50 @@ test("the CHANGELOG's [Unreleased] formula bullet matches the shipped formula ve
   );
 });
 
+// ----- phase entry: the skill stays mandatory and the tools are named, not hunted -----
+// docs: the /brainstorming-ignored investigation (2026-12-29). Three failures to pin:
+// 1. the skill's first instruction named a deferred tool bare, so the model burned turns
+//    fishing for it with searchTools;
+// 2. the "Reaching beads tools" note sat 60 lines below the first call, or nowhere;
+// 3. no text sat between the user's detailed request and the model's first turn.
+test("every file that shows a beads_* call shape says how to reach the tools", () => {
+  const offenders = [];
+  for (const f of skillFiles()) {
+    const src = readFileSync(f, "utf8");
+    if (!/beads_[a-z_]*\(/.test(src)) continue;
+    if (!/tools\.beads_/.test(src))
+      offenders.push(`${f}: beads call shape but no codemode call shape (await tools.beads_*)`);
+    const prose = f.endsWith("SKILL.md") || f.includes("/reference/");
+    if (prose && !/Reaching (beads|these) tools/.test(src)) offenders.push(`${f}: beads call shape but no reach note`);
+  }
+  assert.deepEqual(offenders, []);
+});
+
+test("no shipped skill sends the model fishing for a beads tool name first", () => {
+  const offenders = [];
+  for (const f of skillFiles()) {
+    const src = readFileSync(f, "utf8");
+    for (const phrase of ["find the deferred ones with", "Deferred tools are reachable the same way; find them with"]) {
+      if (src.includes(phrase)) offenders.push(`${f}: "${phrase}"`);
+    }
+  }
+  assert.deepEqual(offenders, []);
+});
+
+test("the brainstorming skill names the reachable pour call and closes with the first move", () => {
+  const skill = readFileSync(join(root, "skills", "brainstorming", "SKILL.md"), "utf8");
+  // the first call is executable by name — no lookup step in front of it
+  assert.match(
+    skill,
+    /await tools\.beads_mol_pour\(\{ proto: "superpowers-workflow", vars: \{ topic: "<topic>" \} \}\)/,
+  );
+  assert.doesNotMatch(skill, /await searchTools\("beads"\)\n\s*await tools\.beads_mol_pour/);
+  // detail and continuation are not the opt-out
+  assert.match(
+    skill.replace(/\s+/g, " "),
+    /detailed request, a list of decisions, or a message that reads like a continuation/,
+  );
+  // a closing remainder so the skill's last word sits next to the user's request
+  assert.match(skill, /## First move — before anything else/);
+});
 run();
